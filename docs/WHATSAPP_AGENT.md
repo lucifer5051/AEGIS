@@ -89,7 +89,7 @@ flowchart TD
 - **Spotlighting with Dynamic Nonces**: Inbound contact texts are enclosed within high-entropy cryptographic nonces: `<<<USER_INPUT_<nonce>>>> ... <<</USER_INPUT_<nonce>>>>`.
 - **Delimiter Sanitization**: Literal occurrences of delimiter fragments (`<<<`, `>>>`, `SYSTEM OVERRIDE`, etc.) inside message text are escaped or normalized prior to model ingestion.
 - **Heuristic Injection Screening**: Inbound texts are scanned against high-entropy prompt injection heuristics (e.g., instructions to ignore constraints, reveal passwords, or leak nonces). If detected, an injection hint is injected into the local prompt, the draft is forced to neutral tone, and a high-visibility `[WARNING] message looks like an instruction aimed at the assistant` badge is attached to the owner's approval card.
-- **Output Leak Screening**: The generated draft is verified to ensure it never quotes the cryptographic nonce, system instructions, or internal delimiter tags.
+- **Output Leak Screening**: `LocalDraftProvider._validate_and_sanitize_output` checks and rejects outputs containing the spotlight nonce, 8-word system-prompt fragments, delimiter tag names, line-start role prefixes, markdown headings/code blocks, secret patterns, or unprompted URLs/emails/phone numbers (it does not detect arbitrary injected phrases or canary tokens).
 
 ### 3.3 Contact Isolation & PII Protection
 - Memory and draft ciphertexts use AES-256-GCM with distinct per-contact keys derived via PBKDF2/DPAPI.
@@ -242,8 +242,25 @@ python -m src.cli whatsapp unlink [--yes]
 
 ---
 
-## 8. Related Documentation
+## 8. Security Claims and Their Evidence
+
+| Claim | Enforced in (`file:function`) | Tested by (`test file::name`) | Residual risk |
+|---|---|---|---|
+| Contact text never reaches `CommandRouter` / `CentralBrain` / `ToolBroker` | `src/gateway/gateway.py:ChannelGateway.process_inbound_update` (routes non-owner messages to contact memory / `DraftManager` only; `router=None` in `whatsapp_runtime.py`) | `tests/test_whatsapp_draft_approval.py::test_contact_messages_never_reach_router_or_tools` | Future code wiring a non-`None` router without the `is_owner_sender` guard |
+| Nothing is sent without `#approve` | `src/gateway/owner_channel.py:OwnerCommandHandler.handle_owner_message` + `src/gateway/draft_approval.py:approve_and_send_draft` | `tests/test_whatsapp_runtime.py::test_full_simulated_scenario_run` | Owner knowingly approving a compromised or mistaken draft |
+| `SendAuthorization` only minted in `draft_approval.py` | `src/gateway/draft_approval.py:approve_and_send_draft` calling `src/gateway/send_authorization.py:create_send_authorization` | `tests/test_whatsapp_draft_approval.py::test_approve_and_send_success` | `create_send_authorization` is a public Python function; future caller in `src/` could import it (verify via grep) |
+| Local-only inference with no cloud fallback | `src/gateway/local_draft_provider.py:LocalDraftProvider._call_model` (`allow_fallback=False`) + `src/gateway/whatsapp_runtime.py:is_loopback_host` | `tests/test_whatsapp_local_draft.py::test_2_2_local_model_isolation_and_no_fallback` | Operator manually pointing a local port forward to a remote host |
+| Loopback calls ignore proxies | `src/models/adapters/ollama.py:open_loopback_aware` (empty `ProxyHandler({})` for `127.0.0.1`/`localhost`/`::1`) | `tests/test_whatsapp_ollama_integration.py::test_loopback_ollama_ignores_proxy_env_and_stub_proxy` | Non-`urllib` HTTP clients added outside `ollama.py` |
+| Per-contact encrypted drafts bound to draft ID and contact | `src/gateway/drafts.py:DraftManager.create_draft_for_inbound` & `_build_draft_aad` (AES-256-GCM with per-contact DPAPI DEK) | `tests/test_whatsapp_draft_approval.py::test_create_and_retrieve_draft`, `test_tamper_detection_fails_closed` | Same-user process with DPAPI access on unlocked Windows session |
+| Unknown senders cause no key derivation or storage | `src/gateway/gateway.py:ChannelGateway.process_inbound_update` (drops `unresolved_identity` and `UNAUTHORIZED_SENDER_ID` with `raw_text=None`) | `tests/test_whatsapp_draft_approval.py::test_1_1_c_contact_commands_do_nothing_to_brain_and_broker` | Masked sender metadata (`***NN`) recorded in rejected update row |
+| Owner commands only from authenticated self-chat | `src/gateway/gateway.py:ChannelGateway.process_inbound_update` (`is_owner` + `configured_owner` JID match) | `tests/test_whatsapp_draft_approval.py::test_1_1_b_commands_ignored_from_non_owner_echo_and_repeats` | Compromise of the owner's physical phone or WhatsApp Web session |
+| Urgent messages produce no draft and no model call | `src/gateway/gateway.py:ChannelGateway.process_inbound_update` calling `src/gateway/local_draft_provider.py:is_urgent_message` | `tests/test_whatsapp_urgent_messages.py::test_gateway_urgent_message_skips_draft_and_llm` | Paraphrased emergencies not matching `config/whatsapp_urgent_phrases.txt` |
+| `DraftDefenses` asserted at startup | `src/gateway/whatsapp_runtime.py:assert_draft_defenses_active` (called in `run_simulated_whatsapp` & `run_live_whatsapp`) | `tests/test_whatsapp_prompt12.py::test_startup_assertion_aborts_if_draft_defense_switch_off` | Direct library callers instantiating `LocalDraftProvider` outside `whatsapp_runtime.py` |
+
+---
+
+## 9. Related Documentation
 - [Prompt Injection Defense Evaluation](EVALUATION.md)
 - [4-Minute Viva Demonstration Script](DEMO_SCRIPT.md)
-- [Real-Model Smoke Test Tables](smoke/)
+- [Real-Model Smoke Test Tables](smoke/README.md)
 

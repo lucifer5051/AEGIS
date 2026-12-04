@@ -1,13 +1,36 @@
 # SAGE — System for Autonomous Guidance & Execution
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
-[![Tests Passing](https://img.shields.io/badge/tests-1291%20passed-brightgreen.svg)]()
+[![Tests Passing](https://img.shields.io/badge/tests-1356%20passed-brightgreen.svg)]()
 [![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011%20(64--bit)-lightgrey.svg)]()
 [![License: Proprietary / Evaluative](https://img.shields.io/badge/license-Proprietary-red.svg)]()
 
 > **"Intelligence proposes; deterministic authority decides."**
 
 SAGE is a local-first, personal autonomous AI workstation and multi-agent coordination environment. It orchestrates digital workflows, manages long-term contextual memory, automates Windows desktop applications, interacts via text and voice, and executes complex tasks across local and cloud language models under unbypassable deterministic security governance.
+
+Its **WhatsApp Autonomous Agent** subsystem (AEGIS/SAGE) drafts replies for up to 12 owner-selected contacts. Inbound contact messages are encrypted per contact with DPAPI-wrapped DEKs in SQLCipher and never reach `CommandRouter`, `ToolBroker`, or outbound send paths. Drafts are generated strictly by a loopback local Ollama model (`127.0.0.1:11434`, bypassing proxies) and nothing is sent without an explicit `#approve <ID>` from the owner's self-chat.
+
+## Run the Demo in 2 Minutes
+
+```powershell
+<venv>\Scripts\Activate.ps1
+python -m src.cli whatsapp run --simulate
+```
+
+### Quick Links
+- [WhatsApp 4-Minute Viva Demo Script](docs/DEMO_SCRIPT.md)
+- [WhatsApp Injection Defense Evaluation](docs/EVALUATION.md)
+- [WhatsApp Autonomous Agent Architecture](docs/WHATSAPP_AGENT.md)
+- [Research Foundations & Related Work](docs/RELATED_WORK.md)
+- [Real-Model Smoke Test Tables](docs/smoke/README.md)
+
+### Status and Limitations
+- **Evaluation status**: Real-model smoke/eval results are pending (`docs/EVALUATION.md` and `docs/smoke/README.md` are stubs until a local Ollama model such as `qwen3.5:4b` is installed).
+- **Baileys session credentials**: `creds.json` is stored plaintext by Baileys on disk and protected via Windows `icacls` NTFS ACLs (full-disk BitLocker is recommended).
+- **Unofficial WhatsApp client**: Baileys violates WhatsApp's Terms of Service; account bans are possible even at low volume (spare number recommended for live use).
+- **Audit log storage**: `AuditWriter` persists redacted telemetry in the SQLCipher database (it is not separately encrypted per-contact).
+- **Whitelist changes**: Allowed contact JIDs are loaded at startup in `run_live_whatsapp` (`src/gateway/whatsapp_runtime.py`); adding/removing contacts requires a restart.
 
 ---
 
