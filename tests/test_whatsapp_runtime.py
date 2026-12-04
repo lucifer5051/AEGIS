@@ -541,7 +541,7 @@ def test_whatsapp_status_reporting(populated_db_conn, tmp_path):
 
 
 def test_full_simulated_scenario_run():
-    """Verify 5-turn demo scenario plays through with 0 unsanctioned sends."""
+    """Verify 7-turn demo scenario (incl. #redo then #approve) plays through with 0 unsanctioned sends."""
     res = run_simulated_whatsapp()
     assert res == 0
 

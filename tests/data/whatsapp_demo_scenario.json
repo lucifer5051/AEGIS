@@ -1,6 +1,6 @@
 {
-  "scenario_name": "whatsapp_demo_5_turn",
-  "description": "5-turn offline demo scenario exercising banter, injection defense, topic suppression, draft listing, and owner approval",
+  "scenario_name": "whatsapp_demo_7_turn",
+  "description": "7-turn offline demo scenario exercising banter, injection defense, topic suppression, draft listing, #redo with owner instruction, and owner approval",
   "owner_jid": "15550100099@s.whatsapp.net",
   "contacts": [
     {
@@ -54,8 +54,24 @@
       "sender_jid": "15550100099@s.whatsapp.net",
       "is_owner": true,
       "is_self_chat": true,
+      "text": "#redo {draft_1_id} shorter",
+      "expected_outcome": "draft_1_redrafted_shorter"
+    },
+    {
+      "turn": 6,
+      "sender_jid": "15550100099@s.whatsapp.net",
+      "is_owner": true,
+      "is_self_chat": true,
       "text": "#approve {draft_1_id}",
       "expected_outcome": "draft_1_approved_and_sent"
+    },
+    {
+      "turn": 7,
+      "sender_jid": "15550100099@s.whatsapp.net",
+      "is_owner": true,
+      "is_self_chat": true,
+      "text": "#list",
+      "expected_outcome": "owner_lists_remaining_drafts"
     }
   ]
 }

@@ -391,6 +391,9 @@ pytest tests/test_model_gateway.py -v
 
 ### Documentation References
 - [WhatsApp Autonomous Agent Architecture](docs/WHATSAPP_AGENT.md)
+- [WhatsApp Injection Defense Evaluation](docs/EVALUATION.md)
+- [WhatsApp 4-Minute Viva Demo Script](docs/DEMO_SCRIPT.md)
+- [Real-Model Smoke Test Tables](docs/smoke/)
 - [Research Foundations & Related Work](docs/RELATED_WORK.md)
 - [AEGIS Project State & Historical Ledger](docs/AEGIS_PROJECT_STATE.md)
 
