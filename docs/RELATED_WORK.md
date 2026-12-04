@@ -75,3 +75,18 @@ This document catalogs foundational research papers, frameworks, and academic li
 | **Evaluating Inference Compute for Generative AI: Enterprise Framework** | Smith et al. (2024) | Local vs remote compute trade-offs; justifies AEGIS strict offline-first data sovereignty. |
 | **TMCS: Tool-Grounded Multi-Agent Reasoning for Compositional Chemical Discovery** | Chemical Multi-Agent Team (2024) | Specialized scientific tool-augmented agent workflows. |
 | **Multi-target Parallel Drug Discovery** | Bio-Agent Collaborative (2024) | Domain-specific parallel execution pipelines in secure environments. |
+
+---
+
+## 5. Added after a web literature check (Nov to Dec 2026)
+
+> *Note: authors and dates to be verified and completed by the owner.*
+
+- **"How Microsoft defends against indirect prompt injection attacks"** (Microsoft Security Response Center blog): https://www.microsoft.com/en-us/msrc/blog/2025/07/how-microsoft-defends-against-indirect-prompt-injection-attacks — Spotlighting: marking untrusted text with delimiters, datamarking, or encoding.
+- **"How to Build a Strong Prompt Injection Defense in 2026"** (MLflow articles): https://mlflow.org/articles/prompt-injection-defense/ — Nonce delimiters and layered defenses.
+- **"Prompt Injection Attacks on Agentic Coding Assistants: A Systematic Analysis of Vulnerabilities in Skills, Tools, and Protocol Ecosystems"** (arXiv 2601.17548): https://arxiv.org/html/2601.17548v1
+- **"What OpenClaw reveals about agentic AI security risks"** (IBM X-Force): https://www.ibm.com/think/x-force/what-openclaw-reveals-about-agentic-ai-security-risks
+- **"DIY AI bot farm OpenClaw is a security 'dumpster fire'"** (The Register, 2026-02-03): https://www.theregister.com/2026/02/03/openclaw_security_problems/
+- **"By whatever name, Moltbot, Clawd, OpenClaw, this uber AI assistant is a security nightmare"** (Computerworld): https://www.computerworld.com/article/4125939/by-whatever-name-moltbolt-clawd-openclaw-this-uber-ai-assistant-is-a-security-nightmare.html
+- **agent-desktop** (Vercel Labs, Apache-2.0): https://github.com/vercel-labs/agent-desktop — CLI that lets agents operate desktop apps via accessibility trees (an example of an unrestricted-capability tool that a deterministic gate such as this project's Trust Core is meant to constrain; integration as a policy-gated ToolBroker backend is FUTURE WORK).
+- **Naming note**: Other unrelated projects called AEGIS exist, for example a self-hosted personal AI orchestration platform (https://dev.to/mohammed_arshadansari_f2/i-open-sourced-aegis-a-self-hosted-flow-first-personal-ai-orchestration-platform-4c74); recommend citing this project as **"AEGIS/SAGE (this work)"**.

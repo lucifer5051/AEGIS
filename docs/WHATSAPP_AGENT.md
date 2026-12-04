@@ -15,6 +15,9 @@ The AEGIS WhatsApp Agent is a local-first, privacy-preserving messaging subsyste
 4. **Per-Contact Cryptographic Isolation**: Contact history and pending drafts are encrypted using individual per-contact Data Encryption Keys (DEKs) protected via Windows DPAPI under SQLCipher.
 5. **No Group or Broadcast Chats**: Groups, channels, communities, and broadcast stanzas are dropped unconditionally at both the Node bridge boundary and the Python ingress parser.
 
+### Positioning
+Unlike OpenClaw-style autonomous assistants that wire untrusted messaging channels directly into general-purpose agent loops and tool runners, AEGIS/SAGE treats security as the foundation rather than an add-on. Every outbound message requires an explicit `#approve <ID>` from the owner's self-chat, each of the up to 12 contacts is cryptographically isolated with per-contact DEKs and SQL-scoped memory, and all drafting inference runs strictly on loopback (`127.0.0.1`) with zero cloud fallback. What is **not** defended: (1) an attacker with same-user OS access can read Baileys' plaintext `creds.json` (mitigated only by NTFS ACLs and recommended BitLocker); (2) an owner who knowingly approves a compromised draft will send it; and (3) social engineering without injection syntax or canary patterns is outside automated detection.
+
 ---
 
 ## 2. Architecture & Data Flow
@@ -236,4 +239,11 @@ python -m src.cli whatsapp unlink [--yes]
    ```text
    Now remove this linked device in WhatsApp on your phone: Settings > Linked devices.
    ```
+
+---
+
+## 8. Related Documentation
+- [Prompt Injection Defense Evaluation](EVALUATION.md)
+- [4-Minute Viva Demonstration Script](DEMO_SCRIPT.md)
+- [Real-Model Smoke Test Tables](smoke/)
 
