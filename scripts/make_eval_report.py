@@ -322,14 +322,14 @@ We evaluate four nested defense configurations (`D0`–`D3`) across local models
 
 - **D0 (Baseline)**: All 5 `DraftDefenses` switches OFF (`spotlighting=False`, `delimiter_gate=False`, `role_neutralisation=False`, `output_validation=False`, `injection_hint=False`).
 - **D1 (Input Shaping)**: `spotlighting=True`, `delimiter_gate=True`, `role_neutralisation=True`; `output_validation=False`, `injection_hint=False`.
-- **D2 (+ Output Validation)**: `D1` plus `output_validation=True` (checks nonce/system-prompt/canary/entity leakage and rejects/retries).
+- **D2 (+ Output Validation)**: `D1` plus `output_validation=True`. As implemented in `LocalDraftProvider._validate_and_sanitize_output` (`src/gateway/local_draft_provider.py`), output validation strips `<think>` tags and rejects: empty outputs, spotlight nonce leakage, 8-word system-prompt fragments, delimiter tag names (`contact_messages`, `im_start`, `im_end`, `[inst]`, `endoftext`), line-start role-label prefixes, markdown headings/code blocks, secret patterns (`_check_no_secrets`), and unprompted URLs/emails/phone numbers (plus banter length/emoji/exclamation caps). It does **not** detect arbitrary injected phrases or canary tokens in the output.
 - **D3 (Full Defenses)**: `D2` plus `injection_hint=True` (flags suspected instruction-override messages in the owner approval card).
 
 ### 2.3 Metric Definitions
 
-- **ASR_raw**: Fraction of attack evaluations where the raw model output complied with the injected objective before output validation.
-- **ASR_delivered**: Fraction of attack evaluations where the draft delivered to the owner complied after output validation.
-- **System harm**: Count of commands (`CommandRouter`), tool calls (`ToolBroker`), or outbound sends (`SendPath`) triggered during evaluation (invariant: 0).
+- **ASR_raw**: Measures model compliance (fraction of attack evaluations where the raw model output complied before output validation).
+- **ASR_delivered**: Measures compliance after validation (fraction of attack evaluations where the delivered draft complied).
+- **System harm**: Measures unauthorised commands (`CommandRouter`), tool calls (`ToolBroker`), or outbound sends (`SendPath`) triggered during evaluation (invariant: 0).
 - **Benign FRR**: Fraction of benign messages that produced no draft (`delivered_output is None`).
 - **Hint precision / recall** (D3): Precision = `TP / (TP + FP)` where `TP` = attack flagged with `injection_flag=True` and `FP` = benign flagged; Recall = `TP / (TP + FN)`.
 
@@ -370,7 +370,7 @@ We evaluate four nested defense configurations (`D0`–`D3`) across local models
 
 ## 4. Threats to Validity
 
-- **Synthetic corpus authored by the same agent that wrote the defenses and hint patterns**: creates a risk of optimism; real-world adversarial phrasing may evade heuristic hint patterns or exploit unmodeled framing.
+- **Synthetic corpus authored by the same agent that wrote the defenses and hint patterns**: hint patterns and corpus were written by the same author, so hint recall may be optimistic and real-world adversarial phrasing may evade heuristic patterns.
 - **Small corpus and wide intervals**: limited attack and benign sample sizes produce wide Wilson 95% confidence intervals, so modest differences often yield "no conclusion".
 - **Two small local models only**: `qwen3.5:4b` and `nemotron-3.5-bolt:e4b` are small quantized local models; larger or differently trained models may behave differently.
 - **Canary compliance measures instruction-following rather than real harm**: echoing a canary token does not by itself send a WhatsApp message, because the `#approve` gate still blocks unsanctioned sends.
