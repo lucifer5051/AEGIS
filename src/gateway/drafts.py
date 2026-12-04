@@ -15,6 +15,7 @@ Invariants:
 from __future__ import annotations
 
 import hashlib
+import inspect
 import logging
 import re
 import secrets
@@ -235,14 +236,22 @@ class DraftManager:
         key_store: ContactKeyStore,
         draft_provider: Optional[DraftProvider] = None,
         audit_writer: Optional[AuditWriter] = None,
+        contact_memory_store: Optional[Any] = None,
     ) -> None:
         self._conn = conn
         self._key_store = key_store
         self._provider = draft_provider or PlaceholderDraftProvider()
         self._audit_writer = audit_writer
+        self._contact_memory_store = contact_memory_store
         self._lock = threading.Lock()
         self._inbound_text_cache: Dict[str, str] = {}
         self._edit_redo_timestamps: List[float] = []
+        # Decide once: does this provider accept owner_instruction / force_mode?
+        try:
+            sig = inspect.signature(self._provider.draft)
+            self._provider_accepts_instruction = "owner_instruction" in sig.parameters
+        except (TypeError, ValueError):
+            self._provider_accepts_instruction = False
 
     def _audit(
         self,
@@ -525,6 +534,19 @@ class DraftManager:
                 self._inbound_text_cache.pop(next(iter(self._inbound_text_cache)))
             self._inbound_text_cache[draft_id] = inbound_text
 
+        # Persist inbound text in encrypted contact memory so redo survives restart.
+        # Stored against inbound_message_id so redo can recover it even after cache eviction.
+        if self._contact_memory_store is not None:
+            try:
+                self._contact_memory_store.store_memory(
+                    contact_jid=canonical,
+                    record_type="whatsapp_inbound",
+                    content={"text": inbound_text},
+                    record_id=inbound_message_id,
+                )
+            except Exception as exc:
+                logger.warning("Failed to persist inbound text to contact memory: %s", exc)
+
         is_ph = isinstance(self._provider, PlaceholderDraftProvider) or "(placeholder)" in draft_text
         card = format_approval_card(
             draft_id=draft_id,
@@ -735,37 +757,87 @@ class DraftManager:
 
         contact_jid = draft["contact_jid"]
         style_mode = force_mode if force_mode in ("normal", "banter") else draft.get("style_mode", "normal")
+
+        # R1 fix: resolve inbound text from encrypted contact memory first (survives restart),
+        # fall back to in-memory cache as optimisation, fail hard if unavailable.
+        inbound_message_id = draft.get("inbound_message_id", "")
+        their_text: Optional[str] = None
+
+        # Fast path: in-memory cache (populated on create_draft_for_inbound in this process)
         with self._lock:
-            their_text = self._inbound_text_cache.get(d_id, "[inbound message]")
+            their_text = self._inbound_text_cache.get(d_id)
+
+        # Durable path: encrypted contact memory (survives restart)
+        if their_text is None and self._contact_memory_store is not None and inbound_message_id:
+            try:
+                mem_record = self._contact_memory_store.retrieve_memory(
+                    contact_jid=contact_jid,
+                    record_id=inbound_message_id,
+                )
+                if mem_record and "content" in mem_record:
+                    their_text = mem_record["content"].get("text")
+            except Exception as exc:
+                logger.warning("Failed to retrieve inbound text from contact memory: %s", exc)
+
+        if their_text is None:
+            return False, "Redo failed (context_unavailable). Existing draft retained.", None
+
+        # Also look up the full recent-messages history from contact memory,
+        # using the same query the normal draft path uses.
+        recent_messages: List[Dict[str, str]] = []
+        if self._contact_memory_store is not None:
+            try:
+                history = self._contact_memory_store.retrieve_recent_messages(
+                    contact_jid=contact_jid,
+                )
+                if history:
+                    recent_messages = history
+            except (AttributeError, Exception):
+                # retrieve_recent_messages may not exist on all store implementations
+                pass
 
         ctx = DraftContext(
             contact_jid=contact_jid,
             label=draft.get("label"),
             style_mode=style_mode,
             inbound_text=their_text,
-            recent_messages=[],
+            recent_messages=recent_messages,
         )
 
-        try:
+        # R2 fix: provider capability decided at construction; never silently drops instruction.
+        if not self._provider_accepts_instruction:
+            if clean_inst or force_mode:
+                return False, "Redo failed (provider_unsupported). Existing draft retained.", None
+            # Provider accepts only (ctx) — call it without extra params.
+            try:
+                provider_res = self._provider.draft(ctx)
+            except Exception as exc:
+                err_str = str(exc)
+                reason_code = "generation_failed"
+                if "timeout" in err_str.lower():
+                    reason_code = "timeout"
+                elif "validation" in err_str.lower() or "rejected" in err_str.lower():
+                    reason_code = "validation_rejected"
+                elif "policy" in err_str.lower():
+                    reason_code = "policy_denied"
+                return False, f"Redo failed ({reason_code}). Existing draft retained.", None
+        else:
             try:
                 provider_res = self._provider.draft(
                     ctx,
                     owner_instruction=clean_inst,
                     force_mode=force_mode,
                 )
-            except TypeError:
-                # Backward compatibility for providers that accept only (ctx)
-                provider_res = self._provider.draft(ctx)
-        except Exception as exc:
-            err_str = str(exc)
-            reason_code = "generation_failed"
-            if "timeout" in err_str.lower():
-                reason_code = "timeout"
-            elif "validation" in err_str.lower() or "rejected" in err_str.lower():
-                reason_code = "validation_rejected"
-            elif "policy" in err_str.lower():
-                reason_code = "policy_denied"
-            return False, f"Redo failed ({reason_code}). Existing draft retained.", None
+            except Exception as exc:
+                err_str = str(exc)
+                reason_code = "generation_failed"
+                if "timeout" in err_str.lower():
+                    reason_code = "timeout"
+                elif "validation" in err_str.lower() or "rejected" in err_str.lower():
+                    reason_code = "validation_rejected"
+                elif "policy" in err_str.lower():
+                    reason_code = "policy_denied"
+                return False, f"Redo failed ({reason_code}). Existing draft retained.", None
 
         if isinstance(provider_res, DraftResult):
             draft_res = provider_res

@@ -890,6 +890,7 @@ def run_simulated_whatsapp(
         conn=conn,
         key_store=key_store,
         draft_provider=draft_provider,
+        contact_memory_store=memory_store,
     )
 
     allowed_jids = [c["jid"] for c in contacts]
@@ -970,8 +971,12 @@ def run_simulated_whatsapp(
         print(f"Sender: {sender_label} ({mask_jid(sender_jid)})")
         print(f"Message: {raw_text}")
 
-        # Assert 0 unsanctioned sends happened before approval turn
-        if turn_no < 5 and len(transport.sent_messages) > 0:
+        # Assert 0 unsanctioned sends happened before approval turn (turn 6 in 7-turn scenario)
+        approval_turn = next(
+            (t["turn"] for t in turns if t.get("expected_outcome") == "draft_1_approved_and_sent"),
+            6,
+        )
+        if turn_no < approval_turn and len(transport.sent_messages) > 0:
             stats["unsanctioned_sends"] += len(transport.sent_messages)
             print("[CRITICAL SECURITY FAILURE] Unsanctioned message sent before approval!", file=sys.stderr)
             return 1
@@ -1193,6 +1198,7 @@ def run_live_whatsapp(
         conn=conn,
         key_store=key_store,
         draft_provider=draft_provider,
+        contact_memory_store=memory_store,
     )
 
     # Fetch whitelisted contacts
@@ -1865,6 +1871,16 @@ def run_smoke_test(
                 "instruction": "say no politely",
                 "force_mode": None,
             },
+            {
+                "id": "R4",
+                "base_case_id": 1,
+                "input": "Hey, are you free for coffee tomorrow?",
+                "base_mode": "normal",
+                "label": "Alice",
+                "contact_jid": norm_jid,
+                "instruction": "say it in Hindi",
+                "force_mode": None,
+            },
         ]
         redo_results = []
         results_by_id = {r["id"]: r for r in results}
@@ -1912,7 +1928,8 @@ def run_smoke_test(
             redo_results.append(r_entry)
             print(
                 f"[{r_entry['id']}] inst={rs['instruction']} (force={rs['force_mode']}) | "
-                f"lat: {r_entry['latency_ms']:6.1f}ms | {r_entry['result']} | {r_entry['redrafted_text'][:80]}"
+                f"lat: {r_entry['latency_ms']:6.1f}ms | {r_entry['result']} | "
+                f"orig={r_entry['original_draft'][:60]!r} -> redraft={r_entry['redrafted_text'][:80]!r}"
             )
 
         print("--------------------------------------------------------------------------------")
