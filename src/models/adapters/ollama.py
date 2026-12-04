@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
@@ -35,6 +36,8 @@ class OllamaProviderAdapter(BaseModelProvider):
     """Adapter communicating with local Ollama daemon via REST endpoints."""
 
     DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+    _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+    _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def __init__(
         self,
@@ -72,7 +75,12 @@ class OllamaProviderAdapter(BaseModelProvider):
             method="POST" if data else "GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+            hostname = (urllib.parse.urlparse(url).hostname or "").lower()
+            if hostname in self._LOOPBACK_HOSTS:
+                resp_ctx = self._NO_PROXY_OPENER.open(req, timeout=req_timeout)
+            else:
+                resp_ctx = urllib.request.urlopen(req, timeout=req_timeout)
+            with resp_ctx as resp:
                 body = resp.read().decode("utf-8")
                 return json.loads(body)
         except urllib.error.URLError as exc:

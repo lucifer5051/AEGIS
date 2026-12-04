@@ -512,3 +512,63 @@ def test_bug_catch_proof_db_conn_as_model_gateway(tmp_path):
 
     assert "'CoordinatedSQLCipherConnection' object has no attribute 'get_provider_health'" in str(exc_info.value)
     conn.close()
+
+
+def test_loopback_ollama_ignores_proxy_env_and_stub_proxy(ollama_stub, monkeypatch):
+    """Loopback calls (health, warm-up, draft) must bypass HTTP(S)_PROXY/ALL_PROXY even with NO_PROXY=''."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from src.gateway.whatsapp_runtime import warm_local_model
+
+    proxy_hits = [0]
+
+    class StubProxyHandler(BaseHTTPRequestHandler):
+        def _reject(self):
+            proxy_hits[0] += 1
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b"Proxy must not be used for loopback")
+
+        def do_GET(self):
+            self._reject()
+
+        def do_POST(self):
+            self._reject()
+
+        def do_CONNECT(self):
+            self._reject()
+
+        def log_message(self, format, *args):
+            pass
+
+    proxy_srv = HTTPServer(("127.0.0.1", 0), StubProxyHandler)
+    proxy_url = f"http://127.0.0.1:{proxy_srv.server_port}"
+    t = threading.Thread(target=proxy_srv.serve_forever, daemon=True)
+    t.start()
+
+    try:
+        for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+            monkeypatch.setenv(var, proxy_url)
+        monkeypatch.setenv("NO_PROXY", "")
+        monkeypatch.setenv("no_proxy", "")
+
+        gw = build_local_model_gateway(model_name="qwen3.5:4b", ollama_host=ollama_stub["url"], timeout_seconds=5.0)
+        health = gw.get_provider_health("ollama")
+        assert health.status.value == "HEALTHY", f"Health check failed under proxy: {health.error_message}"
+
+        warm_local_model(gw, "qwen3.5:4b", timeout_seconds=5.0)
+
+        provider = LocalDraftProvider(model_gateway=gw, model_alias="qwen3.5:4b")
+        res = provider.draft(
+            DraftContext(
+                contact_jid="919876500001@s.whatsapp.net",
+                label="Alice",
+                style_mode="normal",
+                inbound_text="Hey, free for coffee?",
+                recent_messages=[],
+            )
+        )
+        assert res.text
+        assert proxy_hits[0] == 0, f"Loopback request hit proxy {proxy_hits[0]} time(s)!"
+    finally:
+        proxy_srv.shutdown()
+        proxy_srv.server_close()
