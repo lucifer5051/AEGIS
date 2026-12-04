@@ -572,3 +572,46 @@ def test_loopback_ollama_ignores_proxy_env_and_stub_proxy(ollama_stub, monkeypat
     finally:
         proxy_srv.shutdown()
         proxy_srv.server_close()
+
+
+def test_discovery_ollama_ignores_proxy_env_and_stub_proxy(ollama_stub, monkeypatch):
+    """ModelDiscoveryService._discover_ollama must bypass proxy env/system settings for 127.0.0.1."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from src.models.discovery import ModelDiscoveryService
+
+    proxy_hits = [0]
+
+    class StubProxyHandler(BaseHTTPRequestHandler):
+        def _reject(self):
+            proxy_hits[0] += 1
+            self.send_response(400)
+            self.end_headers()
+
+        def do_GET(self):
+            self._reject()
+
+        def do_POST(self):
+            self._reject()
+
+        def log_message(self, format, *args):
+            pass
+
+    proxy_srv = HTTPServer(("127.0.0.1", 0), StubProxyHandler)
+    proxy_url = f"http://127.0.0.1:{proxy_srv.server_port}"
+    t = threading.Thread(target=proxy_srv.serve_forever, daemon=True)
+    t.start()
+
+    try:
+        for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+            monkeypatch.setenv(var, proxy_url)
+        monkeypatch.setenv("NO_PROXY", "")
+        monkeypatch.setenv("no_proxy", "")
+
+        svc = ModelDiscoveryService()
+        models = svc._discover_ollama(base_url=ollama_stub["url"])
+        assert len(models) >= 1
+        assert models[0]["status"] == "READY"
+        assert proxy_hits[0] == 0, f"Discovery request hit proxy {proxy_hits[0]} time(s)!"
+    finally:
+        proxy_srv.shutdown()
+        proxy_srv.server_close()

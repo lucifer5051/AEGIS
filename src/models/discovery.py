@@ -199,12 +199,14 @@ class ModelDiscoveryService:
 
         return models
 
-    def _discover_ollama(self) -> List[Dict[str, Any]]:
+    def _discover_ollama(self, base_url: str = "http://127.0.0.1:11434") -> List[Dict[str, Any]]:
         """Query Ollama daemon tags endpoint with short timeout."""
-        url = "http://127.0.0.1:11434/api/tags"
+        url = f"{base_url.rstrip('/')}/api/tags"
         req = urllib.request.Request(url, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=0.4) as response:
+            from src.models.adapters.ollama import open_loopback_aware
+
+            with open_loopback_aware(req, timeout=0.4) as response:
                 if response.status == 200:
                     data = json.loads(response.read().decode("utf-8"))
                     models = []

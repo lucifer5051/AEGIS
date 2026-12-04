@@ -32,12 +32,22 @@ from src.models.errors import (
 )
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def open_loopback_aware(req: urllib.request.Request, timeout: float):
+    """Open a urllib Request, bypassing proxy env/system settings for loopback hosts."""
+    hostname = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+    if hostname in _LOOPBACK_HOSTS:
+        return _NO_PROXY_OPENER.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 class OllamaProviderAdapter(BaseModelProvider):
     """Adapter communicating with local Ollama daemon via REST endpoints."""
 
     DEFAULT_BASE_URL = "http://127.0.0.1:11434"
-    _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-    _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def __init__(
         self,
@@ -75,12 +85,7 @@ class OllamaProviderAdapter(BaseModelProvider):
             method="POST" if data else "GET",
         )
         try:
-            hostname = (urllib.parse.urlparse(url).hostname or "").lower()
-            if hostname in self._LOOPBACK_HOSTS:
-                resp_ctx = self._NO_PROXY_OPENER.open(req, timeout=req_timeout)
-            else:
-                resp_ctx = urllib.request.urlopen(req, timeout=req_timeout)
-            with resp_ctx as resp:
+            with open_loopback_aware(req, timeout=req_timeout) as resp:
                 body = resp.read().decode("utf-8")
                 return json.loads(body)
         except urllib.error.URLError as exc:
