@@ -10,13 +10,20 @@ sanitized upon completion.
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
-from src.storage.paths import is_path_inside_recovery_repo
+from src.storage.paths import (
+    get_default_data_dir,
+    is_path_inside_recovery_repo,
+    is_path_inside_repo,
+)
 from src.tools.broker import ToolBroker
 from src.tools.models import (
     ParamType,
@@ -47,6 +54,89 @@ def _validate_safe_path(target_path: Path, scope: ResourceScope) -> Path:
             p_list = sorted(scope.filesystem_prefixes)
             raise PermissionError(f"Path '{resolved}' is outside allowed scope prefixes: {p_list}")
     return resolved
+
+
+_SYSTEM_FORBIDDEN_DIRS = (
+    Path("C:/Windows"),
+    Path("C:/Program Files"),
+    Path("C:/Program Files (x86)"),
+    Path("C:/ProgramData"),
+    Path("C:/Users"),
+)
+
+
+def _validate_delete_path(raw_path: str, scope: ResourceScope) -> Path:
+    """Strict path validation for reversible delete/restore (blocks traversal, symlinks escaping root, system/repo/home roots)."""
+    raw_p = Path(raw_path)
+    if ".." in raw_p.parts:
+        raise PermissionError(f"Path traversal ('..') is forbidden: '{raw_path}'")
+    if raw_p.is_symlink():
+        # Resolve target and still enforce all boundary checks; reject symlinks escaping scope
+        target = raw_p.resolve(strict=False)
+        _validate_safe_path(target, scope)
+        raise PermissionError(f"Deleting symlinks directly is forbidden for safety: '{raw_path}'")
+
+    resolved = _validate_safe_path(raw_p, scope)
+    if resolved == Path(resolved.anchor):
+        raise PermissionError(f"Deleting drive root '{resolved}' is forbidden.")
+    if resolved == Path.home().resolve():
+        raise PermissionError(f"Deleting user profile root '{resolved}' is forbidden.")
+    if is_path_inside_repo(resolved):
+        raise PermissionError(f"Deleting inside repository root '{resolved}' is forbidden.")
+    for sys_dir in _SYSTEM_FORBIDDEN_DIRS:
+        try:
+            sys_res = sys_dir.resolve()
+            if resolved == sys_res or (sys_res != Path("C:/Users").resolve() and str(resolved).lower().startswith(str(sys_res).lower() + os.sep)):
+                raise PermissionError(f"Deleting system directory '{resolved}' is forbidden.")
+        except OSError:
+            pass
+    return resolved
+
+
+def file_delete_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
+    """Reversibly move a file or folder to <data>/trash/<UTC timestamp>/<name>."""
+    raw_path = str(args["path"])
+    target = _validate_delete_path(raw_path, scope)
+    if not target.exists():
+        raise FileNotFoundError(f"Target not found: {raw_path}")
+
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+    trash_dir = get_default_data_dir() / "trash" / ts
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    dest = trash_dir / target.name
+    shutil.move(str(target), str(dest))
+
+    meta = {
+        "name": target.name,
+        "original_path": str(target),
+        "deleted_at_utc": ts,
+    }
+    (trash_dir / "metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return f"Moved '{target.name}' to reversible trash: {dest}"
+
+
+def file_restore_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
+    """Restore the newest matching trash entry by name back to its original path."""
+    name = str(args["name"]).strip()
+    if not name or "/" in name or "\\" in name or ".." in name:
+        raise PermissionError(f"Invalid trash entry name: '{name}'")
+
+    trash_root = get_default_data_dir() / "trash"
+    if not trash_root.is_dir():
+        raise FileNotFoundError(f"No trash entries found for '{name}'.")
+
+    for entry_dir in sorted(trash_root.iterdir(), key=lambda p: p.name, reverse=True):
+        meta_file = entry_dir / "metadata.json"
+        item_path = entry_dir / name
+        if meta_file.is_file() and item_path.exists():
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            orig_path = _validate_delete_path(str(meta["original_path"]), scope)
+            orig_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(item_path), str(orig_path))
+            shutil.rmtree(entry_dir, ignore_errors=True)
+            return f"Restored '{name}' to {orig_path}"
+
+    raise FileNotFoundError(f"No trash entry found with name '{name}'.")
 
 
 def file_write_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
@@ -364,6 +454,39 @@ RESEARCH_QUERY_TOOL = ToolDefinition(
 )
 
 
+FILE_DELETE_TOOL = ToolDefinition(
+    name="file_delete",
+    description="Safely delete a file or folder by moving it to reversible trash.",
+    action_name="filesystem.purge",
+    risk=ActionRisk.CRITICAL,
+    scope=ResourceScope(filesystem_prefixes=frozenset(["."])),
+    parameters=(
+        ToolParameterSchema(
+            name="path",
+            param_type=ParamType.PATH,
+            required=True,
+            description="Path of file or folder to move to trash.",
+        ),
+    ),
+)
+
+FILE_RESTORE_TOOL = ToolDefinition(
+    name="file_restore",
+    description="Restore the newest deleted file or folder from trash by name.",
+    action_name="filesystem.write",
+    risk=ActionRisk.MEDIUM,
+    scope=ResourceScope(filesystem_prefixes=frozenset(["."])),
+    parameters=(
+        ToolParameterSchema(
+            name="name",
+            param_type=ParamType.STRING,
+            required=True,
+            description="Original filename or folder name to restore from trash.",
+        ),
+    ),
+)
+
+
 def register_builtin_tools(
     broker: ToolBroker,
     allowed_roots: Optional[Sequence[Path]] = None,
@@ -375,6 +498,8 @@ def register_builtin_tools(
     list_tool = FILE_LIST_TOOL
     search_tool = FILE_SEARCH_TOOL
     research_tool = RESEARCH_QUERY_TOOL
+    delete_tool = FILE_DELETE_TOOL
+    restore_tool = FILE_RESTORE_TOOL
 
     if allowed_roots:
         root_strs = frozenset([str(r.resolve()) for r in allowed_roots])
@@ -419,6 +544,22 @@ def register_builtin_tools(
             scope=scope,
             parameters=RESEARCH_QUERY_TOOL.parameters,
         )
+        delete_tool = ToolDefinition(
+            name=FILE_DELETE_TOOL.name,
+            description=FILE_DELETE_TOOL.description,
+            action_name=FILE_DELETE_TOOL.action_name,
+            risk=FILE_DELETE_TOOL.risk,
+            scope=scope,
+            parameters=FILE_DELETE_TOOL.parameters,
+        )
+        restore_tool = ToolDefinition(
+            name=FILE_RESTORE_TOOL.name,
+            description=FILE_RESTORE_TOOL.description,
+            action_name=FILE_RESTORE_TOOL.action_name,
+            risk=FILE_RESTORE_TOOL.risk,
+            scope=scope,
+            parameters=FILE_RESTORE_TOOL.parameters,
+        )
 
     broker.register(write_tool, inline_handler=file_write_handler)
     broker.register(read_tool, inline_handler=file_read_handler)
@@ -427,3 +568,5 @@ def register_builtin_tools(
     broker.register(search_tool, inline_handler=file_search_handler)
     broker.register(DEV_RUNNER_TOOL, inline_handler=dev_runner_handler)
     broker.register(research_tool, inline_handler=research_query_handler)
+    broker.register(delete_tool, inline_handler=file_delete_handler)
+    broker.register(restore_tool, inline_handler=file_restore_handler)
