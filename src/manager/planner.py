@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -79,11 +81,21 @@ class PlanValidationError(RuntimeError):
     """Raised when a candidate plan fails structural, semantic, or boundary validation."""
 
 
+@dataclass(frozen=True)
+class CapabilityGap:
+    """Structured result when no registered tool matches the user's goal."""
+
+    task_text: str
+    tools_checked: List[str]
+    reason: str = "no_matching_tool"
+
+
 class StructuredPlanner:
     """Provider-neutral planner generating strictly validated task plans."""
 
-    def __init__(self, provider: LocalReasoningProvider) -> None:
+    def __init__(self, provider: LocalReasoningProvider, structured_plans: bool = False) -> None:
         self.provider = provider
+        self.structured_plans = structured_plans
 
     def validate_synthesis_context(self, synthesis: Any) -> bool:
         """Inspect synthesis status to distinguish successful AI synthesis from degraded fallback.
@@ -111,6 +123,7 @@ class StructuredPlanner:
         context_ir: ContextIR,
         broker: ToolBroker,
         synthesis: Optional[Any] = None,
+        allowed_tool_names: Optional[Sequence[str]] = None,
     ) -> Plan:
         """Generate a validated Plan from ContextIR using local reasoning.
 
@@ -137,12 +150,13 @@ class StructuredPlanner:
                 )
 
         system_prompt = self._build_system_prompt()
-        prompt = self._build_planning_prompt(context_ir, broker)
+        prompt = self._build_planning_prompt(context_ir, broker, allowed_tool_names=allowed_tool_names)
         return self._execute_plan_with_repair(
             prompt=prompt,
             system_prompt=system_prompt,
             context_ir=context_ir,
             broker=broker,
+            allowed_tool_names=allowed_tool_names,
         )
 
     def generate_replan(
@@ -197,14 +211,18 @@ class StructuredPlanner:
         system_prompt: str,
         context_ir: ContextIR,
         broker: ToolBroker,
+        allowed_tool_names: Optional[Sequence[str]] = None,
     ) -> Plan:
         """Execute a planning query with one bounded repair attempt on validation failure."""
+        fmt: Dict[str, Any] = {"type": "json_object"}
+        if self.structured_plans:
+            fmt = {"type": "json_object", "schema": Plan.model_json_schema()}
         req = ReasoningRequest(
             prompt=prompt,
             system_prompt=system_prompt,
             temperature=0.0,
             max_tokens=2048,
-            response_format={"type": "json_object"},
+            response_format=fmt,
         )
         response = self.provider.reason(req)
 
@@ -225,13 +243,14 @@ class StructuredPlanner:
                 failed_output=response.content,
                 error_message=str(first_error),
                 broker=broker,
+                allowed_tool_names=allowed_tool_names,
             )
             repair_req = ReasoningRequest(
                 prompt=repair_prompt,
                 system_prompt=system_prompt,
                 temperature=0.0,
                 max_tokens=2048,
-                response_format={"type": "json_object"},
+                response_format=fmt,
             )
             repair_response = self.provider.reason(repair_req)
 
@@ -333,16 +352,25 @@ class StructuredPlanner:
                     raise
 
     def _parse_json(self, content: str) -> Dict[str, Any]:
-        """Cleanly extract and parse JSON object from model response without regex."""
-        text = content.strip()
+        """Extract and parse JSON object from model response, stripping <think>, fences, and leading text."""
+        text = re.sub(r"<think\b[^>]*>.*?(?:</think\s*>|\Z)", "", content or "", flags=re.IGNORECASE | re.DOTALL).strip()
         # Strip markdown json code block fences if present
-        if text.startswith("```"):
-            lines = text.splitlines()
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].startswith("```"):
-                lines = lines[:-1]
-            text = "\n".join(lines).strip()
+        if "```" in text:
+            fence_m = re.search(r"```(?:json)?\s*\n(.*?)\n```", text, re.IGNORECASE | re.DOTALL)
+            if fence_m:
+                text = fence_m.group(1).strip()
+            elif text.startswith("```"):
+                lines = text.splitlines()[1:]
+                if lines and lines[-1].startswith("```"):
+                    lines = lines[:-1]
+                text = "\n".join(lines).strip()
+
+        # Strip leading/trailing prose around the first JSON object if needed
+        if not text.startswith("{"):
+            first_brace = text.find("{")
+            last_brace = text.rfind("}")
+            if first_brace != -1 and last_brace > first_brace:
+                text = text[first_brace : last_brace + 1]
 
         try:
             data = json.loads(text)
@@ -366,9 +394,17 @@ class StructuredPlanner:
             "4. Never output markdown prose or explanations outside the JSON object.\n"
         )
 
-    def _build_planning_prompt(self, context: ContextIR, broker: ToolBroker) -> str:
+    def _build_planning_prompt(
+        self,
+        context: ContextIR,
+        broker: ToolBroker,
+        allowed_tool_names: Optional[Sequence[str]] = None,
+    ) -> str:
+        allowed_set = set(allowed_tool_names) if allowed_tool_names is not None else None
         tools_summary = []
         for name, tool_def in broker.list_tools().items():
+            if allowed_set is not None and name not in allowed_set:
+                continue
             param_docs = []
             for p in tool_def.parameters:
                 req_str = "required" if p.required else "optional"
@@ -432,8 +468,12 @@ class StructuredPlanner:
         failed_output: str,
         error_message: str,
         broker: ToolBroker,
+        allowed_tool_names: Optional[Sequence[str]] = None,
     ) -> str:
-        tools_list = ", ".join(broker.list_tools().keys())
+        allowed_set = set(allowed_tool_names) if allowed_tool_names is not None else None
+        tools_list = ", ".join(
+            name for name in broker.list_tools().keys() if allowed_set is None or name in allowed_set
+        )
         return (
             f"Your previous plan output was REJECTED due to validation errors.\n"
             f"ERROR: {error_message}\n\n"

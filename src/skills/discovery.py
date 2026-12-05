@@ -46,6 +46,7 @@ class ToolDiscoveryService:
         allowed_bindings: Optional[Sequence[str]] = None,
         max_risk: Optional[ActionRisk] = None,
         top_k: Optional[int] = None,
+        min_score: float = 0.1,
     ) -> List[ToolDefinition]:
         """Filter and rank tools deterministically.
 
@@ -97,7 +98,8 @@ class ToolDiscoveryService:
                 score = self._custom_ranker(tool, intent)
             else:
                 score = self._calculate_deterministic_score(tool, intent, intent_tokens)
-            scored.append((score, tool))
+            if score >= min_score:
+                scored.append((score, tool))
 
         # Sort: score DESC, tool.name ASC (deterministic tie-breaking)
         scored.sort(key=lambda item: (-item[0], item[1].name))

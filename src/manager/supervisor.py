@@ -52,7 +52,8 @@ from src.manager.models import (
 )
 from src.manager.observation import ObservationStatus, StepObservation
 from src.manager.persistent_engine import PersistentExecutionEngine
-from src.manager.planner import PlanValidationError, StructuredPlanner
+from src.manager.planner import CapabilityGap, PlanValidationError, StructuredPlanner
+from src.skills.discovery import ToolDiscoveryService
 from src.manager.research import (
     DiagnosticInvestigator,
     LocalDocResearchProvider,
@@ -1207,9 +1208,83 @@ class Supervisor:
             additional_constraints=constraints if constraints else None,
         )
 
+        # TOOL SHORTLISTING & CAPABILITY GAP CHECK
+        shortlist_names: Optional[List[str]] = None
+        if self._tools is not None:
+            catalog = self._tools.list_tools()
+            if catalog:
+                shortlist = ToolDiscoveryService().filter_tools(
+                    catalog,
+                    intent=goal_text,
+                    top_k=5,
+                    min_score=0.1,
+                )
+                if not shortlist and self._model_gateway is not None:
+                    gap = CapabilityGap(
+                        task_text=goal_text,
+                        tools_checked=sorted(catalog.keys()),
+                        reason="no_matching_tool",
+                    )
+                    logger.info(
+                        "Capability gap detected (reason=%s, tools_checked=%d).",
+                        gap.reason,
+                        len(gap.tools_checked),
+                    )
+                    if self._authority is not None and hasattr(self._authority, "_auditor"):
+                        try:
+                            from src.trust.audit import AuditDecision, AuditEventType
+
+                            self._authority._auditor.write(
+                                event_type=AuditEventType.AUTHZ_DECISION,
+                                actor="supervisor",
+                                target_entity_type="capability_gap",
+                                target_entity_id="no_matching_tool",
+                                decision=AuditDecision.DENY,
+                                policy_rule_id="capability_gap_no_matching_tool",
+                                telemetry={"tools_checked_count": len(gap.tools_checked)},
+                            )
+                        except Exception:
+                            pass
+                    tool_desc = ", ".join(
+                        f"{n} ({t.description.rstrip('.')})" for n, t in sorted(catalog.items())
+                    )
+                    skill_desc = ""
+                    s_reg = getattr(self, "_skill_registry", None) or getattr(self, "_skills", None)
+                    if s_reg is not None and hasattr(s_reg, "list_skills"):
+                        skills_list = s_reg.list_skills()
+                        if skills_list:
+                            skill_desc = "; skills: " + ", ".join(
+                                f"{s.manifest.skill_id} ({s.manifest.description.rstrip('.')})"
+                                for s in sorted(skills_list, key=lambda x: x.manifest.skill_id)
+                            )
+                    gap_reply = (
+                        f"I do not have a matching tool for that request yet. "
+                        f"Here is what I can do today — tools: {tool_desc}{skill_desc}. "
+                        f"If you would like, we can reframe this using one of those capabilities or discuss it in plain chat."
+                    )
+                    return GoalExecutionResult(
+                        goal_text=goal_text,
+                        success=False,
+                        synthesis=gap_reply,
+                        task_record=None,
+                        observations=[],
+                        routing_decision=routing_decision,
+                        capability_gap=gap,
+                    )
+                if shortlist:
+                    shortlist_names = [t.name for t in shortlist]
+
         # PLANNING (with one internal repair attempt)
         try:
-            plan = planner.generate_plan(context_ir, self._tools)
+            if shortlist_names is not None and hasattr(planner, "generate_plan"):
+                import inspect as _inspect
+
+                if "allowed_tool_names" in _inspect.signature(planner.generate_plan).parameters:
+                    plan = planner.generate_plan(context_ir, self._tools, allowed_tool_names=shortlist_names)
+                else:
+                    plan = planner.generate_plan(context_ir, self._tools)
+            else:
+                plan = planner.generate_plan(context_ir, self._tools)
         except PlanValidationError as exc:
             logger.error("Planning failed for goal %r: %s", goal_text, exc)
             elapsed_ms = (time.perf_counter() - t_start) * 1000.0
@@ -2093,6 +2168,7 @@ class GoalExecutionResult:
         "observations",
         "routing_decision",
         "synthesis_result",
+        "capability_gap",
     )
 
     def __init__(
@@ -2104,6 +2180,7 @@ class GoalExecutionResult:
         observations: list,
         routing_decision: Optional[Any] = None,
         synthesis_result: Optional[Any] = None,
+        capability_gap: Optional[Any] = None,
     ) -> None:
         self.goal_text = goal_text
         self.success = success
@@ -2116,6 +2193,7 @@ class GoalExecutionResult:
         self.task_record = task_record
         self.observations = observations
         self.routing_decision = routing_decision
+        self.capability_gap = capability_gap
 
     def __repr__(self) -> str:
         return (
