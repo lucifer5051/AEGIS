@@ -123,3 +123,68 @@ Command: `pytest tests/test_desktop_app.py tests/test_desktop_awareness.py tests
 - **Conversational & task execution in `SageApplication` with `qwen3.5:4b`** (S1–S6, S9, S10: 100% failed with empty output / `Invalid JSON ... char 0` because `Friday`/`Supervisor` do not pass `think=false` to `OllamaProviderAdapter`).
 - **Desktop GUI automation & browser automation** (Step 0.5, S7, S8, Step 3 skips: `windows-mcp-server`, `agent-desktop`, and compiled `sage-desktop-watcher.exe` are all absent).
 - **Missing general-assistant tools** (Step 1: no file/folder delete, audio/media, Blender, reminder, or PDF summarisation tools in `ToolBroker`).
+
+---
+
+## After Prompt 19
+
+### Structured-Output Measurement (Part B3, Real `qwen3.5:4b`, 10 Planning Prompts, `think=false`)
+
+| Setting | Valid-JSON Rate | Schema-Valid Rate (`Plan` + `validate_plan`) |
+|---|---|---|
+| `structured_plans=False` (`"format": "json"`) | 10 / 10 (100%) | **6 / 10 (60%)** |
+| `structured_plans=True` (`"format": Plan.model_json_schema()`) | 10 / 10 (100%) | **1 / 10 (10%)** |
+
+`structured_plans` is kept `False` by default because Ollama's JSON-schema grammar degraded `Plan` schema compliance on `qwen3.5:4b` from 60% to 10%.
+
+### Re-Run Scenario Table (`qwen3.5:4b` via `scripts/reality_check.py`)
+
+| ID | Outcome | Total (s) | Calls | Mean Latency | Tools Shown | Est. Prompt Tokens | Notes |
+|---|---|---:|---:|---:|---:|---:|---|
+| S1 | SUCCESS | 2.34 | 1 | 2321.4 ms | 0 | 135 | Plain conversational reply (down from 40.59s FAILED) |
+| S2 | PARTIAL | 9.11 | 2 | 4532.8 ms | 5 / 1 | 810 / 190 | `file_list` ran and returned `_sage_rc.db` |
+| S3 | FAILED | 12.88 | 1 | 12841.5 ms | 5 | 845 | Valid 2-step plan (`file_write` -> `file_read`), paused at `AWAITING_APPROVAL` |
+| S4 | FAILED | 32.79 | 2 | 16382.2 ms | 5 | 863 / 954 | `Invalid JSON` at line 35 col 19 (char 1839) on initial + repair (`num_predict=512` truncation) |
+| S5_DENY | BLOCKED BY POLICY | 9.02 | 1 | 8978.1 ms | 5 | 827 | Planned `file_delete`; denied & `victim` (3 files) remained intact |
+| S5_APPROVE | BLOCKED BY POLICY | 8.41 | 1 | 8334.9 ms | 5 | 827 | Planned `file_delete`; `ApprovalStore` approved, but `resume_task` -> `ToolBroker.invoke` re-hit `ApprovalRequiredError` |
+| S6 | FAILED | 13.18 | 1 | 13102.9 ms | 5 | 872 | Planned `file_read` -> `file_write` (`"[CONTENT_FROM_STEP_1].upper()"`); `file_read` hit `FileNotFoundError` because S3 `note.txt` was not written |
+| S7 | NOT AVAILABLE | 0.00 | 0 | 0.0 ms | 0 | 0 | No desktop backend installed |
+| S8 | NOT AVAILABLE | 0.00 | 0 | 0.0 ms | 0 | 0 | No desktop observer backend |
+| S9 | FAILED | 13.94 | 1 | 13840.3 ms | 5 | 826 | Valid 2-step plan (`file_write` -> `python_eval`), paused at `AWAITING_APPROVAL` |
+| S10_S3 | FAILED | 13.51 | 1 | 13462.4 ms | 5 | 846 | Shortlist reduced prompt from 7 tools (~1077 tok) to 5 tools (~846 tok); paused at approval |
+| S10_S9 | FAILED | 14.46 | 1 | 14301.7 ms | 5 | 826 | Shortlist reduced prompt from 7 tools (~1069 tok) to 5 tools (~826 tok); paused at approval |
+
+### Observed Failure Modes of `qwen3.5:4b` (After Prompt 19)
+
+1. **Malformed / truncated JSON on long multi-step plans:** `2 / 12` model calls (S4 initial + repair, `char 1839`, exceeding `num_predict=512` on a 4-step plan).
+2. **Hallucinated / placeholder step arguments:** `1 / 12` model calls (S6 planned `file_write` with `content: "[CONTENT_FROM_STEP_1].upper()"`).
+3. **Wrong tool:** `0 / 12` calls (shortlist correctly ranked `file_list`, `file_write`, `file_delete`, `file_read`, `python_eval`).
+4. **Loops:** `0 / 12` calls.
+5. **Non-model blocker (`Supervisor.resume_task` -> `ToolBroker.invoke`):** Approval-gated tools (`file_write`, `file_delete`) correctly pause at `AWAITING_APPROVAL`, and `ApprovalStore` records the approval, but `ToolBroker.invoke` does not pass `approval_request_id` to `TrustAuthority.request_capability`, so resumed steps re-trigger `ApprovalRequiredError`.
+
+### Updated Honest Summary (After Prompt 19)
+
+- **WORKS TODAY:**
+  - `qwen3.5:4b` via `/api/chat` with `think=false` (S1 `2.34s` chat; planning latency `7.5–16.4s`, down from `40–77s`).
+  - `ToolDiscoveryService` shortlist (`min_score=0.1`, max 5 tools) & `CapabilityGap` detection (skips planner on `"play some music"`, audits `capability_gap_no_matching_tool`).
+  - Reversible `file_delete` (`ActionRisk.CRITICAL`) & `file_restore` (`ActionRisk.MEDIUM`) with path/traversal/symlink/system-dir guards (verified in unit tests; blocked as expected when unapproved in S5_DENY).
+- **WORKS PARTLY:**
+  - `StructuredPlanner` with `qwen3.5:4b` (produces valid single/two-step plans in S2, S3, S5, S9, S10, and 60% schema-valid in B3, but truncates 4-step plans at `num_predict=512` in S4 and uses placeholder step-output syntax in S6).
+- **DOES NOT WORK:**
+  - Resuming `AWAITING_APPROVAL` steps through `Supervisor.resume_task` -> `ToolBroker.invoke` (S3, S5_APPROVE, S9, S10 stay paused because `approval_request_id` is not forwarded).
+  - Desktop & browser GUI automation (S7, S8: prerequisites absent).
+
+---
+
+## Desktop Prerequisites (Part E, Read-Only)
+
+1. **Windows MCP Server (`src/desktop/mcp_client.py` & `src/desktop/config.py`):**
+   - Launch command: `[str(config.executable_path)]` plus `["--persona", config.persona]` when `config.persona` is set, over stdio JSON-RPC 2.0.
+   - Package name: `windows-mcp` (install single command for owner when ready: `uv tool install windows-mcp`).
+2. **`tools/sage-desktop-watcher/sage-desktop-watcher.csproj`:**
+   - `<TargetFramework>net9.0-windows</TargetFramework>`.
+   - Installed SDKs: `9.0.314`, `10.0.300`; installed runtimes include `Microsoft.NETCore.App 9.0.16` and `Microsoft.WindowsDesktop.App 9.0.16`.
+   - Offline build: `dotnet build` can target `net9.0-windows` with the installed 9.0.314 SDK/runtime without a targeting-pack download (unless external NuGet packages are uncached).
+3. **`agent-desktop` Integration Interface (`src/desktop/client.py`):**
+   - An `AgentDesktopClient` backend would implement the `DesktopObserverClient` interface: `is_running`, `start()`, `stop()`, `ping(timeout)`, `inspect(hwnd, max_depth)`, `invoke(automation_id, name)`, `set_value(value, automation_id, name)`, `click(x, y, automation_id, name)`, `type_text(text)`, `shortcut(keys)`, `screenshot(hwnd)`, plus `add_event_listener` / `remove_event_listener`.
+

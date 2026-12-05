@@ -95,14 +95,14 @@ def snapshot_tasks(app: SageApplication, since_idx: int) -> List[Dict[str, Any]]
                 {
                     "step_id": s.step_id,
                     "index": s.step_index,
-                    "title": _sanitise(s.title),
-                    "tool": s.tool_name,
-                    "args": _sanitise(json.dumps(s.tool_args or {})),
+                    "title": _sanitise(getattr(s, "action_name", None) or getattr(s, "tool_name", "")),
+                    "tool": getattr(s, "tool_name", ""),
+                    "args": _sanitise(json.dumps(getattr(s, "arguments", None) or getattr(s, "tool_args", None) or {})),
                     "state": getattr(s.state, "value", str(s.state)),
                     "started_at": getattr(s, "started_at", None),
                     "completed_at": getattr(s, "completed_at", None),
-                    "result": _sanitise((s.result_summary or "")[:300]),
-                    "error": _sanitise((s.error_message or "")[:200]),
+                    "result": _sanitise((getattr(s, "result_summary", None) or "")[:300]),
+                    "error": _sanitise((getattr(s, "error_message", None) or "")[:200]),
                 }
                 for s in steps
             ],
@@ -132,7 +132,7 @@ def run_all() -> int:
         prompt = request.prompt or ""
         sys_p = request.system_prompt or ""
         # Count tool names mentioned in prompt (best-effort visibility into discovery)
-        tool_matches = re.findall(r"\b(dev_runner|file_list|file_read|file_search|file_write|python_eval|research_query)\b", prompt + "\n" + sys_p)
+        tool_matches = re.findall(r"\b(dev_runner|file_delete|file_list|file_read|file_restore|file_search|file_write|python_eval|research_query)\b", prompt + "\n" + sys_p)
         err_text = None
         try:
             resp = orig_generate(request, allow_fallback=allow_fallback)
@@ -153,6 +153,8 @@ def run_all() -> int:
 
     gw.generate = instrumented_generate  # type: ignore[method-assign]
 
+    orig_cwd = os.getcwd()
+    os.chdir(sandbox)
     app = SageApplication(db_path=db_path, model_gateway=gw)
     app.start()
 
@@ -173,10 +175,10 @@ def run_all() -> int:
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 fut = pool.submit(_exec)
-                reply = fut.result(timeout=300.0)
+                reply = fut.result(timeout=180.0)
         except concurrent.futures.TimeoutError:
             outcome = "TIMEOUT"
-            exc_err = "Scenario exceeded 300s timeout"
+            exc_err = "Scenario exceeded 180s timeout"
         except Exception as exc:
             exc_err = f"{type(exc).__name__}: {exc}"
 
@@ -349,6 +351,7 @@ def run_all() -> int:
 
     finally:
         app.stop()
+        os.chdir(orig_cwd)
 
     out_json = sandbox / "_rc_results.json"
     out_json.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
