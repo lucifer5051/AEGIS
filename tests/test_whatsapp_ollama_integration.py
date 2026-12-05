@@ -481,19 +481,20 @@ def test_prompt_budget_guard_drops_oldest_history():
 
 
 def test_non_drafting_ollama_call_unaffected(ollama_stub):
-    """Standard calls to OllamaProviderAdapter (without metadata think/use_chat) route to /api/generate without 'think'."""
+    """Standard calls to OllamaProviderAdapter route through /api/chat with think=False for thinking models."""
     adapter = OllamaProviderAdapter(provider_id="ollama", base_url=ollama_stub["url"])
     req = ModelRequest(
         prompt="Write a unit test.",
         model_id="qwen3.5:4b",
     )
     resp = adapter.generate(req)
-    assert resp.content == "Response generated from api/generate"
+    assert resp.content
 
-    gen_requests = [r for r in ollama_stub["handler"].received_requests if r["path"] == "/api/generate"]
-    assert len(gen_requests) == 1
-    assert "think" not in gen_requests[0]["payload"]
-    assert "messages" not in gen_requests[0]["payload"]
+    chat_requests = [r for r in ollama_stub["handler"].received_requests if r["path"] == "/api/chat"]
+    assert len(chat_requests) == 1
+    assert chat_requests[0]["payload"]["think"] is False
+    assert chat_requests[0]["payload"]["options"]["num_ctx"] == 4096
+    assert chat_requests[0]["payload"]["keep_alive"] == "60m"
 
 
 def test_bug_catch_proof_db_conn_as_model_gateway(tmp_path):

@@ -1,0 +1,158 @@
+"""Tests for Prompt 19 Part A: /api/chat + think=false default for all Ollama callers."""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from src.models.adapters.ollama import OllamaProviderAdapter
+from src.models.domain import ModelRequest, TaskCategory
+from src.models.gateway import ModelGateway
+from src.models.provider_adapter import GatewayReasoningProvider
+from src.models.registry import ModelRegistry
+from src.models.router import ModelRouter
+from src.reasoning.models import ReasoningRequest
+
+
+def _start_stub(handler_cls):
+    srv = HTTPServer(("127.0.0.1", 0), handler_cls)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, f"http://127.0.0.1:{srv.server_port}"
+
+
+def test_default_chat_and_planning_defaults():
+    recorded = []
+
+    class StubHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(ln).decode("utf-8")) if ln else {}
+            recorded.append((self.path, payload))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if self.path == "/api/show":
+                caps = ["completion", "thinking"] if "qwen3" in payload.get("model", "") else ["completion"]
+                self.wfile.write(json.dumps({"capabilities": caps}).encode())
+            else:
+                self.wfile.write(json.dumps({"message": {"role": "assistant", "content": "<think>x</think>OK"}, "done": True}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _start_stub(StubHandler)
+    try:
+        adapter = OllamaProviderAdapter(base_url=url, default_model="qwen3.5:4b")
+        # 1. Chat default
+        r_chat = adapter.generate(ModelRequest(prompt="Hi", model_id="qwen3.5:4b", task_category=TaskCategory.GENERAL_CHAT))
+        assert r_chat.content == "OK"
+        chat_reqs = [p for path, p in recorded if path == "/api/chat"]
+        assert chat_reqs[-1]["think"] is False
+        assert chat_reqs[-1]["options"]["num_predict"] == 256
+        assert chat_reqs[-1]["options"]["num_ctx"] == 4096
+        assert chat_reqs[-1]["keep_alive"] == "60m"
+
+        # 2. Planning default (num_predict=512, cached /api/show)
+        show_before = sum(1 for path, _ in recorded if path == "/api/show")
+        adapter.generate(ModelRequest(prompt="Plan", model_id="qwen3.5:4b", task_category=TaskCategory.REASONING))
+        show_after = sum(1 for path, _ in recorded if path == "/api/show")
+        assert show_after == show_before  # cached!
+        assert [p for path, p in recorded if path == "/api/chat"][-1]["options"]["num_predict"] == 512
+
+        # 3. Non-thinking model from /api/show omits think
+        adapter.generate(ModelRequest(prompt="Hi", model_id="llama3:8b"))
+        assert "think" not in [p for path, p in recorded if path == "/api/chat"][-1]
+
+        # 4. reasoning=True override
+        adapter.generate(ModelRequest(prompt="Deep", model_id="qwen3.5:4b", metadata={"reasoning": True}))
+        last = [p for path, p in recorded if path == "/api/chat"][-1]
+        assert last["think"] is True
+        assert last["options"]["num_predict"] >= 2048
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_empty_after_thinking_retries_once_with_think_false(caplog):
+    recorded = []
+
+    class EmptyThinkOnceHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(ln).decode("utf-8")) if ln else {}
+            recorded.append((self.path, payload))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if self.path == "/api/show":
+                self.wfile.write(json.dumps({"capabilities": ["thinking"]}).encode())
+            else:
+                chat_n = sum(1 for p, _ in recorded if p == "/api/chat")
+                if chat_n == 1:
+                    self.wfile.write(json.dumps({"message": {"role": "assistant", "content": "", "thinking": "long thought"}, "done": True}).encode())
+                else:
+                    self.wfile.write(json.dumps({"message": {"role": "assistant", "content": "Recovered answer"}, "done": True}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _start_stub(EmptyThinkOnceHandler)
+    try:
+        adapter = OllamaProviderAdapter(base_url=url, default_model="qwen3.5:4b")
+        with caplog.at_level("WARNING"):
+            resp = adapter.generate(ModelRequest(prompt="Hello", model_id="qwen3.5:4b", metadata={"reasoning": True}))
+        assert resp.content == "Recovered answer"
+        assert "EMPTY_AFTER_THINKING" in caplog.text
+        chats = [p for path, p in recorded if path == "/api/chat"]
+        assert len(chats) == 2
+        assert chats[0]["think"] is True
+        assert chats[1]["think"] is False
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_supervisor_gateway_reasoning_uses_chat_think_false():
+    recorded = []
+
+    class StubHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"models": [{"name": "qwen3.5:4b"}]}).encode())
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(ln).decode("utf-8")) if ln else {}
+            recorded.append((self.path, payload))
+            self.send_response(200)
+            self.end_headers()
+            if self.path == "/api/show":
+                self.wfile.write(json.dumps({"capabilities": ["thinking"]}).encode())
+            else:
+                self.wfile.write(json.dumps({"message": {"role": "assistant", "content": "{}"}, "done": True}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _start_stub(StubHandler)
+    try:
+        reg = ModelRegistry()
+        adapter = OllamaProviderAdapter(base_url=url, default_model="qwen3.5:4b")
+        reg.register_provider(adapter)
+        reg.set_alias("reasoning", "qwen3.5:4b")
+        gw = ModelGateway(registry=reg, router=ModelRouter(registry=reg))
+        rp = GatewayReasoningProvider(gateway=gw, preferred_model_or_alias="reasoning")
+        resp = rp.reason(ReasoningRequest(prompt="Plan", system_prompt="JSON", response_format={"type": "json_object"}))
+        assert resp.content == "{}"
+        chats = [p for path, p in recorded if path == "/api/chat"]
+        assert len(chats) == 1
+        assert chats[0]["think"] is False
+        assert chats[0]["options"]["num_predict"] == 512
+        assert chats[0]["format"] == "json"
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -7,6 +7,8 @@ Canonical Reference:
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -24,6 +26,7 @@ from src.models.domain import (
     ProviderHealth,
     ProviderHealthStatus,
     ProviderType,
+    TaskCategory,
 )
 from src.models.errors import (
     ModelGatewayError,
@@ -32,8 +35,16 @@ from src.models.errors import (
 )
 
 
+logger = logging.getLogger(__name__)
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_THINKING_MODEL_PREFIXES = ("qwen3", "qwen3.5")
+_THINK_TAG_RE = re.compile(r"<think\b[^>]*>.*?(?:</think\s*>|\Z)", re.IGNORECASE | re.DOTALL)
+
+
+def _strip_thinking_tags(text: str) -> str:
+    return _THINK_TAG_RE.sub("", text or "").strip()
 
 
 def open_loopback_aware(req: urllib.request.Request, timeout: float):
@@ -65,6 +76,28 @@ class OllamaProviderAdapter(BaseModelProvider):
         )
         self.default_model = default_model
         self._http_client = http_client
+        self._thinking_support_cache: Dict[str, bool] = {}
+
+    def _supports_thinking(self, model: str) -> bool:
+        """Detect via /api/show capabilities (cached per model), falling back to prefix list."""
+        if model in self._thinking_support_cache:
+            return self._thinking_support_cache[model]
+
+        supported: Optional[bool] = None
+        try:
+            info = self._request("/api/show", {"model": model}, timeout=3.0)
+            caps = info.get("capabilities")
+            if isinstance(caps, list):
+                supported = any(str(c).lower() == "thinking" for c in caps)
+        except Exception:
+            supported = None
+
+        if supported is None:
+            m_lower = model.lower()
+            supported = any(m_lower.startswith(p) for p in _THINKING_MODEL_PREFIXES)
+
+        self._thinking_support_cache[model] = supported
+        return supported
 
     def _request(
         self,
@@ -147,77 +180,77 @@ class OllamaProviderAdapter(BaseModelProvider):
 
     def generate(self, request: ModelRequest) -> ModelResponse:
         model = request.model_id or self.default_model
-        timeout = request.metadata.get("timeout_seconds") if request.metadata else None
+        meta = request.metadata or {}
+        timeout = meta.get("timeout_seconds")
+        reasoning_override = bool(meta.get("reasoning") is True)
+        is_planning = (
+            request.task_category == TaskCategory.REASONING
+            or request.response_format is not None
+        )
 
-        # Check if chat endpoint with thinking disabled is requested
-        if request.metadata and (request.metadata.get("use_chat") or "think" in request.metadata):
-            messages = []
-            if request.system_prompt:
-                messages.append({"role": "system", "content": request.system_prompt})
-            messages.append({"role": "user", "content": request.prompt})
+        messages = []
+        if request.system_prompt:
+            messages.append({"role": "system", "content": request.system_prompt})
+        messages.append({"role": "user", "content": request.prompt})
 
-            chat_payload: Dict[str, Any] = {
-                "model": model,
-                "messages": messages,
-                "stream": False,
-                "options": {
-                    "temperature": request.temperature,
-                    "top_p": request.top_p,
-                    "num_predict": request.max_tokens,
-                    "stop": request.stop_sequences,
-                },
-            }
-            if "think" in request.metadata:
-                chat_payload["think"] = request.metadata["think"]
-            if "keep_alive" in request.metadata:
-                chat_payload["keep_alive"] = request.metadata["keep_alive"]
-            if "options" in request.metadata:
-                chat_payload["options"].update(request.metadata["options"])
-            if request.response_format and request.response_format.get("type") == "json_object":
+        default_predict = 512 if is_planning else 256
+        if reasoning_override:
+            default_predict = max(request.max_tokens or 0, 2048)
+            timeout = max(float(timeout) if timeout is not None else 0.0, 180.0)
+
+        options: Dict[str, Any] = {
+            "temperature": request.temperature,
+            "top_p": request.top_p,
+            "num_predict": default_predict,
+            "num_ctx": 4096,
+            "stop": request.stop_sequences,
+        }
+        if isinstance(meta.get("options"), dict):
+            options.update(meta["options"])
+
+        chat_payload: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "keep_alive": meta.get("keep_alive", "60m"),
+            "options": options,
+        }
+
+        if "think" in meta:
+            chat_payload["think"] = meta["think"]
+        elif reasoning_override:
+            chat_payload["think"] = True
+        elif self._supports_thinking(model):
+            chat_payload["think"] = False
+
+        if request.response_format:
+            if "schema" in request.response_format:
+                chat_payload["format"] = request.response_format["schema"]
+            elif request.response_format.get("type") == "json_object":
                 chat_payload["format"] = "json"
 
-            start = time.perf_counter()
-            data = self._request("/api/chat", chat_payload, timeout=timeout)
-            elapsed_ms = (time.perf_counter() - start) * 1000.0
-
-            content = data.get("message", {}).get("content", "")
-            prompt_tokens = data.get("prompt_eval_count", 0)
-            eval_tokens = data.get("eval_count", 0)
-
-            return ModelResponse(
-                content=content,
-                model_id=model,
-                provider_id=self.provider_id,
-                request_id=request.request_id,
-                finish_reason="stop" if data.get("done") else "length",
-                usage=ModelUsage(
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=eval_tokens,
-                    total_tokens=prompt_tokens + eval_tokens,
-                ),
-                execution_duration_ms=elapsed_ms,
-            )
-
-        payload = {
-            "model": model,
-            "prompt": request.prompt,
-            "system": request.system_prompt or "",
-            "stream": False,
-            "options": {
-                "temperature": request.temperature,
-                "top_p": request.top_p,
-                "num_predict": request.max_tokens,
-                "stop": request.stop_sequences,
-            },
-        }
-        if request.response_format and request.response_format.get("type") == "json_object":
-            payload["format"] = "json"
-
         start = time.perf_counter()
-        data = self._request("/api/generate", payload, timeout=timeout)
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        data = self._request("/api/chat", chat_payload, timeout=timeout)
+        msg = data.get("message", {}) if isinstance(data.get("message"), dict) else {}
+        raw_content = msg.get("content", "")
+        content = _strip_thinking_tags(raw_content)
+        thinking_text = msg.get("thinking") or data.get("thinking") or ""
+        finish_reason = "stop" if data.get("done") else "length"
 
-        content = data.get("response", "")
+        if not content and thinking_text:
+            logger.warning(
+                "EMPTY_AFTER_THINKING for model '%s'; retrying once with think=False.",
+                model,
+            )
+            retry_payload = dict(chat_payload)
+            retry_payload["think"] = False
+            data = self._request("/api/chat", retry_payload, timeout=timeout)
+            msg = data.get("message", {}) if isinstance(data.get("message"), dict) else {}
+            content = _strip_thinking_tags(msg.get("content", ""))
+            if not content:
+                finish_reason = "EMPTY_AFTER_THINKING"
+
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
         prompt_tokens = data.get("prompt_eval_count", 0)
         eval_tokens = data.get("eval_count", 0)
 
@@ -226,7 +259,7 @@ class OllamaProviderAdapter(BaseModelProvider):
             model_id=model,
             provider_id=self.provider_id,
             request_id=request.request_id,
-            finish_reason="stop" if data.get("done") else "length",
+            finish_reason=finish_reason,
             usage=ModelUsage(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=eval_tokens,
