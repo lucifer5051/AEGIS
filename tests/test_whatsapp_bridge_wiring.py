@@ -587,30 +587,79 @@ def test_11_allowlist_generation(tmp_path):
 # ==============================================================================
 # TEST 12: Static Invariant: SendAuthorization constructed only in permitted files
 # ==============================================================================
-def test_12_send_authorization_ast_invariant():
-    repo_src = Path(__file__).parent.parent / "src"
-    permitted_files = {
-        (repo_src / "gateway" / "send_authorization.py").resolve(),
-    }
+def find_send_authorization_violations(src_root: Path) -> List[str]:
+    """Scan Python files under src_root for unauthorized SendAuthorization / factory usage."""
+    send_auth_file = (src_root / "gateway" / "send_authorization.py").resolve()
+    approval_file = (src_root / "gateway" / "draft_approval.py").resolve()
+    ctor_permitted = {send_auth_file}
+    factory_permitted = {send_auth_file, approval_file}
 
-    violations = []
-    for py_path in repo_src.rglob("*.py"):
+    violations: List[str] = []
+    for py_path in sorted(src_root.rglob("*.py")):
         resolved = py_path.resolve()
-        if resolved in permitted_files:
-            continue
-
         tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 func = node.func
                 func_name = getattr(func, "id", None) or getattr(func, "attr", None)
-                if func_name == "SendAuthorization":
-                    violations.append(f"{py_path}:{node.lineno}")
+                if func_name == "SendAuthorization" and resolved not in ctor_permitted:
+                    violations.append(f"{py_path}:{node.lineno} (SendAuthorization call)")
+                elif func_name == "create_send_authorization" and resolved not in factory_permitted:
+                    violations.append(f"{py_path}:{node.lineno} (create_send_authorization call)")
+            elif isinstance(node, ast.ImportFrom) and resolved not in factory_permitted:
+                if any(alias.name == "create_send_authorization" for alias in node.names):
+                    violations.append(f"{py_path}:{node.lineno} (create_send_authorization import)")
+            elif isinstance(node, ast.Attribute) and resolved not in factory_permitted:
+                if node.attr == "create_send_authorization":
+                    violations.append(f"{py_path}:{node.lineno} (create_send_authorization attribute access)")
+    return violations
 
+
+def test_12_send_authorization_ast_invariant():
+    repo_src = Path(__file__).parent.parent / "src"
+    violations = find_send_authorization_violations(repo_src)
     assert violations == [], (
-        f"Security Invariant Violated: SendAuthorization instantiated in unauthorized files: {violations}. "
-        "SendAuthorization may only be constructed inside src/gateway/send_authorization.py."
+        f"Security Invariant Violated: unauthorized SendAuthorization / create_send_authorization usage: {violations}. "
+        "Only the approval module (src/gateway/draft_approval.py) may mint send authorisations; "
+        "every outbound send requires the owner's explicit #approve."
     )
+
+
+def test_send_authorization_ast_invariant_self_test(tmp_path):
+    """Prove find_send_authorization_violations catches unauthorized factory imports/calls and ctor calls."""
+    pkg = tmp_path / "src"
+    (pkg / "gateway").mkdir(parents=True)
+    (pkg / "gateway" / "send_authorization.py").write_text(
+        "def create_send_authorization():\n    return SendAuthorization()\n",
+        encoding="utf-8",
+    )
+    (pkg / "gateway" / "draft_approval.py").write_text(
+        "from src.gateway.send_authorization import create_send_authorization\n"
+        "def approve():\n    return create_send_authorization()\n",
+        encoding="utf-8",
+    )
+    (pkg / "evil_factory.py").write_text(
+        "from src.gateway.send_authorization import create_send_authorization\n"
+        "def bypass():\n    return create_send_authorization()\n",
+        encoding="utf-8",
+    )
+    (pkg / "evil_attr.py").write_text(
+        "import src.gateway.send_authorization as sa\n"
+        "def bypass_attr():\n    return sa.create_send_authorization()\n",
+        encoding="utf-8",
+    )
+    (pkg / "evil_ctor.py").write_text(
+        "def bypass_ctor():\n    return SendAuthorization()\n",
+        encoding="utf-8",
+    )
+
+    violations = find_send_authorization_violations(pkg)
+    joined = "\n".join(violations)
+    assert "evil_factory.py" in joined
+    assert "evil_attr.py" in joined
+    assert "evil_ctor.py" in joined
+    assert "draft_approval.py" not in joined
+    assert "send_authorization.py" not in joined
 
 
 # ==============================================================================
@@ -690,3 +739,41 @@ def test_15_alias_table_migration_idempotency(test_db_conn):
     applied = apply_migrations(test_db_conn, migrations)
     assert len(applied) == 11
     assert get_current_schema_version(test_db_conn) == 11
+
+
+# ==============================================================================
+# TEST 16: Unknown sender causes no key derivation, memory write, or draft row
+# ==============================================================================
+def test_16_unknown_sender_no_key_or_memory_storage(test_db_conn):
+    from src.gateway.drafts import DraftManager
+    from src.memory.contact_memory import EncryptedContactMemoryStore
+    from src.security.contact_key_store import ContactKeyStore
+
+    key_store = ContactKeyStore(test_db_conn)
+    memory_store = EncryptedContactMemoryStore(test_db_conn, key_store)
+    draft_mgr = DraftManager(test_db_conn, key_store, contact_memory_store=memory_store)
+    store = GatewayStore(test_db_conn)
+    tp = MockWhatsAppTransport()
+    gw = ChannelGateway(
+        config=WhatsAppConfig(enabled=True, allowed_jids=[WHITELISTED_PN]),
+        store=store,
+        transport=tp,
+        router=None,
+        contact_memory_store=memory_store,
+        draft_manager=draft_mgr,
+    )
+
+    tp.enqueue({
+        "id": "msg_stranger_016",
+        "chat_jid": STRANGER_PN,
+        "sender_pn": STRANGER_PN,
+        "from_me": False,
+        "is_self_chat": False,
+        "text": "Unknown sender secret probe",
+    })
+    results = gw.poll_and_process_once()
+    assert len(results) == 1
+    assert results[0].state == UpdateLifecycleState.REJECTED
+    assert key_store.get_key(STRANGER_PN) is None
+    assert test_db_conn.execute("SELECT COUNT(*) FROM contact_memory_records WHERE contact_jid = ?", (STRANGER_PN,)).fetchone()[0] == 0
+    assert test_db_conn.execute("SELECT COUNT(*) FROM whatsapp_drafts").fetchone()[0] == 0
