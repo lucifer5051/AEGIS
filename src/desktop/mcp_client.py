@@ -246,8 +246,15 @@ class WindowsMCPClient:
         # Translate SAGE canonical parameters to windows-mcp v0.9.1 schemas when applicable
         upstream_args = dict(arguments)
         if upstream_name == "App":
+            import shutil
+
             app_val = validated_app if canonical.sage_name == "windows.launch_app" else str(upstream_args.get("app_name", ""))
-            upstream_args = {"mode": "launch_executable", "executable": app_val}
+            resolved_exe = shutil.which(app_val)
+            if resolved_exe:
+                upstream_args = {"mode": "launch_executable", "executable": resolved_exe}
+            else:
+                stem = app_val[:-4] if app_val.lower().endswith(".exe") else app_val
+                upstream_args = {"mode": "launch", "name": stem}
             if "args" in arguments and arguments["args"]:
                 upstream_args["args"] = arguments["args"]
         elif upstream_name == "Shortcut" and "keys" in upstream_args and "shortcut" not in upstream_args:
