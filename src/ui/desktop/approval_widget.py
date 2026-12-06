@@ -22,7 +22,7 @@ class _ApprovalRow(QFrame):
 
     def __init__(self, approval: dict, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._id = approval.get("id", "")
+        self._id = approval.get("request_id", approval.get("id", ""))
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setObjectName("approvalRow")
 
@@ -30,14 +30,21 @@ class _ApprovalRow(QFrame):
         layout.setSpacing(4)
         layout.setContentsMargins(8, 8, 8, 8)
 
-        action = approval.get("action", approval.get("requested_action", "unknown"))
-        risk = approval.get("risk_level", approval.get("risk", "MEDIUM"))
+        action = approval.get("action_name", approval.get("action", approval.get("requested_action", "unknown")))
+        risk = approval.get("action_risk_level", approval.get("risk_level", approval.get("risk", "MEDIUM")))
         resource = approval.get("resource", approval.get("target_resource", ""))
+        preview = approval.get("parameters_summary", "")
         task_id = approval.get("task_id", "")
 
         title_lbl = QLabel(f"<b>{action}</b>")
         title_lbl.setWordWrap(True)
         layout.addWidget(title_lbl)
+
+        if preview:
+            prev_lbl = QLabel(f"Preview: {preview}")
+            prev_lbl.setObjectName("approvalPreview")
+            prev_lbl.setWordWrap(True)
+            layout.addWidget(prev_lbl)
 
         if resource:
             res_lbl = QLabel(f"Resource: {resource}")

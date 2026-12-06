@@ -7,7 +7,7 @@
 
 > **"Intelligence proposes; deterministic authority decides."**
 
-SAGE is a local-first, personal autonomous AI workstation and multi-agent coordination environment. It orchestrates digital workflows, manages long-term contextual memory, automates Windows desktop applications, interacts via text and voice, and executes complex tasks across local and cloud language models under unbypassable deterministic security governance.
+SAGE is a local-first, personal autonomous AI workstation and multi-agent coordination environment. It orchestrates digital workflows, manages long-term contextual memory, automates Windows desktop applications, interacts via text and voice, and executes complex tasks across local and cloud language models under unbypassable deterministic security governance. Destructive actions and code execution require approval.
 
 Its **WhatsApp Autonomous Agent** subsystem (AEGIS/SAGE) drafts replies for up to 12 owner-selected contacts. Inbound contact messages are encrypted per contact with DPAPI-wrapped DEKs in SQLCipher and never reach `CommandRouter`, `ToolBroker`, or outbound send paths. Drafts are generated strictly by a loopback local Ollama model (`127.0.0.1:11434`, bypassing proxies) and nothing is sent without an explicit `#approve <ID>` from the owner's self-chat.
 

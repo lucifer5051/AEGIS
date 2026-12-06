@@ -859,6 +859,23 @@ class Supervisor:
                     tool_result.error_summary,
                 )
                 if tool_result.error_summary == "ApprovalRequiredError":
+                    if tool_result.approval_request_id:
+                        approval_store = getattr(self._authority, "_approval_store", None)
+                        conn = getattr(approval_store, "_conn", None) if approval_store is not None else None
+                        if conn is not None:
+                            try:
+                                from src.tools.builtin import build_approval_preview
+
+                                preview = build_approval_preview(
+                                    running_step.tool_name, running_step.arguments
+                                )
+                                conn.execute(
+                                    "UPDATE approval_requests SET parameters_summary = ?, task_id = ? "
+                                    "WHERE request_id = ?;",
+                                    (preview, task.task_id, tool_result.approval_request_id),
+                                )
+                            except Exception:
+                                pass
                     binding_hash = self._step_binding_hash(
                         step.step_id, running_step.tool_name, running_step.arguments
                     )

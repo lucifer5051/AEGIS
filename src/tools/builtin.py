@@ -170,21 +170,99 @@ def file_list_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
     return "\n".join(items) if items else "[EMPTY_DIRECTORY]"
 
 
+_MAX_SUBPROCESS_OUTPUT_BYTES = 20 * 1024
+_BIDI_CONTROL_CHARS = frozenset(
+    "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
+def _scrub_subprocess_env() -> Dict[str, str]:
+    """Return a minimal environment without tokens, API keys, or proxy settings."""
+    env: Dict[str, str] = {}
+    for key in ("SystemRoot", "PATH", "TEMP", "TMP"):
+        val = os.environ.get(key)
+        if val is not None:
+            env[key] = val
+    return env
+
+
+def _resolve_subprocess_cwd(scope: ResourceScope) -> str:
+    """Resolve a workspace working directory from scope, falling back to temp."""
+    import tempfile
+
+    for prefix in sorted(scope.filesystem_prefixes):
+        p = Path(prefix)
+        if p.is_dir():
+            return str(p)
+    return tempfile.gettempdir()
+
+
+def _cap_output(text: str, limit: int = _MAX_SUBPROCESS_OUTPUT_BYTES) -> str:
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= limit:
+        return text
+    truncated = encoded[:limit].decode("utf-8", errors="ignore")
+    return f"{truncated}\n[TRUNCATED_AT_20KB]"
+
+
+def _sanitize_preview_text(raw: str, max_len: int) -> str:
+    from src.models.errors import redact_secrets_from_text
+
+    cleaned = "".join(
+        " " if ch in ("\n", "\r", "\t") else ch
+        for ch in raw
+        if (ord(ch) >= 32 and ord(ch) != 127 and ch not in _BIDI_CONTROL_CHARS) or ch in ("\n", "\r", "\t")
+    )
+    redacted = redact_secrets_from_text(cleaned)
+    return redacted[:max_len]
+
+
+def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> str:
+    """Build a sanitised, truncated human-readable preview for an approval request."""
+    import json
+
+    tname = tool_name or "unknown"
+    if tname == "python_eval":
+        code = str(args.get("code", ""))
+        return f"python_eval code: {_sanitize_preview_text(code, 800)}"
+    if tname == "dev_runner":
+        vtype = str(args.get("verification_type", "syntax"))
+        target = str(args.get("target", "."))
+        return f"dev_runner type={_sanitize_preview_text(vtype, 40)} target={_sanitize_preview_text(target, 200)}"
+    if tname == "file_write":
+        path_str = str(args.get("path", ""))
+        content = str(args.get("content", ""))
+        overwrite = Path(path_str).exists() if path_str else False
+        return (
+            f"file_write path={_sanitize_preview_text(path_str, 200)} "
+            f"overwrite={overwrite} content={_sanitize_preview_text(content, 200)}"
+        )
+    if tname in ("file_delete", "file_restore"):
+        target = str(args.get("path") or args.get("trash_id") or "")
+        return f"{tname} target={_sanitize_preview_text(target, 200)}"
+    if tname == "windows.launch_app":
+        app = str(args.get("app_name") or args.get("application") or "")
+        return f"windows.launch_app app={_sanitize_preview_text(app, 120)}"
+    return f"{tname} {_sanitize_preview_text(json.dumps(args, default=str), 300)}"
+
+
 def python_eval_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
-    """Execute Python code in a safe subprocess."""
+    """Execute arbitrary Python code in an isolated subprocess (-I, scrubbed env); requires approval."""
     code = str(args["code"])
     proc = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-I", "-c", code],
         capture_output=True,
         text=True,
         timeout=15.0,
+        env=_scrub_subprocess_env(),
+        cwd=_resolve_subprocess_cwd(scope),
     )
     output = proc.stdout
     if proc.stderr:
         output += f"\n[stderr]\n{proc.stderr}"
     if proc.returncode != 0:
         output += f"\n[exit_code: {proc.returncode}]"
-    return output.strip() or "[NO_OUTPUT]"
+    return _cap_output(output.strip() or "[NO_OUTPUT]")
 
 
 def file_search_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
@@ -250,13 +328,15 @@ def dev_runner_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
         capture_output=True,
         text=True,
         timeout=30.0,
+        env=_scrub_subprocess_env(),
+        cwd=_resolve_subprocess_cwd(scope),
     )
     res = proc.stdout.strip()
     if proc.stderr:
         res += f"\n[stderr]\n{proc.stderr.strip()}"
     if proc.returncode != 0:
         res += f"\n[exit_code: {proc.returncode}]"
-    return res or "[VERIFICATION_SUCCESS]"
+    return _cap_output(res or "[VERIFICATION_SUCCESS]")
 
 
 def research_query_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
@@ -275,6 +355,8 @@ def research_query_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
     net_permitted = bool(args.get("network_permitted", False))
 
     err_cls = getattr(ErrorClass, err_cls_str, ErrorClass.UNKNOWN)
+    if net_permitted and not scope.allowed_network_hosts:
+        raise PermissionError("Online research requires explicit network capability.")
     local = LocalDocResearchProvider()
     online = OnlineDocResearchProvider(network_permitted=net_permitted) if net_permitted else None
     provider = CompositeResearchProvider(
@@ -351,9 +433,9 @@ FILE_LIST_TOOL = ToolDefinition(
 
 PYTHON_EVAL_TOOL = ToolDefinition(
     name="python_eval",
-    description="Execute a Python code string in an isolated subprocess.",
-    action_name="process.run_test",
-    risk=ActionRisk.MEDIUM,
+    description="Execute arbitrary Python code in an isolated subprocess (-I, scrubbed env, 20 KB output cap, 15 s timeout). Requires user approval.",
+    action_name="process.run",
+    risk=ActionRisk.HIGH,
     scope=ResourceScope(
         allowed_process_commands=frozenset([sys.executable, "python", "python.exe"])
     ),
@@ -397,9 +479,9 @@ FILE_SEARCH_TOOL = ToolDefinition(
 
 DEV_RUNNER_TOOL = ToolDefinition(
     name="dev_runner",
-    description="Execute controlled project development verification (syntax, test, lint).",
-    action_name="process.run_test",
-    risk=ActionRisk.MEDIUM,
+    description="Execute controlled project development verification (syntax, test, lint) in a scrubbed-env subprocess. Requires user approval.",
+    action_name="process.run",
+    risk=ActionRisk.HIGH,
     scope=ResourceScope(
         allowed_process_commands=frozenset([sys.executable, "python", "python.exe"])
     ),
