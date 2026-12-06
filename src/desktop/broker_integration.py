@@ -10,6 +10,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from src.desktop.errors import DesktopSecurityError
+from src.desktop.foreground import get_foreground_window
 from src.desktop.mcp_client import WindowsMCPClient
 from src.desktop.policy import (
     CANONICAL_TOOL_MAP,
@@ -196,14 +197,16 @@ def build_tool_parameters(sage_name: str) -> List[ToolParameterSchema]:
 def _query_foreground(
     client: Any,
     policy: WindowsDesktopToolPolicy,
+    foreground_observer: Optional[Callable[[], tuple[str, str]]] = None,
     hwnd_resolver: Optional[Callable[[int], Optional[str]]] = None,
 ) -> tuple[Optional[str], str]:
-    """Query foreground process and title through the desktop backend."""
+    """Query foreground process and title via independent OS observer (never MCP server)."""
+    if foreground_observer is not None:
+        return foreground_observer()
     if hasattr(client, "get_foreground_window"):
         snap = client.get_foreground_window()
-    else:
-        snap = client.call_tool("Snapshot", {"use_vision": False, "use_dom": False})
-    return policy.extract_foreground_from_snapshot(snap, hwnd_resolver=hwnd_resolver)
+        return policy.extract_foreground_from_snapshot(snap, hwnd_resolver=hwnd_resolver)
+    return get_foreground_window()
 
 
 def execute_guarded_desktop_tool(
@@ -213,13 +216,18 @@ def execute_guarded_desktop_tool(
     args: Dict[str, Any],
     *,
     auditor: Optional[Any] = None,
+    foreground_observer: Optional[Callable[[], tuple[str, str]]] = None,
     hwnd_resolver: Optional[Callable[[int], Optional[str]]] = None,
 ) -> Any:
     """Execute a desktop tool with pre/post foreground, shortcut, and typing guards."""
     is_interact = target_tool in INTERACT_TOOLS
+    fg_proc: Optional[str] = "unknown"
+    fg_title: str = ""
     try:
         if is_interact:
-            fg_proc, fg_title = _query_foreground(client, policy, hwnd_resolver=hwnd_resolver)
+            fg_proc, fg_title = _query_foreground(
+                client, policy, foreground_observer=foreground_observer, hwnd_resolver=hwnd_resolver
+            )
             policy.validate_foreground(fg_proc)
 
             if target_tool in ("windows.click", "windows.type"):
@@ -236,18 +244,24 @@ def execute_guarded_desktop_tool(
                 policy.validate_shortcut(str(args.get("keys", "")))
             elif target_tool == "windows.type":
                 policy.validate_type_action(str(args.get("text", "")), fg_proc, fg_title)
+        elif target_tool in ("windows.snapshot", "windows.screenshot", "windows.get_text"):
+            fg_proc, fg_title = _query_foreground(
+                client, policy, foreground_observer=foreground_observer, hwnd_resolver=hwnd_resolver
+            )
 
         res = client.call_tool(target_tool, args)
 
         if is_interact:
-            post_proc, _ = _query_foreground(client, policy, hwnd_resolver=hwnd_resolver)
+            post_proc, _ = _query_foreground(
+                client, policy, foreground_observer=foreground_observer, hwnd_resolver=hwnd_resolver
+            )
             try:
                 policy.validate_foreground(post_proc, drift=True)
             except DesktopSecurityError as exc:
                 if exc.reason_code != DESKTOP_FOCUS_DRIFT:
                     raise DesktopSecurityError(str(exc), reason_code=DESKTOP_FOCUS_DRIFT) from None
                 raise
-        return res
+        return res, (fg_proc or "unknown"), fg_title
     except DesktopSecurityError as exc:
         code = exc.reason_code or "DESKTOP_SECURITY_DENIED"
         policy.last_denial_reason = code  # type: ignore[attr-defined]
@@ -271,6 +285,7 @@ def register_desktop_tools(
     broker: ToolBroker,
     client: WindowsMCPClient,
     policy: WindowsDesktopToolPolicy,
+    foreground_observer: Optional[Callable[[], tuple[str, str]]] = None,
 ) -> List[ToolDefinition]:
     """Register authorized Windows desktop automation tools into the SAGE ToolBroker.
 
@@ -289,12 +304,34 @@ def register_desktop_tools(
             continue
 
         params = build_tool_parameters(canonical.sage_name)
+        desc = canonical.description
+        if canonical.sage_name == "windows.launch_app":
+            allowed_list = policy.allowed_applications
+            desc = f"{desc} Allowed applications: {', '.join(allowed_list)}."
+            # Build case-insensitive allowed_values including matching friendly aliases
+            allowed_vals = set(allowed_list)
+            for app in allowed_list:
+                allowed_vals.add(app.upper())
+                allowed_vals.add(app.title())
+            for alias, target_exe in policy.app_aliases.items():
+                if target_exe in allowed_list:
+                    allowed_vals.update({alias, alias.title(), alias.upper()})
+            params = [
+                ToolParameterSchema(
+                    name=p.name,
+                    param_type=p.param_type,
+                    required=p.required,
+                    description=f"{p.description} Allowed: {', '.join(allowed_list)}.",
+                    allowed_values=frozenset(allowed_vals) if p.name == "app_name" else p.allowed_values,
+                )
+                for p in params
+            ]
 
         tool_def = ToolDefinition(
             name=canonical.sage_name,
             action_name=canonical.action_name,
             risk=canonical.risk,
-            description=canonical.description,
+            description=desc,
             parameters=params,
             scope=ResourceScope(),
             timeout_seconds=30.0,
@@ -302,12 +339,17 @@ def register_desktop_tools(
 
         def make_handler(target_tool: str):
             def handler(args: Dict[str, Any], scope: ResourceScope) -> str:
-                res = execute_guarded_desktop_tool(
-                    client, policy, target_tool, args, auditor=auditor
+                res, fg_proc, fg_title = execute_guarded_desktop_tool(
+                    client,
+                    policy,
+                    target_tool,
+                    args,
+                    auditor=auditor,
+                    foreground_observer=foreground_observer,
                 )
-                if isinstance(res, dict):
-                    return json.dumps(res)
-                return str(res)
+                return policy.format_compact_desktop_observation(
+                    res, foreground_process=fg_proc, window_title=fg_title
+                )
             return handler
 
         broker.register(tool_def, inline_handler=make_handler(canonical.sage_name))

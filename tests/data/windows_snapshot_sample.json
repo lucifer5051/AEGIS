@@ -1,0 +1,5 @@
+{
+  "content": "[{'text': '[\"\\\\n    Cursor Position: (0, 0)\\\\nVisible Displays: 0:\\\\\\\\\\\\\\\\.\\\\\\\\DISPLAY1 (0,0,1920,1080) primary\\\\n\\\\n    Active Desktop:\\\\n    Name\\\\n---------\\\\nDesktop 1\\\\n\\\\n    All Desktops:\\\\n    Name\\\\n---------\\\\nDesktop 1\\\\nDesktop 2\\\\n\\\\n    Focused Window:\\\\n    No active window found\\\\n\\\\n    Opened Windows:\\\\n    No windows found\\\\n\\\\n\\\\nUI Tree:\\\\ndesktop\"]', 'type': 'text'}]",
+  "untrusted_data": true,
+  "source": "windows_desktop"
+}

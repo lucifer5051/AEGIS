@@ -243,9 +243,40 @@ class WindowsMCPClient:
                 upstream_name = auth_name
                 break
 
+        # Translate SAGE canonical parameters to windows-mcp v0.9.1 schemas when applicable
+        upstream_args = dict(arguments)
+        if upstream_name == "App":
+            app_val = validated_app if canonical.sage_name == "windows.launch_app" else str(upstream_args.get("app_name", ""))
+            upstream_args = {"mode": "launch_executable", "executable": app_val}
+            if "args" in arguments and arguments["args"]:
+                upstream_args["args"] = arguments["args"]
+        elif upstream_name == "Shortcut" and "keys" in upstream_args and "shortcut" not in upstream_args:
+            upstream_args = {"shortcut": str(upstream_args["keys"])}
+        elif upstream_name == "Click":
+            mapped: Dict[str, Any] = {}
+            if "x" in upstream_args and "y" in upstream_args and upstream_args["x"] is not None and upstream_args["y"] is not None:
+                mapped["loc"] = [int(upstream_args["x"]), int(upstream_args["y"])]
+            if "element_id" in upstream_args and upstream_args["element_id"] is not None:
+                try:
+                    mapped["label"] = int(upstream_args["element_id"])
+                except (TypeError, ValueError):
+                    pass
+            if mapped:
+                upstream_args = mapped
+        elif upstream_name == "Type":
+            mapped = {"text": str(upstream_args.get("text", ""))}
+            if "element_id" in upstream_args and upstream_args["element_id"] is not None:
+                try:
+                    mapped["label"] = int(upstream_args["element_id"])
+                except (TypeError, ValueError):
+                    pass
+            if "press_enter" in upstream_args:
+                mapped["press_enter"] = bool(upstream_args["press_enter"])
+            upstream_args = mapped
+
         req_id = self._send_json_rpc(
             "tools/call",
-            {"name": upstream_name, "arguments": arguments},
+            {"name": upstream_name, "arguments": upstream_args},
         )
         resp = self._read_json_rpc_response(req_id, self._config.request_timeout_seconds)
 

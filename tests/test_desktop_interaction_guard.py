@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -59,7 +60,12 @@ def _make_broker(tmp_path: Path, backend: _FakeDesktopBackend, allowed_apps=None
         allowed_applications=allowed_apps or ["notepad.exe", "explorer.exe"],
     )
     policy = WindowsDesktopToolPolicy(cfg)
-    register_desktop_tools(broker, backend, policy)
+
+    def _obs():
+        snap = backend.call_tool("Snapshot", {})
+        return policy.extract_foreground_from_snapshot(snap)
+
+    register_desktop_tools(broker, backend, policy, foreground_observer=_obs)
     return conn, ta, broker, policy
 
 
@@ -149,3 +155,79 @@ def test_focus_drift_stops_task_and_audits_without_typed_canary(tmp_path, caplog
         assert canary not in str(row)
     assert canary not in caplog.text
     assert canary not in (res.error_summary or "")
+
+
+def test_alias_resolution_and_allowlist_before_approval(tmp_path):
+    """B.1 & B.2: Friendly aliases resolve to allowlisted .exe; disallowed apps create 0 approval requests."""
+    backend = _FakeDesktopBackend([{"foreground_process": "notepad.exe", "window_title": "Notepad"}])
+    conn, ta, broker, policy = _make_broker(
+        tmp_path,
+        backend,
+        allowed_apps=["notepad.exe", "chrome.exe", "msedge.exe", "explorer.exe", "systemsettings.exe"],
+    )
+    assert policy.validate_application_launch('"Notepad"') == "notepad.exe"
+    assert policy.validate_application_launch("Google Chrome") == "chrome.exe"
+    assert policy.validate_application_launch("edge.exe") == "msedge.exe"
+    assert policy.validate_application_launch("File Explorer") == "explorer.exe"
+    assert policy.validate_application_launch("Settings") == "systemsettings.exe"
+
+    # Launching PowerShell must fail BEFORE creating any approval request
+    res = broker.invoke("windows.launch_app", {"app_name": "PowerShell"}, actor="owner")
+    assert res.status != ToolResultStatus.SUCCESS
+    assert ta._approval_store.list_pending() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only live foreground observer test")
+def test_live_foreground_observer_returns_non_empty_process():
+    """B.3: Independent ctypes foreground observer returns a non-empty process name on Windows."""
+    from src.desktop.foreground import get_foreground_window
+
+    proc, title = get_foreground_window()
+    assert isinstance(proc, str) and len(proc) > 0
+
+
+def test_compact_observations_with_real_fixture_and_oversized_snapshot(tmp_path):
+    """B.4: Compact formatter bounds elements to 40, text to 300, total to 1200, with untrusted delimiter."""
+    import json
+
+    sample_path = Path(__file__).resolve().parent / "data" / "windows_snapshot_sample.json"
+    sample = json.loads(sample_path.read_text(encoding="utf-8"))
+    policy = WindowsDesktopToolPolicy(WindowsMCPConfig(enabled=True, executable_path=r"C:\Windows\notepad.exe"))
+
+    compact_real = policy.format_compact_desktop_observation(sample, foreground_process="notepad.exe", window_title="Notepad")
+    assert len(compact_real) <= 1200
+    assert "BEGIN UNTRUSTED SCREEN CONTENT" in compact_real
+
+    oversized = {
+        "elements": [
+            {"id": i, "control_type": "Button" if i < 55 else "Edit", "name": f"Button_{i}_" + ("X" * 80), "value": "V" * 500}
+            for i in range(60)
+        ]
+    }
+    compact_big = policy.format_compact_desktop_observation(oversized, foreground_process="notepad.exe", window_title="Notepad")
+    assert len(compact_big) <= 1200
+    assert "BEGIN UNTRUSTED SCREEN CONTENT" in compact_big
+    assert compact_big.count("] Button ") <= 40
+
+
+def test_shortlist_surfaces_windows_tools_for_gui_queries(tmp_path):
+    """B.5: Shortlist surfaces windows.* tools for key GUI requests."""
+    from src.skills.discovery import ToolDiscoveryService
+
+    backend = _FakeDesktopBackend([{"foreground_process": "notepad.exe", "window_title": "Notepad"}])
+    backend.authorized_tools.update({
+        "LaunchApp": {"name": "App", "description": "App"},
+        "DisplayInventory": {"name": "DisplayInventory", "description": "Display"},
+    })
+    _, _, broker, _ = _make_broker(tmp_path, backend)
+    cat = broker.list_tools()
+    svc = ToolDiscoveryService()
+    for q in (
+        "open notepad and type hello",
+        "save the file",
+        "click the save button",
+        "open the browser",
+    ):
+        sl = svc.filter_tools(cat, intent=q, top_k=5, min_score=0.1)
+        assert any(t.name.startswith("windows.") for t in sl), f"No windows.* tool for {q!r}: {[t.name for t in sl]}"
+

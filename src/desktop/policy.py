@@ -87,7 +87,7 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
         sage_name="windows.snapshot",
         action_name="desktop.inspect",
         risk=ActionRisk.LOW,
-        description="Inspect the active desktop window, UI tree, document text, or browser page title.",
+        description="Inspect the active desktop window, UI tree, element ids, document text, or browser page title. Call snapshot first before clicking or typing by element id.",
     ),
     "screenshot": ToolPolicyMetadata(
         sage_name="windows.screenshot",
@@ -129,13 +129,13 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
         sage_name="windows.click",
         action_name="desktop.interact",
         risk=ActionRisk.MEDIUM,
-        description="Click a UI element or screen coordinate in a desktop window.",
+        description="Click a UI element by element_id from snapshot or screen coordinate [x, y] in an allowlisted window.",
     ),
     "type": ToolPolicyMetadata(
         sage_name="windows.type",
         action_name="desktop.interact",
         risk=ActionRisk.MEDIUM,
-        description="Type text into the active desktop window or application (e.g. Notepad).",
+        description="Type text into the active allowlisted window or element_id from snapshot (e.g. Notepad).",
     ),
     "scroll": ToolPolicyMetadata(
         sage_name="windows.scroll",
@@ -204,9 +204,22 @@ class WindowsDesktopToolPolicy:
         self._allowed_apps_norm: Set[str] = {
             app.strip().lower() for app in config.allowed_applications if app.strip()
         }
+        self._app_aliases: Dict[str, str] = {
+            k.strip().lower(): v.strip().lower()
+            for k, v in getattr(config, "application_aliases", {}).items()
+            if k.strip() and v.strip()
+        }
         self._allowed_shortcuts_norm: Set[str] = {
             self._normalize_shortcut(s) for s in config.allowed_shortcuts if s.strip()
         }
+
+    @property
+    def allowed_applications(self) -> List[str]:
+        return sorted(self._allowed_apps_norm)
+
+    @property
+    def app_aliases(self) -> Dict[str, str]:
+        return dict(self._app_aliases)
 
     @staticmethod
     def _normalize_shortcut(keys: str) -> str:
@@ -270,14 +283,14 @@ class WindowsDesktopToolPolicy:
         return authorized_tools
 
     def validate_application_launch(self, app_path_or_name: str) -> str:
-        """Enforce strict application allowlist.
+        """Resolve data-driven aliases and enforce strict application allowlist.
 
         Prevents arbitrary executable launching, path traversal, and shell injection.
         """
         if not app_path_or_name or not app_path_or_name.strip():
             raise DesktopSecurityError("Application name cannot be empty.")
 
-        cleaned = app_path_or_name.strip()
+        cleaned = app_path_or_name.strip().strip("\"'").strip()
 
         # Reject command injection characters
         if _DANGEROUS_COMMAND_CHARS.search(cleaned):
@@ -291,20 +304,26 @@ class WindowsDesktopToolPolicy:
                 f"Application target contains path traversal sequence '..': '{cleaned}'"
             )
 
-        # Extract base executable name
-        base_name = Path(cleaned).name.lower()
+        # Resolve friendly alias (case-insensitive, trims .exe) BEFORE allowlist validation
+        lowered = cleaned.lower()
+        alias_key = lowered[:-4] if lowered.endswith(".exe") else lowered
+        if alias_key in self._app_aliases:
+            base_name = self._app_aliases[alias_key]
+        else:
+            base_name = Path(cleaned).name.lower()
 
         if base_name not in self._allowed_apps_norm:
             raise DesktopSecurityError(
                 f"Application '{base_name}' is not in the permitted application allowlist: "
-                f"{sorted(list(self._allowed_apps_norm))}"
+                f"{sorted(list(self._allowed_apps_norm))}",
+                reason_code=DESKTOP_FOREGROUND_DENIED,
             )
 
         return base_name
 
     def validate_foreground(self, process_name: Optional[str], *, drift: bool = False) -> str:
         """Require a known, allowlisted foreground process name."""
-        if not process_name or not str(process_name).strip():
+        if not process_name or not str(process_name).strip() or str(process_name).strip().lower() == "unknown":
             raise DesktopSecurityError(
                 "Foreground window process could not be determined.",
                 reason_code=DESKTOP_FOREGROUND_UNKNOWN,
@@ -424,6 +443,82 @@ class WindowsDesktopToolPolicy:
                 title_clean = re.split(r"\s{2,}\d+\s+", title_part)[0].strip()
                 return resolver(hwnd), title_clean
         return None, ""
+
+    def format_compact_desktop_observation(
+        self,
+        raw_result: Any,
+        foreground_process: str = "unknown",
+        window_title: str = "",
+    ) -> str:
+        """Format a compact (<=1200 char) untrusted desktop observation for the planner."""
+        fg_line = f"Foreground: {window_title or 'unknown'} ({foreground_process or 'unknown'})"
+
+        # Extract raw text from dict or string
+        if isinstance(raw_result, dict):
+            raw_text = str(raw_result.get("content", raw_result))
+        else:
+            raw_text = str(raw_result or "")
+
+        if raw_text.startswith("[{") and "'text':" in raw_text:
+            try:
+                parsed = ast.literal_eval(raw_text)
+                if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                    raw_text = str(parsed[0].get("text", raw_text))
+            except Exception:
+                pass
+        if "\\n" in raw_text and "\n" not in raw_text:
+            raw_text = raw_text.replace("\\n", "\n")
+
+        elements: List[str] = []
+        edit_snippets: List[str] = []
+
+        # Parse structured elements list if present
+        if isinstance(raw_result, dict) and isinstance(raw_result.get("elements"), list):
+            for idx, el in enumerate(raw_result["elements"][:40]):
+                if not isinstance(el, dict):
+                    continue
+                eid = el.get("id", el.get("label", idx))
+                ctype = str(el.get("control_type", el.get("type", "control")))
+                label = str(el.get("name", el.get("label_text", "")))[:60]
+                elements.append(f'[{eid}] {ctype} "{label}"')
+                if ctype.lower() in ("edit", "document", "textbox") and el.get("value"):
+                    edit_snippets.append(str(el["value"])[:300])
+        else:
+            # Parse interactive/text-bearing lines from windows-mcp UI Tree
+            for line in raw_text.splitlines():
+                if len(elements) >= 40:
+                    break
+                stripped = line.strip()
+                m = re.search(
+                    r"(button|edit|document|menuitem|tabitem|listitem|combobox|checkbox|link|text)\s+\"([^\"]*)\"(?:.*?\[(\d+)\])?",
+                    stripped,
+                    re.I,
+                )
+                if m:
+                    ctype, label, eid = m.group(1), m.group(2)[:60], m.group(3) or str(len(elements))
+                    elements.append(f'[{eid}] {ctype} "{label}"')
+                    if ctype.lower() in ("edit", "document") and not edit_snippets and label:
+                        edit_snippets.append(label[:300])
+
+        lines = [fg_line]
+        if elements:
+            lines.extend(elements[:40])
+        if edit_snippets:
+            lines.append(f"FocusedText: {edit_snippets[0][:300]}")
+        elif not elements:
+            # Fallback compact summary
+            compact_raw = re.sub(r"\s+", " ", raw_text).strip()[:400]
+            if compact_raw:
+                lines.append(f"Summary: {compact_raw}")
+
+        body = "\n".join(lines)[:1050]
+        sanitized = self.sanitize_untrusted_output(body)["content"]
+        wrapped = (
+            "--- BEGIN UNTRUSTED SCREEN CONTENT ---\n"
+            f"{sanitized}\n"
+            "--- END UNTRUSTED SCREEN CONTENT ---"
+        )
+        return wrapped[:1200]
 
     def sanitize_untrusted_output(self, raw_output: str) -> Dict[str, Any]:
         """Tag and sanitize output returned from desktop inspection.

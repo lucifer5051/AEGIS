@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -73,6 +73,22 @@ DEFAULT_ALLOWED_SHORTCUTS: List[str] = [
     "alt+f4",
 ]
 
+DEFAULT_APPLICATION_ALIASES: Dict[str, str] = {
+    "notepad": "notepad.exe",
+    "chrome": "chrome.exe",
+    "google chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "microsoft edge": "msedge.exe",
+    "brave": "brave.exe",
+    "file explorer": "explorer.exe",
+    "explorer": "explorer.exe",
+    "settings": "systemsettings.exe",
+    "windows settings": "systemsettings.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "paint": "mspaint.exe",
+}
+
 
 class WindowsMCPConfig(BaseModel):
     """Configuration settings for deploymenttheory/windows-mcp-server integration."""
@@ -110,6 +126,10 @@ class WindowsMCPConfig(BaseModel):
     allowed_shortcuts: List[str] = Field(
         default_factory=lambda: list(DEFAULT_ALLOWED_SHORTCUTS),
         description="Strict whitelist of benign keyboard shortcuts.",
+    )
+    application_aliases: Dict[str, str] = Field(
+        default_factory=lambda: dict(DEFAULT_APPLICATION_ALIASES),
+        description="Data-driven friendly application name aliases mapped to .exe names.",
     )
     allowed_tools: List[str] = Field(
         default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS),

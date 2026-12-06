@@ -296,7 +296,7 @@ def test_incremental_s4_and_s9_complete_end_to_end(tmp_path, monkeypatch):
         json.dumps({"tool": "file_list", "arguments": {"directory": str(workspace / "demo")}}),
         json.dumps({"final": "Created a.txt and b.txt in demo."}),
     ]
-    r_s4 = sup.execute_goal(f"Create a.txt and b.txt in {workspace / 'demo'} and list it")
+    r_s4 = sup.execute_goal(f"Write a.txt and b.txt in {workspace / 'demo'} and list it")
     assert r_s4.success is True
     assert a_txt.read_text(encoding="utf-8") == "one"
     assert b_txt.read_text(encoding="utf-8") == "two"
