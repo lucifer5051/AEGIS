@@ -12,8 +12,6 @@ DEFAULT_ALLOWED_TOOLS: List[str] = [
     "Snapshot",
     "Screenshot",
     "DisplayInventory",
-    "Invoke",
-    "GetText",
     "Wait",
     "WaitFor",
     "Click",
@@ -21,7 +19,9 @@ DEFAULT_ALLOWED_TOOLS: List[str] = [
     "Scroll",
     "Move",
     "Shortcut",
+    "App",
     "LaunchApp",
+    "ControlStatus",
 ]
 
 DEFAULT_DENIED_TOOLS: List[str] = [

@@ -108,10 +108,17 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
         risk=ActionRisk.HIGH,
         description="Launch an explicitly allowlisted desktop application.",
     ),
+    "controlstatus": ToolPolicyMetadata(
+        sage_name="windows.control_status",
+        action_name="desktop.inspect",
+        risk=ActionRisk.LOW,
+        description="Read or release desktop control status.",
+    ),
 }
 
 # Aliases for upstream naming variations (e.g. ui_click -> click)
 TOOL_NAME_ALIASES: Dict[str, str] = {
+    "app": "launchapp",
     "ui_snapshot": "snapshot",
     "screen_capture": "screenshot",
     "capture_screenshot": "screenshot",

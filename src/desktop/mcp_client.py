@@ -80,10 +80,12 @@ class WindowsMCPClient:
         self._perform_handshake()
 
     def _spawn_process(self) -> None:
-        """Spawn the external MCP subprocess."""
-        cmd = [str(self._config.executable_path)]
-        if self._config.persona:
-            cmd.extend(["--persona", self._config.persona])
+        """Spawn the external MCP subprocess with telemetry disabled and explicit --tools whitelist."""
+        cmd = [str(self._config.executable_path), "serve", "--transport", "stdio"]
+        if self._config.allowed_tools:
+            cmd.extend(["--tools", ",".join(self._config.allowed_tools)])
+        env = dict(os.environ)
+        env["ANONYMIZED_TELEMETRY"] = "false"
 
         try:
             self._process = self._process_factory(
@@ -93,6 +95,7 @@ class WindowsMCPClient:
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                env=env,
             )
             self._is_running = True
         except Exception as exc:
