@@ -211,6 +211,11 @@ class TrustAuthority:
                     f"Approval request {approval_request_id!r} was approved for action "
                     f"'{rec.action_name}', not '{action_name}'."
                 )
+            if not self._approval_store.consume_request(approval_request_id):
+                raise ApprovalRequiredError(
+                    f"Approval request {approval_request_id!r} has already been consumed.",
+                    request_id=approval_request_id,
+                )
 
         # --- ALLOW (or approved escalation) ---
         capability_id = str(uuid4())

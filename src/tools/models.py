@@ -262,6 +262,7 @@ class ToolResult:
     error_type: Optional[str] = None
     error_summary: Optional[str] = None
     exit_code: Optional[int] = None
+    approval_request_id: Optional[str] = None
 
     @classmethod
     def success(cls, tool_name: str, output: str, exit_code: Optional[int] = None) -> "ToolResult":
@@ -292,7 +293,12 @@ class ToolResult:
         )
 
     @classmethod
-    def denied(cls, tool_name: str, error_summary: str) -> "ToolResult":
+    def denied(
+        cls,
+        tool_name: str,
+        error_summary: str,
+        approval_request_id: Optional[str] = None,
+    ) -> "ToolResult":
         """Convenience constructor for an authorization-denied result."""
         return cls(
             tool_name=tool_name,
@@ -300,6 +306,7 @@ class ToolResult:
             output="",
             error_type="ToolAuthorizationError",
             error_summary=error_summary,
+            approval_request_id=approval_request_id,
         )
 
     @classmethod

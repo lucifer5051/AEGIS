@@ -169,6 +169,7 @@ class ToolBroker:
         project_id: Optional[str] = None,
         scope_override: Optional[ResourceScope] = None,
         ttl_seconds: float = 60.0,
+        approval_request_id: Optional[str] = None,
     ) -> ToolResult:
         """Execute a registered tool through the full authorization pipeline.
 
@@ -243,6 +244,7 @@ class ToolBroker:
                 project_id=project_id,
                 ttl_seconds=ttl_seconds,
                 max_uses=1,
+                approval_request_id=approval_request_id,
             )
         except TrustError as exc:
             logger.info(
@@ -254,6 +256,7 @@ class ToolBroker:
             return ToolResult.denied(
                 tool_name=tool_name,
                 error_summary=type(exc).__name__,
+                approval_request_id=getattr(exc, "request_id", None),
             )
         except Exception as exc:
             logger.error(

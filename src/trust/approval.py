@@ -193,6 +193,15 @@ class ApprovalStore:
         self._conn.execute(query, (actor, now_utc, request_id))
         return self.get_request(request_id)  # type: ignore[return-value]
 
+    def consume_request(self, request_id: str) -> bool:
+        """Atomically mark an APPROVED request as consumed (REVOKED) for single-use."""
+        cursor = self._conn.execute(
+            "UPDATE approval_requests SET status = 'REVOKED' "
+            "WHERE request_id = ? AND status = 'APPROVED';",
+            (request_id,),
+        )
+        return cursor.rowcount == 1
+
     def list_pending(self, task_id: Optional[str] = None) -> List[ApprovalRequestRecord]:
         """List active pending approval requests."""
         self.expire_pending_requests()
