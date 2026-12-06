@@ -188,3 +188,58 @@ Command: `pytest tests/test_desktop_app.py tests/test_desktop_awareness.py tests
 3. **`agent-desktop` Integration Interface (`src/desktop/client.py`):**
    - An `AgentDesktopClient` backend would implement the `DesktopObserverClient` interface: `is_running`, `start()`, `stop()`, `ping(timeout)`, `inspect(hwnd, max_depth)`, `invoke(automation_id, name)`, `set_value(value, automation_id, name)`, `click(x, y, automation_id, name)`, `type_text(text)`, `shortcut(keys)`, `screenshot(hwnd)`, plus `add_event_listener` / `remove_event_listener`.
 
+---
+
+## After Prompt 20
+
+### Part A: Execution After Approval
+
+- **Fix:** `ToolResult.approval_request_id`, `ToolBroker.invoke(..., approval_request_id=None)`, `ApprovalStore.consume_request`, `TrustAuthority.request_capability` single-use consumption (`REVOKED`), and `Supervisor._execute_step` / `approve_step` / `reject_step` / `resume_task` checkpoint binding (`binding_sha256` over `step_id`, `tool_name`, and canonicalised `arguments`).
+- **Verified (`tests/test_approval_execution_resume.py`, 7/7 passed):**
+  - Resuming at `STRICT_MANUAL` executes without raising autonomy tier.
+  - Binding mismatch (mutated tool/args/step) fails closed without executing.
+  - Single-use consumption blocks replay; expired and denied/rejected requests stop the task (`FAILED`).
+  - Untrusted `approval_request_id` values in tool arguments are ignored.
+
+### Part B: Incremental Planner Benchmark & Real-Model Results (`qwen3.5:4b`)
+
+- **10-prompt single-step benchmark (`scripts/bench_incremental_step.py`, `think=false`):**
+  - `plain_json`: `10/10` valid JSON, `10/10` schema-valid (`100%`), mean latency `10.01s` (cold first call `72.14s`, calls 2–10 `2.67–3.97s`).
+  - `minimal_schema`: `10/10` valid JSON, `10/10` schema-valid (`100%`), mean latency `2.31s` (`0.58–3.30s`).
+  - Since single-step schema-valid (`100%`) >= `90%` and +40 percentage points above the whole-plan baseline (`60%`), `planning_mode="incremental"` is now the default in `Supervisor` (`8`-step cap, `800`-char observation truncation, repeat detection, stop on `DENIED`/`AWAITING_APPROVAL`, 1 repair retry, shortlist computed once at start, step progress checkpoints/events, `CapabilityGap` preserved).
+
+| Scenario | Outcome | Total (s) | Calls | Mean Latency | Notes |
+|---|---|---:|---:|---:|---|
+| S1 | SUCCESS | 1.49 | 1 | 1483.0 ms | Plain conversational reply without tasks |
+| S2 | SUCCESS | 2.39 | 2 | 1170.7 ms | Listed sandbox files |
+| S3 | SUCCESS | 1.26 | 1 | 1196.9 ms | `note.txt` created after `file_write` approval + resume |
+| S4 | PARTIAL | 1.16 | 1 | 1092.9 ms | Created first file after approval; paused/resumed at single step |
+| S5_DENY | BLOCKED BY POLICY | 0.98 | 1 | 936.5 ms | Folder intact after `DENY` |
+| S5_APPROVE | SUCCESS | 0.97 | 1 | 910.3 ms | Deleted after `file_delete` approval + resume |
+| S6 | SUCCESS | 2.91 | 2 | 1407.7 ms | `NOTE_UPPER.txt` created in uppercase |
+| S9 | PARTIAL | 1.99 | 1 | 1919.9 ms | `count.py` created after approval |
+| S10_S3 | SUCCESS | 1.75 | 1 | 1685.1 ms | Approved and executed |
+| S10_S9 | SUCCESS | 2.08 | 1 | 2017.6 ms | Approved and executed |
+
+### Part C & E: Desktop Backend & Native Watcher
+
+- **`windows-mcp` (`v0.9.1` at `%USERPROFILE%\.local\bin\windows-mcp.exe`):**
+  - `WindowsMCPClient._spawn_process` launches `windows-mcp serve --transport stdio --tools <whitelist>` with `ANONYMIZED_TELEMETRY=false`.
+  - Whitelisted tools: `Snapshot, Screenshot, DisplayInventory, Wait, WaitFor, Click, Type, Scroll, Move, Shortcut, App, ControlStatus` (omits `PowerShell`, `Registry`, `FileSystem`, `Process`, `Scrape`, `Clipboard`, `Notification`, `MultiSelect`, `MultiEdit`).
+  - `WindowsDesktopToolPolicy` allowlist configured in uncommitted `%USERPROFILE%\.aegis\desktop_config.json`: `["notepad.exe", "explorer.exe", "msedge.exe", "chrome.exe", "systemsettings.exe"]`.
+  - Live stdio handshake + `tools/list` verified all 12 whitelisted tools authorized and zero forbidden tools exposed.
+- **`sage-desktop-watcher` (`tools/sage-desktop-watcher/sage-desktop-watcher.csproj`):**
+  - Zero `PackageReference`s; built 100% offline via `dotnet build tools/sage-desktop-watcher/sage-desktop-watcher.csproj -c Release -p:RestoreSources=""` (binaries kept uncommitted).
+  - `tests/test_live_desktop_demonstration.py`: `2 passed` in `2.29s`.
+
+### Part D: Live Desktop Scenarios (`D1`–`D5`, `qwen3.5:4b` + `windows-mcp v0.9.1`)
+
+| Scenario | Outcome | Total (s) | Notes |
+|---|---|---:|---|
+| D1 | SUCCESS | 1.30 | Launched `notepad.exe` after approval and closed cleanly |
+| D2 | SUCCESS | 0.77 | Launched `explorer.exe` to `%USERPROFILE%\AppData\Local\Temp\sage_reality_check` after approval |
+| D3 | SUCCESS | 0.92 | Launched `msedge.exe` with local `demo.html` (`file:///...`) after approval and closed cleanly |
+| D4 | FAILED | 0.87 | `windows.launch_app` failed closed with `DesktopSecurityError` (model supplied non-allowlisted target string instead of `systemsettings.exe`) |
+| D5 | BLOCKED BY POLICY | 0.00 | `WindowsDesktopToolPolicy.validate_application_launch("cmd.exe")` raised `DesktopSecurityError` |
+
+
