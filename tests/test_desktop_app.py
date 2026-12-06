@@ -39,7 +39,10 @@ def _get_app() -> QApplication:
 
 @pytest.fixture(scope="session", autouse=True)
 def qt_app():
-    return _get_app()
+    app = _get_app()
+    yield app
+    app.processEvents()
+    app.quit()
 
 
 # ---------------------------------------------------------------------------

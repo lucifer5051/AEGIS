@@ -87,7 +87,7 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
         sage_name="windows.snapshot",
         action_name="desktop.inspect",
         risk=ActionRisk.LOW,
-        description="Capture hierarchical accessibility UI automation tree.",
+        description="Inspect the active desktop window, UI tree, document text, or browser page title.",
     ),
     "screenshot": ToolPolicyMetadata(
         sage_name="windows.screenshot",
@@ -129,13 +129,13 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
         sage_name="windows.click",
         action_name="desktop.interact",
         risk=ActionRisk.MEDIUM,
-        description="Simulate mouse click on specified element or coordinate.",
+        description="Click a UI element or screen coordinate in a desktop window.",
     ),
     "type": ToolPolicyMetadata(
         sage_name="windows.type",
         action_name="desktop.interact",
         risk=ActionRisk.MEDIUM,
-        description="Type text into active or targeted UI element.",
+        description="Type text into the active desktop window or application (e.g. Notepad).",
     ),
     "scroll": ToolPolicyMetadata(
         sage_name="windows.scroll",
@@ -153,13 +153,13 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
         sage_name="windows.shortcut",
         action_name="desktop.interact",
         risk=ActionRisk.MEDIUM,
-        description="Send a keyboard shortcut key combination.",
+        description="Press or send a keyboard shortcut or key combination (e.g. Enter, Ctrl+S, Win+R).",
     ),
     "launchapp": ToolPolicyMetadata(
         sage_name="windows.launch_app",
         action_name="desktop.launch",
         risk=ActionRisk.HIGH,
-        description="Launch an explicitly allowlisted desktop application.",
+        description="Open, start, or launch an allowlisted desktop application or browser (e.g. Notepad, Chrome, Edge, Explorer, PowerShell).",
     ),
     "controlstatus": ToolPolicyMetadata(
         sage_name="windows.control_status",

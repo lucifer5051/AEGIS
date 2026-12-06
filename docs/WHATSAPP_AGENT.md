@@ -256,10 +256,12 @@ python -m src.cli whatsapp unlink [--yes]
 | Owner commands only from authenticated self-chat | `src/gateway/gateway.py:ChannelGateway._process_single_raw_update` (`is_owner` + `configured_owner` JID match) | `tests/test_whatsapp_draft_approval.py::test_1_1_b_commands_ignored_from_non_owner_echo_and_repeats` | Compromise of the owner's physical phone or WhatsApp Web session |
 | Urgent messages produce no draft and no model call | `src/gateway/gateway.py:ChannelGateway._process_single_raw_update` calling `src/gateway/local_draft_provider.py:is_urgent_message` | `tests/test_whatsapp_urgent_messages.py::test_gateway_urgent_message_handling_end_to_end` | Paraphrased emergencies not matching `config/whatsapp_urgent_phrases.txt` |
 | `DraftDefenses` asserted at startup | `src/gateway/whatsapp_runtime.py:assert_draft_defenses_active` (called in `src/gateway/whatsapp_runtime.py:run_simulated_whatsapp` & `src/gateway/whatsapp_runtime.py:run_live_whatsapp`) | `tests/test_whatsapp_prompt12.py::test_startup_assertion_aborts_if_draft_defense_switch_off` | Direct library callers instantiating `LocalDraftProvider` outside `whatsapp_runtime.py` |
+| Desktop interact actions restricted to allowlisted foreground, shortcuts, and typing targets | `src/desktop/broker_integration.py:execute_guarded_desktop_tool` + `src/desktop/policy.py:WindowsDesktopToolPolicy.validate_foreground`, `validate_shortcut`, `validate_type_action` | `tests/test_desktop_interaction_guard.py::test_win_r_and_forbidden_shortcuts_denied_ctrl_s_allowed`, `tests/test_desktop_interaction_guard.py::test_focus_drift_stops_task_and_audits_without_typed_canary` | See [Desktop Automation Security](DESKTOP_SECURITY.md) (allowlisted app UI capabilities, untrusted screen text) |
 
 ---
 
 ## 9. Related Documentation
+- [Desktop Automation Security & Threat Model](DESKTOP_SECURITY.md)
 - [Prompt Injection Defense Evaluation](EVALUATION.md)
 - [4-Minute Viva Demonstration Script](DEMO_SCRIPT.md)
 - [Real-Model Smoke Test Tables](smoke/README.md)

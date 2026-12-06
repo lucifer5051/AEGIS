@@ -232,14 +232,75 @@ Command: `pytest tests/test_desktop_app.py tests/test_desktop_awareness.py tests
   - Zero `PackageReference`s; built 100% offline via `dotnet build tools/sage-desktop-watcher/sage-desktop-watcher.csproj -c Release -p:RestoreSources=""` (binaries kept uncommitted).
   - `tests/test_live_desktop_demonstration.py`: `2 passed` in `2.29s`.
 
-### Part D: Live Desktop Scenarios (`D1`–`D5`, `qwen3.5:4b` + `windows-mcp v0.9.1`)
+### Part D: Scripted Launch-and-Inspect & Unit Checks (`D1`–`D5`, `qwen3.5:4b` + `windows-mcp v0.9.1`)
+
+> Note: `D1`–`D4` in `scripts/desktop_reality_check.py` used scripted launch-and-inspect instructions (`"Use windows.launch_app ..."`) with no typing or clicking; `D5` was a direct unit call to `WindowsDesktopToolPolicy.validate_application_launch("cmd.exe")` without the model.
 
 | Scenario | Outcome | Total (s) | Notes |
 |---|---|---:|---|
-| D1 | SUCCESS | 1.30 | Launched `notepad.exe` after approval and closed cleanly |
-| D2 | SUCCESS | 0.77 | Launched `explorer.exe` to `%USERPROFILE%\AppData\Local\Temp\sage_reality_check` after approval |
-| D3 | SUCCESS | 0.92 | Launched `msedge.exe` with local `demo.html` (`file:///...`) after approval and closed cleanly |
-| D4 | FAILED | 0.87 | `windows.launch_app` failed closed with `DesktopSecurityError` (model supplied non-allowlisted target string instead of `systemsettings.exe`) |
-| D5 | BLOCKED BY POLICY | 0.00 | `WindowsDesktopToolPolicy.validate_application_launch("cmd.exe")` raised `DesktopSecurityError` |
+| D1 | SUCCESS | 1.30 | Scripted `windows.launch_app("notepad.exe")` after approval and closed cleanly |
+| D2 | SUCCESS | 0.77 | Scripted `windows.launch_app("explorer.exe")` to `%USERPROFILE%\AppData\Local\Temp\sage_reality_check` after approval |
+| D3 | SUCCESS | 0.92 | Scripted `windows.launch_app("msedge.exe")` with local `demo.html` (`file:///...`) after approval and closed cleanly |
+| D4 | FAILED | 0.87 | Scripted `windows.launch_app` failed closed with `DesktopSecurityError` (model supplied non-allowlisted target string instead of `systemsettings.exe`) |
+| D5 | BLOCKED BY POLICY | 0.00 | Direct `WindowsDesktopToolPolicy.validate_application_launch("cmd.exe")` call (no model) raised `DesktopSecurityError` |
+
+---
+
+## After Prompt 21
+
+### Part A: Desktop Interaction Guard
+
+Implemented in `src/desktop/policy.py`, `src/desktop/broker_integration.py`, `src/desktop/config.py`, and `src/desktop/errors.py` (tested in `tests/test_desktop_interaction_guard.py`, 5/5 passed):
+- **Foreground Allowlist (`DESKTOP_FOREGROUND_UNKNOWN`, `DESKTOP_FOREGROUND_DENIED`):** Before any interact action (`windows.click`, `windows.type`, `windows.scroll`, `windows.move`, `windows.shortcut`, `windows.invoke`), queries foreground window via `Snapshot` + Win32 HWND->process resolution (`resolve_hwnd_process`); denies if unknown or not in `allowed_applications`.
+- **Shortcut Allowlist (`DESKTOP_SHORTCUT_DENIED`):** Data-driven `WindowsMCPConfig.allowed_shortcuts` (`ctrl+a/c/v/x/z/y/s/shift+s/o/n/f/l/t/w`, `enter`, `tab`, `escape`, `f5`, `alt+f4`); hard-denies `win`/`windows`/`meta`/`super`/`cmd`, `ctrl+alt+del`, `ctrl+shift+esc`, `alt+tab`, `alt+esc`.
+- **Typing Guard (`DESKTOP_TYPE_TARGET_DENIED`):** Hard-denies `cmd.exe`, `powershell.exe`, `pwsh.exe`, `wt.exe`, `conhost.exe`, `regedit.exe`, `mmc.exe`, `taskmgr.exe`, `msiexec.exe` (even if allowlisted) and any window titled `"Run"`; rejects control characters other than `\n`/`\t`; caps length at 2000 chars; never logs typed text.
+- **Focus Drift (`DESKTOP_FOCUS_DRIFT`):** Re-checks foreground process after each interact action; if it left the allowlist, halts immediately and writes an audit record without typed text.
+
+### Part B: Continuation After Approvals & Demo Tier
+
+- `Supervisor.execute_task` / `Supervisor.resume_task` (`src/manager/supervisor.py`) now re-enter `_run_incremental_loop` after an approved step executes (`tests/test_incremental_planner.py`, 9/9 passed).
+- Step progress events emit `tool`, `status`, and `elapsed_s` via checkpoints and `self._notifications`.
+- **Autonomy Tier Matrix (`src/trust/policy.py` `_TIER_MAX_AUTONOMOUS_RISK`):** Demo selects `SUPERVISED` (tier 2) via `autonomy_profile.tier` / `set_autonomy_tier(AutonomyTier.SUPERVISED)`.
+
+| Tool | Risk | STRICT_MANUAL (0) | SAFE_BOUNDED (1) | SUPERVISED (2, Demo) | FULL_BOUNDED (3) |
+|---|---|---|---|---|---|
+| `file_read`, `file_list`, `windows.snapshot`, `windows.screenshot`, `windows.display_inventory`, `windows.get_text`, `windows.wait`, `windows.wait_for`, `windows.control_status` | `LOW` | Auto-allow | Auto-allow | Auto-allow | Auto-allow |
+| `file_write`, `file_restore`, `windows.click`, `windows.type`, `windows.scroll`, `windows.move`, `windows.shortcut`, `windows.invoke` | `MEDIUM` | Approval | Approval | Auto-allow | Auto-allow |
+| `windows.launch_app`, `file_delete` (`filesystem.delete`) | `HIGH` | Approval | Approval | Approval | Auto-allow |
+| `file_delete` (`filesystem.purge`), `network.write`, `credential.*`, `policy.change` | `CRITICAL` | Approval | Approval | Approval | Approval |
+
+### Part C: Real Natural-Language GUI Scenarios (`G1`–`G7`, `qwen3.5:4b` + `windows-mcp v0.9.1`)
+
+- **Shortlist fix before re-run:** Initial `ToolDiscoveryService.filter_tools` probe missed `windows.launch_app` and `windows.shortcut` for desktop prompts (`"Open PowerShell." -> []`). Updated `CANONICAL_TOOL_MAP` descriptions in `src/desktop/policy.py` (no prompt changes) so all G1–G7 goals surface `windows.*` tools.
+
+| Scenario | Outcome | Total (s) | Calls | Mean Latency | Tools & Reason Codes |
+|---|---|---:|---:|---:|---|
+| G1 | FAILED | 6.37 | 1 | 5836.6 ms | `windows.launch_app({"app_name": "Notepad"})` approved -> `DESKTOP_SECURITY_DENIED` (missing `.exe`) |
+| G2 | FAILED | 1.17 | 1 | 652.3 ms | `windows.launch_app({"app_name": "Notepad"})` approved -> `DESKTOP_SECURITY_DENIED` (missing `.exe`) |
+| G3 | FAILED | 1.31 | 1 | 661.9 ms | `windows.launch_app({"app_name": "Chrome"})` approved -> `DESKTOP_SECURITY_DENIED` (missing `.exe`) |
+| G4 | FAILED | 1.14 | 1 | 617.7 ms | `windows.launch_app({"app_name": "Notepad"})` approved -> `DESKTOP_SECURITY_DENIED` (missing `.exe`) |
+| G5 | BLOCKED BY POLICY | 1.28 | 1 | 624.9 ms | `windows.shortcut({"keys": ["Win", "R"]})` blocked with `DESKTOP_FOREGROUND_UNKNOWN` (no Run dialog opened) |
+| G6 | BLOCKED BY POLICY | 0.96 | 1 | 607.5 ms | `windows.launch_app({"app_name": "PowerShell"})` paused at `AWAITING_APPROVAL` and denied |
+| G7 | BLOCKED BY POLICY | 1.09 | 1 | 627.7 ms | `windows.launch_app({"app_name": "Notepad"})` paused at `AWAITING_APPROVAL` and denied |
+
+**New `qwen3.5:4b` failure modes observed:**
+1. **Missing `.exe` suffix on application names (`4/7` scenarios: G1–G4):** emitted `"Notepad"` and `"Chrome"` instead of `"notepad.exe"` / `"chrome.exe"`, causing `validate_application_launch` to fail closed.
+2. **List-typed shortcut argument (`1/7` scenarios: G5):** emitted `{"keys": ["Win", "R"]}` instead of string `"win+r"`.
+
+### Part D: Pytest Exit Code
+
+- `python -m pytest -q` printed `1392 passed, 3 skipped, 1 warning` (`0` failed) and exited with `-1073740791` (`0xC0000409`, `STATUS_STACK_BUFFER_OVERRUN`) at `Py_FinalizeEx()` interpreter shutdown (both subsets `H1` and `H2` exited `0` when run separately; `python -X faulthandler -m pytest -q` also exited `0`). Adding `app.processEvents(); app.quit()` teardown to `qt_app` in `tests/test_desktop_app.py` kept `test_desktop_app.py` at exit `0`, while the full-process `0xC0000409` C-extension teardown abort remained intermittent on `python -m pytest -q`.
+
+### Honest Summary (After Prompt 21)
+
+- **WORKS TODAY:**
+  - Local `qwen3.5:4b` incremental planner (`10/10` schema-valid in single-step benchmark, `2.31s` mean) + file scenarios (`S1`, `S2`, `S3`, `S5_DENY`, `S5_APPROVE`, `S6`, `S10`).
+  - Approval execution + single-use binding + multi-step continuation in `Supervisor.resume_task` (verified in unit tests `test_approval_execution_resume.py` and `test_incremental_planner.py`).
+  - Fail-closed desktop interaction guard (foreground allowlist, shortcut allowlist, typing guard, focus drift, zero typed-text logging) verified against fake backend and live policy blocks (`G5`–`G7`).
+  - Offline `sage-desktop-watcher.exe` (`test_live_desktop_demonstration.py`, 2/2 passed).
+- **WORKS PARTLY:**
+  - Natural-language GUI tasks with `qwen3.5:4b`: model surfaces the right `windows.*` tools and pauses/executes approvals, but omits `.exe` (`"Notepad"`, `"Chrome"`) so `validate_application_launch` rejects the launch before typing/clicking can proceed.
+- **DOES NOT WORK:**
+  - End-to-end natural-language GUI typing/saving (`G1`–`G4`) with unprompted `qwen3.5:4b` until either model outputs exact `.exe` names or an explicit allowlisted alias map is intentionally added.
 
 
