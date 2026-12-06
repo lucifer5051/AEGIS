@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 
+from typing import Optional
+
+
 class DesktopAutomationError(Exception):
     """Base exception for desktop automation errors."""
 
 
 class DesktopSecurityError(DesktopAutomationError):
     """Raised when an operation violates security boundaries or policy constraints."""
+
+    def __init__(self, message: str, reason_code: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 class DesktopTimeoutError(DesktopAutomationError):

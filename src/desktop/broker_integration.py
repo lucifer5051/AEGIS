@@ -7,14 +7,30 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from src.desktop.errors import DesktopSecurityError
 from src.desktop.mcp_client import WindowsMCPClient
-from src.desktop.policy import CANONICAL_TOOL_MAP, WindowsDesktopToolPolicy
+from src.desktop.policy import (
+    CANONICAL_TOOL_MAP,
+    DESKTOP_FOCUS_DRIFT,
+    WindowsDesktopToolPolicy,
+    resolve_hwnd_process,
+)
 from src.tools.broker import ToolBroker
+from src.tools.errors import ToolSandboxError
 from src.tools.models import ParamType, ToolDefinition, ToolParameterSchema
+from src.trust.audit import AuditDecision, AuditEventType
 from src.trust.capability import ActionRisk, ResourceScope
+
+INTERACT_TOOLS = frozenset({
+    "windows.click",
+    "windows.type",
+    "windows.scroll",
+    "windows.move",
+    "windows.shortcut",
+    "windows.invoke",
+})
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +193,80 @@ def build_tool_parameters(sage_name: str) -> List[ToolParameterSchema]:
     return []
 
 
+def _query_foreground(
+    client: Any,
+    policy: WindowsDesktopToolPolicy,
+    hwnd_resolver: Optional[Callable[[int], Optional[str]]] = None,
+) -> tuple[Optional[str], str]:
+    """Query foreground process and title through the desktop backend."""
+    if hasattr(client, "get_foreground_window"):
+        snap = client.get_foreground_window()
+    else:
+        snap = client.call_tool("Snapshot", {"use_vision": False, "use_dom": False})
+    return policy.extract_foreground_from_snapshot(snap, hwnd_resolver=hwnd_resolver)
+
+
+def execute_guarded_desktop_tool(
+    client: Any,
+    policy: WindowsDesktopToolPolicy,
+    target_tool: str,
+    args: Dict[str, Any],
+    *,
+    auditor: Optional[Any] = None,
+    hwnd_resolver: Optional[Callable[[int], Optional[str]]] = None,
+) -> Any:
+    """Execute a desktop tool with pre/post foreground, shortcut, and typing guards."""
+    is_interact = target_tool in INTERACT_TOOLS
+    try:
+        if is_interact:
+            fg_proc, fg_title = _query_foreground(client, policy, hwnd_resolver=hwnd_resolver)
+            policy.validate_foreground(fg_proc)
+
+            if target_tool in ("windows.click", "windows.type"):
+                for key in ("hwnd", "handle", "window_handle"):
+                    if key in args and args[key] is not None:
+                        resolver = hwnd_resolver or resolve_hwnd_process
+                        try:
+                            target_proc = resolver(int(args[key]))
+                        except (TypeError, ValueError):
+                            target_proc = None
+                        policy.validate_foreground(target_proc)
+
+            if target_tool == "windows.shortcut":
+                policy.validate_shortcut(str(args.get("keys", "")))
+            elif target_tool == "windows.type":
+                policy.validate_type_action(str(args.get("text", "")), fg_proc, fg_title)
+
+        res = client.call_tool(target_tool, args)
+
+        if is_interact:
+            post_proc, _ = _query_foreground(client, policy, hwnd_resolver=hwnd_resolver)
+            try:
+                policy.validate_foreground(post_proc, drift=True)
+            except DesktopSecurityError as exc:
+                if exc.reason_code != DESKTOP_FOCUS_DRIFT:
+                    raise DesktopSecurityError(str(exc), reason_code=DESKTOP_FOCUS_DRIFT) from None
+                raise
+        return res
+    except DesktopSecurityError as exc:
+        code = exc.reason_code or "DESKTOP_SECURITY_DENIED"
+        policy.last_denial_reason = code  # type: ignore[attr-defined]
+        if auditor is not None and hasattr(auditor, "write"):
+            try:
+                auditor.write(
+                    event_type=AuditEventType.AUTHZ_DECISION,
+                    actor="desktop_guard",
+                    target_entity_type="desktop_tool",
+                    target_entity_id=target_tool,
+                    decision=AuditDecision.DENY,
+                    policy_rule_id=code,
+                    telemetry={"reason_code": code, "tool": target_tool},
+                )
+            except Exception:
+                pass
+        raise
+
+
 def register_desktop_tools(
     broker: ToolBroker,
     client: WindowsMCPClient,
@@ -187,6 +277,7 @@ def register_desktop_tools(
     Returns the list of registered ToolDefinition models.
     """
     registered_defs: List[ToolDefinition] = []
+    auditor = getattr(getattr(broker, "_authority", None), "_auditor", None)
 
     for upstream_name, tool_info in client.authorized_tools.items():
         canonical = policy.resolve_canonical_tool(upstream_name)
@@ -211,7 +302,9 @@ def register_desktop_tools(
 
         def make_handler(target_tool: str):
             def handler(args: Dict[str, Any], scope: ResourceScope) -> str:
-                res = client.call_tool(target_tool, args)
+                res = execute_guarded_desktop_tool(
+                    client, policy, target_tool, args, auditor=auditor
+                )
                 if isinstance(res, dict):
                     return json.dumps(res)
                 return str(res)

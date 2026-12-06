@@ -51,6 +51,28 @@ DEFAULT_ALLOWED_APPLICATIONS: List[str] = [
     "systemsettings.exe",
 ]
 
+DEFAULT_ALLOWED_SHORTCUTS: List[str] = [
+    "ctrl+a",
+    "ctrl+c",
+    "ctrl+v",
+    "ctrl+x",
+    "ctrl+z",
+    "ctrl+y",
+    "ctrl+s",
+    "ctrl+shift+s",
+    "ctrl+o",
+    "ctrl+n",
+    "ctrl+f",
+    "ctrl+l",
+    "ctrl+t",
+    "ctrl+w",
+    "enter",
+    "tab",
+    "escape",
+    "f5",
+    "alt+f4",
+]
+
 
 class WindowsMCPConfig(BaseModel):
     """Configuration settings for deploymenttheory/windows-mcp-server integration."""
@@ -84,6 +106,10 @@ class WindowsMCPConfig(BaseModel):
     allowed_applications: List[str] = Field(
         default_factory=lambda: list(DEFAULT_ALLOWED_APPLICATIONS),
         description="Allowlist of executable binary names permitted to be launched.",
+    )
+    allowed_shortcuts: List[str] = Field(
+        default_factory=lambda: list(DEFAULT_ALLOWED_SHORTCUTS),
+        description="Strict whitelist of benign keyboard shortcuts.",
     )
     allowed_tools: List[str] = Field(
         default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS),

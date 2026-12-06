@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ast
+import ctypes
 import logging
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.desktop.config import WindowsMCPConfig
 from src.desktop.errors import DesktopSecurityError, ToolManifestValidationError
@@ -19,6 +21,57 @@ logger = logging.getLogger(__name__)
 
 # Dangerous shell characters that indicate command injection attempts
 _DANGEROUS_COMMAND_CHARS = re.compile(r"[\&\|\;\>\<\`\$\(\)\{\}\n\r\x00]")
+
+# Desktop interaction guard reason codes
+DESKTOP_FOREGROUND_DENIED = "DESKTOP_FOREGROUND_DENIED"
+DESKTOP_SHORTCUT_DENIED = "DESKTOP_SHORTCUT_DENIED"
+DESKTOP_TYPE_TARGET_DENIED = "DESKTOP_TYPE_TARGET_DENIED"
+DESKTOP_FOCUS_DRIFT = "DESKTOP_FOCUS_DRIFT"
+DESKTOP_FOREGROUND_UNKNOWN = "DESKTOP_FOREGROUND_UNKNOWN"
+
+# Hard-denied processes for typing even if manually added to allowlist
+HARD_DENIED_TYPE_PROCESSES: Set[str] = {
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wt.exe",
+    "conhost.exe",
+    "regedit.exe",
+    "mmc.exe",
+    "taskmgr.exe",
+    "msiexec.exe",
+}
+
+_FORBIDDEN_SHORTCUT_KEYS: Set[str] = {"win", "windows", "meta", "super", "cmd", "lwin", "rwin"}
+_FORBIDDEN_SHORTCUT_COMBOS: Set[str] = {"ctrl+alt+del", "ctrl+alt+delete", "ctrl+shift+esc", "alt+tab", "alt+esc"}
+MAX_TYPE_TEXT_LENGTH = 2000
+
+
+def resolve_hwnd_process(hwnd: int) -> Optional[str]:
+    """Resolve a Windows HWND to its owning executable basename (lowercase)."""
+    if not hwnd or os.name != "nt":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+        if not pid.value:
+            return None
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = ctypes.c_ulong(len(buf))
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return Path(buf.value).name.lower()
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+    return None
 
 @dataclass(frozen=True)
 class ToolPolicyMetadata:
@@ -151,6 +204,16 @@ class WindowsDesktopToolPolicy:
         self._allowed_apps_norm: Set[str] = {
             app.strip().lower() for app in config.allowed_applications if app.strip()
         }
+        self._allowed_shortcuts_norm: Set[str] = {
+            self._normalize_shortcut(s) for s in config.allowed_shortcuts if s.strip()
+        }
+
+    @staticmethod
+    def _normalize_shortcut(keys: str) -> str:
+        parts = [p.strip().lower() for p in keys.split("+") if p.strip()]
+        mods = sorted(p for p in parts if p in {"ctrl", "alt", "shift", "win", "windows", "meta", "super", "cmd"})
+        non_mods = [p for p in parts if p not in {"ctrl", "alt", "shift", "win", "windows", "meta", "super", "cmd"}]
+        return "+".join(mods + non_mods)
 
     @staticmethod
     def _normalize_name(name: str) -> str:
@@ -238,6 +301,129 @@ class WindowsDesktopToolPolicy:
             )
 
         return base_name
+
+    def validate_foreground(self, process_name: Optional[str], *, drift: bool = False) -> str:
+        """Require a known, allowlisted foreground process name."""
+        if not process_name or not str(process_name).strip():
+            raise DesktopSecurityError(
+                "Foreground window process could not be determined.",
+                reason_code=DESKTOP_FOREGROUND_UNKNOWN,
+            )
+        proc = Path(str(process_name).strip()).name.lower()
+        if proc not in self._allowed_apps_norm:
+            code = DESKTOP_FOCUS_DRIFT if drift else DESKTOP_FOREGROUND_DENIED
+            raise DesktopSecurityError(
+                f"Foreground process '{proc}' is not in the permitted application allowlist.",
+                reason_code=code,
+            )
+        return proc
+
+    def validate_shortcut(self, keys: str) -> str:
+        """Enforce strict data-driven shortcut allowlist and hard-deny system/shell combos."""
+        if not keys or not str(keys).strip():
+            raise DesktopSecurityError("Shortcut keys cannot be empty.", reason_code=DESKTOP_SHORTCUT_DENIED)
+        parts = [p.strip().lower() for p in str(keys).split("+") if p.strip()]
+        if any(p in _FORBIDDEN_SHORTCUT_KEYS for p in parts):
+            raise DesktopSecurityError(
+                f"Shortcut '{keys}' uses a forbidden system/Windows key.",
+                reason_code=DESKTOP_SHORTCUT_DENIED,
+            )
+        norm = self._normalize_shortcut(str(keys))
+        if norm in _FORBIDDEN_SHORTCUT_COMBOS or norm not in self._allowed_shortcuts_norm:
+            raise DesktopSecurityError(
+                f"Shortcut '{keys}' is not in the permitted shortcut allowlist.",
+                reason_code=DESKTOP_SHORTCUT_DENIED,
+            )
+        return norm
+
+    def validate_type_action(
+        self,
+        text: str,
+        foreground_process: Optional[str],
+        window_title: str = "",
+    ) -> None:
+        """Enforce hard typing denylist, Run-dialog guard, control-char check, and length cap.
+
+        Never includes typed text in logs or exception messages.
+        """
+        proc = Path(str(foreground_process).strip()).name.lower() if foreground_process else ""
+        if proc in HARD_DENIED_TYPE_PROCESSES or window_title.strip().lower() == "run":
+            raise DesktopSecurityError(
+                f"Typing into protected target process '{proc or 'unknown'}' is forbidden.",
+                reason_code=DESKTOP_TYPE_TARGET_DENIED,
+            )
+        if not isinstance(text, str):
+            raise DesktopSecurityError(
+                "Typed payload must be a string.",
+                reason_code=DESKTOP_TYPE_TARGET_DENIED,
+            )
+        if len(text) > MAX_TYPE_TEXT_LENGTH:
+            raise DesktopSecurityError(
+                f"Typed payload exceeds {MAX_TYPE_TEXT_LENGTH} character limit.",
+                reason_code=DESKTOP_TYPE_TARGET_DENIED,
+            )
+        for ch in text:
+            code = ord(ch)
+            if (code < 32 or code == 127) and ch not in ("\n", "\t"):
+                raise DesktopSecurityError(
+                    "Typed payload contains disallowed control characters.",
+                    reason_code=DESKTOP_TYPE_TARGET_DENIED,
+                )
+
+    @staticmethod
+    def extract_foreground_from_snapshot(
+        snapshot_result: Any,
+        hwnd_resolver: Optional[Callable[[int], Optional[str]]] = None,
+    ) -> Tuple[Optional[str], str]:
+        """Extract (process_name, window_title) from backend Snapshot/foreground output."""
+        resolver = hwnd_resolver or resolve_hwnd_process
+        if isinstance(snapshot_result, dict):
+            proc = snapshot_result.get("foreground_process") or snapshot_result.get("process_name")
+            title = str(snapshot_result.get("window_title") or snapshot_result.get("title") or "")
+            if proc:
+                return Path(str(proc)).name.lower(), title
+            if "hwnd" in snapshot_result or "handle" in snapshot_result:
+                raw_h = snapshot_result.get("hwnd") or snapshot_result.get("handle")
+                if raw_h is not None:
+                    try:
+                        return resolver(int(raw_h)), title
+                    except (TypeError, ValueError):
+                        pass
+            raw_content = snapshot_result.get("content", "")
+        else:
+            raw_content = str(snapshot_result or "")
+
+        text = str(raw_content)
+        if text.startswith("[{") and "'text':" in text:
+            try:
+                parsed = ast.literal_eval(text)
+                if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                    text = str(parsed[0].get("text", text))
+            except Exception:
+                pass
+        # Unescape literal \n if double-encoded
+        if "\\n" in text and "\n" not in text:
+            text = text.replace("\\n", "\n")
+
+        m = re.search(r"Focused Window:\s*\n(.*?)(?:\n\s*\n|\nOpened Windows:|\Z)", text, re.S)
+        if not m:
+            return None, ""
+        block = m.group(1).strip()
+        if not block or "No active window found" in block:
+            return None, ""
+
+        # Parse table row: Name ... Handle (last integer column)
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip() and not set(ln.strip()) <= {"-", " "}]
+        if len(lines) >= 2:
+            row = lines[1]
+            hm = re.search(r"(\d+)\s*$", row)
+            if hm:
+                hwnd = int(hm.group(1))
+                title_part = row[: hm.start()].strip()
+                # Strip trailing numeric columns (Depth, Status, Width, Height)
+                title_clean = re.split(r"\s{2,}\d+\s+", title_part)[0].strip()
+                return resolver(hwnd), title_clean
+        return None, ""
 
     def sanitize_untrusted_output(self, raw_output: str) -> Dict[str, Any]:
         """Tag and sanitize output returned from desktop inspection.

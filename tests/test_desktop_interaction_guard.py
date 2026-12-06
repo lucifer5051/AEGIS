@@ -1,0 +1,151 @@
+"""Tests for Prompt 21 Part A: desktop interaction guard (foreground, shortcut, typing, focus drift)."""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+from src.desktop.broker_integration import execute_guarded_desktop_tool, register_desktop_tools
+from src.desktop.config import WindowsMCPConfig
+from src.desktop.errors import DesktopSecurityError
+from src.desktop.policy import (
+    DESKTOP_FOCUS_DRIFT,
+    DESKTOP_FOREGROUND_DENIED,
+    DESKTOP_FOREGROUND_UNKNOWN,
+    DESKTOP_SHORTCUT_DENIED,
+    DESKTOP_TYPE_TARGET_DENIED,
+    WindowsDesktopToolPolicy,
+)
+from src.storage.database import initialize_runtime_database
+from src.tools.broker import ToolBroker
+from src.tools.models import ToolResultStatus
+from src.trust import AutonomyTier, build_trust_authority
+
+MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
+
+
+class _FakeDesktopBackend:
+    """Fake desktop MCP backend returning configurable foreground sequences."""
+
+    def __init__(self, fg_sequence: List[Dict[str, Any]]) -> None:
+        self._fg_sequence = list(fg_sequence)
+        self._fg_idx = 0
+        self.calls: List[tuple[str, Dict[str, Any]]] = []
+        self.authorized_tools = {
+            "Snapshot": {"name": "Snapshot", "description": "Snapshot"},
+            "Click": {"name": "Click", "description": "Click"},
+            "Type": {"name": "Type", "description": "Type"},
+            "Shortcut": {"name": "Shortcut", "description": "Shortcut"},
+        }
+
+    def call_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        if tool_name == "Snapshot":
+            item = self._fg_sequence[min(self._fg_idx, len(self._fg_sequence) - 1)]
+            self._fg_idx += 1
+            return item
+        self.calls.append((tool_name, dict(args)))
+        return {"ok": True, "tool": tool_name}
+
+
+def _make_broker(tmp_path: Path, backend: _FakeDesktopBackend, allowed_apps=None):
+    conn = initialize_runtime_database(tmp_path / "guard.db", migrations_dir=MIGRATIONS_DIR)
+    ta = build_trust_authority(conn, autonomy_tier=AutonomyTier.SUPERVISED)
+    broker = ToolBroker(ta)
+    cfg = WindowsMCPConfig(
+        enabled=True,
+        executable_path=r"C:\Windows\notepad.exe",
+        allowed_applications=allowed_apps or ["notepad.exe", "explorer.exe"],
+    )
+    policy = WindowsDesktopToolPolicy(cfg)
+    register_desktop_tools(broker, backend, policy)
+    return conn, ta, broker, policy
+
+
+def test_win_r_and_forbidden_shortcuts_denied_ctrl_s_allowed(tmp_path):
+    backend = _FakeDesktopBackend([{"foreground_process": "notepad.exe", "window_title": "Untitled - Notepad"}])
+    _, _, broker, policy = _make_broker(tmp_path, backend)
+
+    for bad_keys in ("win+r", "Win+R", "meta+r", "super+r", "ctrl+alt+del", "alt+tab", "ctrl+shift+esc"):
+        res = broker.invoke("windows.shortcut", {"keys": bad_keys}, actor="owner")
+        assert res.status == ToolResultStatus.ERROR
+        assert policy.last_denial_reason == DESKTOP_SHORTCUT_DENIED
+
+    ok = broker.invoke("windows.shortcut", {"keys": "Ctrl + S"}, actor="owner")
+    assert ok.status == ToolResultStatus.SUCCESS
+    assert backend.calls[-1][0] == "windows.shortcut"
+
+
+def test_typing_into_shell_and_run_dialog_denied_even_if_allowlisted(tmp_path):
+    for proc, title in [
+        ("cmd.exe", "Command Prompt"),
+        ("powershell.exe", "Windows PowerShell"),
+        ("notepad.exe", "Run"),
+    ]:
+        backend = _FakeDesktopBackend([{"foreground_process": proc, "window_title": title}])
+        _, _, broker, policy = _make_broker(
+            tmp_path, backend, allowed_apps=["notepad.exe", "cmd.exe", "powershell.exe"]
+        )
+        res = broker.invoke("windows.type", {"text": "echo hi"}, actor="owner")
+        assert res.status == ToolResultStatus.ERROR
+        assert policy.last_denial_reason == DESKTOP_TYPE_TARGET_DENIED
+        assert len(backend.calls) == 0
+
+
+def test_unknown_and_non_allowlisted_foreground_denied(tmp_path):
+    # Unknown foreground
+    b1 = _FakeDesktopBackend([{"content": "Focused Window:\nNo active window found\n"}])
+    _, _, broker1, policy1 = _make_broker(tmp_path, b1)
+    r1 = broker1.invoke("windows.click", {"x": 10, "y": 20}, actor="owner")
+    assert r1.status == ToolResultStatus.ERROR
+    assert policy1.last_denial_reason == DESKTOP_FOREGROUND_UNKNOWN
+
+    # Non-allowlisted foreground
+    b2 = _FakeDesktopBackend([{"foreground_process": "evil.exe", "window_title": "Evil"}])
+    _, _, broker2, policy2 = _make_broker(tmp_path, b2)
+    r2 = broker2.invoke("windows.click", {"x": 10, "y": 20}, actor="owner")
+    assert r2.status == ToolResultStatus.ERROR
+    assert policy2.last_denial_reason == DESKTOP_FOREGROUND_DENIED
+
+
+def test_allowlisted_foreground_and_control_chars_and_length(tmp_path):
+    backend = _FakeDesktopBackend([{"foreground_process": "notepad.exe", "window_title": "a.txt - Notepad"}])
+    _, _, broker, policy = _make_broker(tmp_path, backend)
+
+    # Allowed with newline and tab
+    ok = broker.invoke("windows.type", {"text": "line1\n\tline2"}, actor="owner")
+    assert ok.status == ToolResultStatus.SUCCESS
+
+    # Control characters rejected
+    bad_ctrl = broker.invoke("windows.type", {"text": "bad\x07bell"}, actor="owner")
+    assert bad_ctrl.status == ToolResultStatus.ERROR
+    assert policy.last_denial_reason == DESKTOP_TYPE_TARGET_DENIED
+
+    # Length > 2000 rejected
+    bad_len = broker.invoke("windows.type", {"text": "x" * 2001}, actor="owner")
+    assert bad_len.status == ToolResultStatus.ERROR
+    assert policy.last_denial_reason == DESKTOP_TYPE_TARGET_DENIED
+
+
+def test_focus_drift_stops_task_and_audits_without_typed_canary(tmp_path, caplog):
+    canary = "CANARY_SECRET_TYPED_9911"
+    backend = _FakeDesktopBackend([
+        {"foreground_process": "notepad.exe", "window_title": "Notepad"},
+        {"foreground_process": "cmd.exe", "window_title": "Command Prompt"},
+    ])
+    conn, ta, broker, policy = _make_broker(tmp_path, backend)
+
+    with caplog.at_level(logging.DEBUG):
+        res = broker.invoke("windows.type", {"text": canary}, actor="owner")
+
+    assert res.status == ToolResultStatus.ERROR
+    assert policy.last_denial_reason == DESKTOP_FOCUS_DRIFT
+
+    # Audit record written with DESKTOP_FOCUS_DRIFT and zero canary text
+    rows = conn.execute("SELECT policy_rule_id, telemetry_json FROM audit_records;").fetchall()
+    assert any(r[0] == DESKTOP_FOCUS_DRIFT for r in rows)
+    for row in rows:
+        assert canary not in str(row)
+    assert canary not in caplog.text
+    assert canary not in (res.error_summary or "")
