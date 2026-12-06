@@ -158,6 +158,18 @@ def run_all() -> int:
     app = SageApplication(db_path=db_path, model_gateway=gw)
     app.start()
 
+    class _StepProgressPrinter:
+        def emit(self, name: str, payload: Dict[str, Any]) -> None:
+            if name == "step_progress":
+                print(
+                    f"  [step {payload.get('step_index')}] tool={payload.get('tool')} "
+                    f"status={payload.get('status')} elapsed={payload.get('elapsed_s')}s",
+                    flush=True,
+                )
+
+    if app.supervisor._notifications is None:
+        app.supervisor._notifications = _StepProgressPrinter()
+
     results: List[Dict[str, Any]] = []
 
     def run_scenario(sid: str, prompt_text: str, check_fn, approval_mode: Optional[str] = None):

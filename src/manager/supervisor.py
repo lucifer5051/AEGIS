@@ -762,6 +762,8 @@ class Supervisor:
                 )
 
         # All steps successfully completed
+        if task.metadata.get("planning_mode") == "incremental":
+            return self._store.get_task(task_id) or task
         completed_task = self._store.transition_task_state(task_id, TaskState.COMPLETED)
         logger.info("Task completed: task_id=%r", task_id)
         return completed_task
@@ -1060,7 +1062,14 @@ class Supervisor:
                 "Expected 'EXECUTING'."
             )
 
-        return self.execute_task(task_id, actor=actor)
+        res_task = self.execute_task(task_id, actor=actor)
+        if (
+            res_task.state == TaskState.EXECUTING
+            and res_task.metadata.get("planning_mode") == "incremental"
+        ):
+            goal_res = self._continue_incremental_goal(res_task, actor=actor)
+            return goal_res.task_record or res_task
+        return res_task
 
     def cancel_task(
         self,
@@ -2350,20 +2359,25 @@ class Supervisor:
         status: str,
         detail: str,
         step_id: Optional[str] = None,
+        tool_name: Optional[str] = None,
+        elapsed_s: Optional[float] = None,
     ) -> None:
         """Emit step progress via durable checkpoint and optional notification manager."""
+        payload: Dict[str, Any] = {
+            "event": "STEP_PROGRESS",
+            "step_index": step_index,
+            "tool": tool_name or "",
+            "status": status,
+            "elapsed_s": round(elapsed_s, 3) if elapsed_s is not None else 0.0,
+            "detail": detail[:200],
+        }
         try:
             seq = len(self._store.list_checkpoints(task_id)) + 1
             self._store.create_checkpoint(
                 task_id=task_id,
                 step_id=step_id,
                 checkpoint_seq=seq,
-                snapshot={
-                    "event": "STEP_PROGRESS",
-                    "step_index": step_index,
-                    "status": status,
-                    "detail": detail[:200],
-                },
+                snapshot=payload,
             )
         except Exception:
             pass
@@ -2377,7 +2391,9 @@ class Supervisor:
                             {
                                 "task_id": task_id,
                                 "step_index": step_index,
+                                "tool": tool_name or "",
                                 "status": status,
+                                "elapsed_s": payload["elapsed_s"],
                                 "detail": detail[:200],
                             },
                         )
@@ -2437,9 +2453,128 @@ class Supervisor:
         t_start: float,
     ) -> "GoalExecutionResult":
         """Execute a goal one tool action at a time with bounded observation feedback."""
+        step_limit = min(max_total_steps, 8) if max_total_steps is not None else 8
+        task = self.submit_goal(
+            goal_text=goal_text,
+            session_id=session_id,
+            project_id=project_id,
+            metadata={
+                "routing_decision": routing_decision.model_dump(),
+                "execution_strategy": strategy_str,
+                "planning_mode": "incremental",
+            },
+            routing_intent=route_str,
+        )
+        self._store.transition_task_state(task.task_id, TaskState.PLANNING)
+        task = self._store.transition_task_state(task.task_id, TaskState.EXECUTING)
+        self._store.create_checkpoint(
+            task_id=task.task_id,
+            checkpoint_seq=len(self._store.list_checkpoints(task.task_id)) + 1,
+            snapshot={
+                "event": "INCREMENTAL_CONTEXT",
+                "goal_text": goal_text,
+                "shortlist_names": shortlist_names,
+                "step_limit": step_limit,
+            },
+        )
+        return self._run_incremental_loop(
+            task=task,
+            goal_text=goal_text,
+            actor=actor,
+            planner=planner,
+            shortlist_names=shortlist_names,
+            step_limit=step_limit,
+            history_lines=[],
+            seen_calls=set(),
+            all_observations=[],
+            completed_steps=[],
+            start_step_idx=0,
+            routing_decision=routing_decision,
+            t_start=t_start,
+        )
+
+    def _continue_incremental_goal(
+        self,
+        task: TaskRecord,
+        actor: str = "supervisor",
+    ) -> "GoalExecutionResult":
+        """Re-enter the incremental loop after an approved step finishes on resume."""
+        t_start = time.perf_counter()
+        ctx_snap: Dict[str, Any] = {}
+        for cp in self._store.list_checkpoints(task.task_id):
+            if cp.snapshot.get("event") == "INCREMENTAL_CONTEXT":
+                ctx_snap = cp.snapshot
+        goal_text = str(ctx_snap.get("goal_text") or task.title)
+        shortlist_names = ctx_snap.get("shortlist_names")
+        step_limit = int(ctx_snap.get("step_limit") or 8)
+
+        steps = self._store.list_task_steps(task.task_id)
+        history_lines: List[str] = []
+        seen_calls: set[tuple[str, str]] = set()
+        all_observations: List[StepObservation] = []
+        completed_steps: List[Dict[str, Any]] = []
+        for s in steps:
+            if s.state != StepState.COMPLETED:
+                continue
+            tname = s.tool_name or s.action_name
+            seen_calls.add((tname, json.dumps(s.arguments, sort_keys=True, default=str)))
+            raw_obs = s.result_summary or ""
+            trunc_obs = raw_obs[:800]
+            history_lines.append(f"{s.step_index + 1}. {tname}({json.dumps(s.arguments)}) -> {trunc_obs}")
+            all_observations.append(
+                StepObservation(
+                    step_number=s.step_index + 1,
+                    tool_name=tname,
+                    status=ObservationStatus.SUCCESS,
+                    exit_code=0,
+                    output_summary=trunc_obs,
+                    raw_output=raw_obs,
+                )
+            )
+            completed_steps.append({"tool": tname, "arguments": s.arguments, "result_summary": trunc_obs})
+
+        planner = self._planner or (
+            StructuredPlanner(self._reasoning_provider) if self._reasoning_provider else None
+        )
+        if planner is None:
+            raise RuntimeError("No planner configured for incremental continuation.")
+
+        return self._run_incremental_loop(
+            task=task,
+            goal_text=goal_text,
+            actor=actor,
+            planner=planner,
+            shortlist_names=shortlist_names,
+            step_limit=step_limit,
+            history_lines=history_lines,
+            seen_calls=seen_calls,
+            all_observations=all_observations,
+            completed_steps=completed_steps,
+            start_step_idx=len(steps),
+            routing_decision=None,
+            t_start=t_start,
+        )
+
+    def _run_incremental_loop(
+        self,
+        *,
+        task: TaskRecord,
+        goal_text: str,
+        actor: str,
+        planner: Any,
+        shortlist_names: Optional[List[str]],
+        step_limit: int,
+        history_lines: List[str],
+        seen_calls: set[tuple[str, str]],
+        all_observations: List[StepObservation],
+        completed_steps: List[Dict[str, Any]],
+        start_step_idx: int,
+        routing_decision: Any,
+        t_start: float,
+    ) -> "GoalExecutionResult":
+        """Core bounded one-action-at-a-time loop."""
         from src.reasoning.models import ReasoningRequest
 
-        step_limit = min(max_total_steps, 8) if max_total_steps is not None else 8
         catalog = self._tools.list_tools() if self._tools is not None else {}
         allowed_tools = list(shortlist_names) if shortlist_names is not None else sorted(catalog.keys())
         tool_lines = []
@@ -2461,26 +2596,7 @@ class Supervisor:
             "Output ONLY raw JSON."
         )
 
-        task = self.submit_goal(
-            goal_text=goal_text,
-            session_id=session_id,
-            project_id=project_id,
-            metadata={
-                "routing_decision": routing_decision.model_dump(),
-                "execution_strategy": strategy_str,
-                "planning_mode": "incremental",
-            },
-            routing_intent=route_str,
-        )
-        self._store.transition_task_state(task.task_id, TaskState.PLANNING)
-        task = self._store.transition_task_state(task.task_id, TaskState.EXECUTING)
-
-        history_lines: List[str] = []
-        seen_calls: set[tuple[str, str]] = set()
-        all_observations: List[StepObservation] = []
-        completed_steps: List[Dict[str, Any]] = []
-
-        for step_idx in range(step_limit):
+        for step_idx in range(start_step_idx, step_limit):
             history_block = "\n".join(history_lines) if history_lines else "(none)"
             prompt = f"Goal: {goal_text}\nHistory:\n{history_block}"
             req = ReasoningRequest(
@@ -2524,14 +2640,26 @@ class Supervisor:
 
             if "final" in action:
                 answer = action["final"]
-                self._emit_step_progress(task.task_id, step_idx, "completed", answer)
+                self._emit_step_progress(
+                    task.task_id,
+                    step_idx,
+                    "final",
+                    answer,
+                    tool_name="final",
+                    elapsed_s=time.perf_counter() - t_start,
+                )
+                self._store.create_checkpoint(
+                    task_id=task.task_id,
+                    checkpoint_seq=len(self._store.list_checkpoints(task.task_id)) + 1,
+                    snapshot={"event": "INCREMENTAL_FINAL", "synthesis": answer},
+                )
                 final_task = self._store.transition_task_state(task.task_id, TaskState.COMPLETED)
                 self._record_goal_experience(
                     task=final_task,
                     goal_text=goal_text,
                     success=True,
                     completed_steps=completed_steps,
-                    project_id=project_id,
+                    project_id=task.project_id,
                     latency_ms=(time.perf_counter() - t_start) * 1000.0,
                 )
                 return GoalExecutionResult(
@@ -2570,10 +2698,18 @@ class Supervisor:
                 tool_name=tool_name,
                 arguments=args,
             )
+            step_t0 = time.perf_counter()
             self._emit_step_progress(
-                task.task_id, step_idx, "started", f"Invoking {tool_name}", step_id=step_record.step_id
+                task.task_id,
+                step_idx,
+                "started",
+                f"Invoking {tool_name}",
+                step_id=step_record.step_id,
+                tool_name=tool_name,
+                elapsed_s=0.0,
             )
             step_result = self._execute_step(task, step_record, actor=actor)
+            step_dt = time.perf_counter() - step_t0
 
             if step_result.state == StepState.AWAITING_APPROVAL:
                 paused_task = self._store.transition_task_state(
@@ -2587,6 +2723,8 @@ class Supervisor:
                     "awaiting_approval",
                     f"Approval required for {tool_name}",
                     step_id=step_record.step_id,
+                    tool_name=tool_name,
+                    elapsed_s=step_dt,
                 )
                 return GoalExecutionResult(
                     goal_text=goal_text,
@@ -2603,7 +2741,13 @@ class Supervisor:
                     task.task_id, TaskState.FAILED, error_summary=err_msg
                 )
                 self._emit_step_progress(
-                    task.task_id, step_idx, "failed", err_msg, step_id=step_record.step_id
+                    task.task_id,
+                    step_idx,
+                    "failed",
+                    err_msg,
+                    step_id=step_record.step_id,
+                    tool_name=tool_name,
+                    elapsed_s=step_dt,
                 )
                 return GoalExecutionResult(
                     goal_text=goal_text,
@@ -2629,7 +2773,13 @@ class Supervisor:
             )
             completed_steps.append({"tool": tool_name, "arguments": args, "result_summary": trunc_obs})
             self._emit_step_progress(
-                task.task_id, step_idx, "completed", trunc_obs, step_id=step_record.step_id
+                task.task_id,
+                step_idx,
+                "completed",
+                trunc_obs,
+                step_id=step_record.step_id,
+                tool_name=tool_name,
+                elapsed_s=step_dt,
             )
 
         err_msg = f"Incremental planner reached maximum step limit ({step_limit})."

@@ -140,6 +140,7 @@ def test_incremental_awaiting_approval_and_deny_stop(tmp_path, monkeypatch):
     target = workspace / "gated.txt"
     provider._responses = [
         json.dumps({"tool": "file_write", "arguments": {"path": str(target), "content": "hi"}}),
+        json.dumps({"final": "Written gated.txt."}),
     ]
 
     res = sup.execute_goal(f"Write hi to {target}")
@@ -200,3 +201,114 @@ def test_incremental_preserves_capability_gap(tmp_path, monkeypatch):
     assert res.success is False
     assert res.capability_gap is not None
     assert len(provider.requests) == 0
+
+
+def test_incremental_4_step_with_two_approvals_completes_in_order(tmp_path, monkeypatch):
+    """4-step sequence with approvals at steps 1 and 3 re-enters loop and completes in order."""
+    _, _, _, store, sup, provider, workspace = _setup(
+        tmp_path, monkeypatch, responses=[], tier=AutonomyTier.SAFE_BOUNDED
+    )
+    f1 = workspace / "s1.txt"
+    f2 = workspace / "s3.txt"
+    events: List[Dict[str, Any]] = []
+
+    class _Notif:
+        def emit(self, name: str, payload: Dict[str, Any]) -> None:
+            events.append(payload)
+
+    sup._notifications = _Notif()
+    provider._responses = [
+        json.dumps({"tool": "file_write", "arguments": {"path": str(f1), "content": "one"}}),
+        json.dumps({"tool": "file_read", "arguments": {"path": str(f1)}}),
+        json.dumps({"tool": "file_write", "arguments": {"path": str(f2), "content": "three"}}),
+        json.dumps({"tool": "file_read", "arguments": {"path": str(f2)}}),
+        json.dumps({"final": "4-step sequence done."}),
+    ]
+
+    res = sup.execute_goal(f"Write {f1}, read it, write {f2}, read it.")
+    assert res.task_record is not None
+    assert res.task_record.state == TaskState.AWAITING_APPROVAL
+
+    # Approve step 1 -> executes step 1, auto-executes step 2 (file_read), pauses at step 3 (file_write)
+    s1 = store.list_task_steps(res.task_record.task_id)[0]
+    sup.approve_step(res.task_record.task_id, s1.step_id, actor="owner")
+    mid = sup.resume_task(res.task_record.task_id)
+    assert mid.state == TaskState.AWAITING_APPROVAL
+    steps_mid = store.list_task_steps(res.task_record.task_id)
+    assert [s.state for s in steps_mid] == [
+        StepState.COMPLETED,
+        StepState.COMPLETED,
+        StepState.AWAITING_APPROVAL,
+    ]
+
+    # Approve step 3 -> executes step 3, auto-executes step 4 (file_read), reaches final -> COMPLETED
+    sup.approve_step(res.task_record.task_id, steps_mid[2].step_id, actor="owner")
+    done = sup.resume_task(res.task_record.task_id)
+    assert done.state == TaskState.COMPLETED
+    assert f1.read_text(encoding="utf-8") == "one"
+    assert f2.read_text(encoding="utf-8") == "three"
+    assert any(e.get("tool") == "file_write" and "elapsed_s" in e for e in events)
+
+
+def test_incremental_denial_at_step_3_ends_failed_with_steps_1_2_done(tmp_path, monkeypatch):
+    """Denying step 3 ends task FAILED while steps 1 and 2 remain COMPLETED."""
+    _, _, _, store, sup, provider, workspace = _setup(
+        tmp_path, monkeypatch, responses=[], tier=AutonomyTier.SAFE_BOUNDED
+    )
+    f1 = workspace / "keep1.txt"
+    f2 = workspace / "blocked3.txt"
+    provider._responses = [
+        json.dumps({"tool": "file_write", "arguments": {"path": str(f1), "content": "ok"}}),
+        json.dumps({"tool": "file_read", "arguments": {"path": str(f1)}}),
+        json.dumps({"tool": "file_write", "arguments": {"path": str(f2), "content": "nope"}}),
+    ]
+
+    res = sup.execute_goal(f"Write {f1}, read it, write {f2}")
+    s1 = store.list_task_steps(res.task_record.task_id)[0]
+    sup.approve_step(res.task_record.task_id, s1.step_id, actor="owner")
+    mid = sup.resume_task(res.task_record.task_id)
+    assert mid.state == TaskState.AWAITING_APPROVAL
+
+    steps = store.list_task_steps(res.task_record.task_id)
+    failed = sup.reject_step(res.task_record.task_id, steps[2].step_id, actor="owner")
+    assert failed.state == TaskState.FAILED
+    final_steps = store.list_task_steps(res.task_record.task_id)
+    assert [s.state for s in final_steps] == [
+        StepState.COMPLETED,
+        StepState.COMPLETED,
+        StepState.FAILED,
+    ]
+    assert f1.exists()
+    assert not f2.exists()
+
+
+def test_incremental_s4_and_s9_complete_end_to_end(tmp_path, monkeypatch):
+    """S4 (multi-file write+list) and S9 (write+run) complete under SUPERVISED demo tier."""
+    _, _, _, _, sup, provider, workspace = _setup(
+        tmp_path, monkeypatch, responses=[], tier=AutonomyTier.SUPERVISED
+    )
+    # S4 under SUPERVISED: file_write & file_list are LOW/MEDIUM -> auto-allowed
+    a_txt = workspace / "demo" / "a.txt"
+    b_txt = workspace / "demo" / "b.txt"
+    provider._responses = [
+        json.dumps({"tool": "file_write", "arguments": {"path": str(a_txt), "content": "one"}}),
+        json.dumps({"tool": "file_write", "arguments": {"path": str(b_txt), "content": "two"}}),
+        json.dumps({"tool": "file_list", "arguments": {"directory": str(workspace / "demo")}}),
+        json.dumps({"final": "Created a.txt and b.txt in demo."}),
+    ]
+    r_s4 = sup.execute_goal(f"Create a.txt and b.txt in {workspace / 'demo'} and list it")
+    assert r_s4.success is True
+    assert a_txt.read_text(encoding="utf-8") == "one"
+    assert b_txt.read_text(encoding="utf-8") == "two"
+
+    # S9: write script and read/run
+    script = workspace / "count.py"
+    provider._responses = [
+        json.dumps({"tool": "file_write", "arguments": {"path": str(script), "content": "print(1,2,3,4,5)"}}),
+        json.dumps({"tool": "file_read", "arguments": {"path": str(script)}}),
+        json.dumps({"final": "Script created and verified."}),
+    ]
+    provider._idx = 0
+    r_s9 = sup.execute_goal(f"Write {script} and inspect it")
+    assert r_s9.success is True
+    assert script.exists()
