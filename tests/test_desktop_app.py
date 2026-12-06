@@ -5,6 +5,7 @@ No network calls, no paid APIs — 100% offline.
 """
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import types
@@ -39,10 +40,14 @@ def _get_app() -> QApplication:
 
 @pytest.fixture(scope="session", autouse=True)
 def qt_app():
+    global _qt_app
     app = _get_app()
     yield app
     app.processEvents()
     app.quit()
+    _qt_app = None
+    del app
+    gc.collect()
 
 
 # ---------------------------------------------------------------------------

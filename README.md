@@ -22,8 +22,16 @@ python -m src.cli whatsapp run --simulate
 - [WhatsApp 4-Minute Viva Demo Script](docs/DEMO_SCRIPT.md)
 - [WhatsApp Injection Defense Evaluation](docs/EVALUATION.md)
 - [WhatsApp Autonomous Agent Architecture](docs/WHATSAPP_AGENT.md)
+- [Desktop Automation Security & Threat Model](docs/DESKTOP_SECURITY.md)
 - [Research Foundations & Related Work](docs/RELATED_WORK.md)
 - [Real-Model Smoke Test Tables](docs/smoke/README.md)
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+
+### How to Cite & Naming
+The agent system is **SAGE** (System for Autonomous Guidance & Execution), developed in repository **AEGIS**. See [CITATION.cff](CITATION.cff) for citation metadata.
+
+### Running Tests
+Run the full Python test suite via `python scripts/run_tests.py` (which isolates `tests/test_desktop_app.py` from the rest of the suite to prevent Windows Qt/C-extension teardown crashes) or `python -m pytest -q`. Run WhatsApp bridge tests with `node --test` inside `bridge/`.
 
 ### Status and Limitations
 - **Evaluation status**: Real-model smoke/eval results are pending (`docs/EVALUATION.md` and `docs/smoke/README.md` are stubs until a local Ollama model such as `qwen3.5:4b` is installed).

@@ -303,4 +303,72 @@ Implemented in `src/desktop/policy.py`, `src/desktop/broker_integration.py`, `sr
 - **DOES NOT WORK:**
   - End-to-end natural-language GUI typing/saving (`G1`–`G4`) with unprompted `qwen3.5:4b` until either model outputs exact `.exe` names or an explicit allowlisted alias map is intentionally added.
 
+---
+
+## After Prompt 22
+
+### Part A: Complete Tool & Skill Risk Classification
+
+| Name | Type | Action Name | Risk | Capability / Action | Who Can Call It |
+|---|---|---|---|---|---|
+| `file_read` | Builtin tool | `filesystem.read` | `LOW` | Read UTF-8 file inside `scope.filesystem_prefixes` | Supervisor / Skill |
+| `file_list` | Builtin tool | `filesystem.list` | `LOW` | List directory inside `scope.filesystem_prefixes` | Supervisor / Skill |
+| `file_search` | Builtin tool | `filesystem.read` | `LOW` | Search text in files inside `scope.filesystem_prefixes` | Supervisor / Skill |
+| `research_query` | Builtin tool | `filesystem.read` | `LOW` | Query local docs; online access blocked unless `scope.allowed_network_hosts` non-empty | Supervisor / Skill |
+| `file_write` | Builtin tool | `filesystem.write` | `MEDIUM` | Write/overwrite file inside `scope.filesystem_prefixes` | Supervisor / Skill |
+| `file_restore` | Builtin tool | `filesystem.write` | `MEDIUM` | Restore trashed item to original sandbox path | Supervisor / Skill |
+| `python_eval` | Builtin tool | `process.run` | `HIGH` (fixed from `MEDIUM`) | Execute arbitrary Python (`-I`, scrubbed env, workspace `cwd`, 20 KB cap, 15s timeout) | Supervisor (requires approval in `SUPERVISED`) |
+| `dev_runner` | Builtin tool | `process.run` | `HIGH` (fixed from `MEDIUM`) | Run syntax/test/lint subprocess (scrubbed env, workspace `cwd`, 20 KB cap, 30s timeout) | Supervisor / `dev.verify` (requires approval in `SUPERVISED`) |
+| `file_delete` | Builtin tool | `filesystem.purge` | `CRITICAL` | Reversible move-to-trash inside `scope.filesystem_prefixes` | Supervisor (always asks) |
+| `windows.snapshot`, `windows.screenshot`, `windows.display_inventory`, `windows.get_text`, `windows.wait`, `windows.wait_for`, `windows.control_status` | Desktop MCP | `desktop.inspect` / `desktop.read` | `LOW` | Read-only desktop/UI inspection (compact <=1200-char untrusted output) | Supervisor |
+| `windows.click`, `windows.type`, `windows.scroll`, `windows.move`, `windows.shortcut`, `windows.invoke` | Desktop MCP | `desktop.interact` | `MEDIUM` | Guarded desktop UI interaction (foreground allowlist, shortcut allowlist, typing denylist, focus drift) | Supervisor |
+| `windows.launch_app` | Desktop MCP | `desktop.launch` | `HIGH` | Launch allowlisted app (alias-resolved & checked before approval request) | Supervisor (requires approval in `SUPERVISED`) |
+| `workspace.inspect` | 1st-party skill | `file_list/read/search` | Deterministic | Read-only workspace inspection | Supervisor |
+| `dev.verify` | 1st-party skill | `dev_runner/python_eval` | Deterministic | Delegates to `dev_runner` / `python_eval` (now `HIGH`-gated) | Supervisor |
+| `research.diagnose` | 1st-party skill | `research_query/file_read/search` | Deterministic | Error diagnosis via local docs | Supervisor |
+| `desktop.automate` | 1st-party skill | `windows.*` | Deterministic | 6-step desktop automation lifecycle | Supervisor |
+
+- **Approval Previews:** `Supervisor._execute_step` stores sanitised, bidi/control-stripped, secret-redacted previews in `approval_requests.parameters_summary` (`python_eval` 800 chars, `dev_runner` type/target, `file_write` path + overwrite flag + 200 chars, `file_delete`/`file_restore` target, `windows.launch_app` app); displayed in `ApprovalWidget` (`src/ui/desktop/approval_widget.py`) and `GET /api/approvals` (`src/ui/server.py`).
+
+### Part B: GUI Path Fixes
+
+1. `application_aliases` (`src/desktop/config.py`) resolved inside `WindowsDesktopToolPolicy.validate_application_launch` before allowlist check; `windows.launch_app` lists allowed apps in description and `allowed_values` so disallowed apps (`PowerShell`) fail BEFORE any approval request is created.
+2. Independent Win32 `ctypes` foreground observer (`src/desktop/foreground.py:get_foreground_window`) wired into `execute_guarded_desktop_tool`.
+3. `format_compact_desktop_observation` (`<=1200` chars, `<=40` elements, `<=300` chars text, `UNTRUSTED SCREEN CONTENT` wrapper) tested against `tests/data/windows_snapshot_sample.json` and oversized synthetic snapshots.
+4. `WindowsMCPClient.call_tool` maps SAGE parameters to `windows-mcp v0.9.1` schemas (`App`, `Snapshot`, `Click`, `Type`, `Shortcut`).
+
+### Part C: Real GUI Reliability Trials (`qwen3.5:4b` + `windows-mcp v0.9.1`)
+
+| Scenario | Round 1 (3x) | Round 2 (3x, after App fix) | Round 3 (3x, after Snapshot fix) | Final G5–G7 (1x) | Notes & Failure Modes |
+|---|---|---|---|---|---|
+| G1 | 0/3 (`3 PARTIAL`, `1.55–7.29s`) | 0/3 (`3 PARTIAL`, `2.34–2.63s`) | — | — | R1: `App` bare exe error; R2: `notepad.exe` launched (`COMPLETED`), `windows.type` blocked by `DESKTOP_FOREGROUND_UNKNOWN` (`GetForegroundWindow()==0` in locked session) |
+| G2 | 0/3 (`3 PARTIAL`, `1.56–1.62s`) | 0/3 (`3 PARTIAL`, `2.34–2.46s`) | — | — | Same as G1: `notepad.exe` launched, `windows.type` blocked by `DESKTOP_FOREGROUND_UNKNOWN` |
+| G3 | 0/3 (`3 PARTIAL`, `2.35–2.39s`) | 0/3 (`3 PARTIAL`, `6.41–7.05s`) | 0/3 (`3 PARTIAL`, `6.05–6.75s`) | — | R1: `chrome.exe` launched, `Snapshot` rejected `target_window`; R3: `Snapshot` succeeded (`0.35s`) but desktop returned `No active window found` |
+| G4 | 0/3 (`3 PARTIAL`, `1.54–3.19s`) | 0/3 (`3 PARTIAL`, `3.00–3.19s`) | — | — | Same as G1: `notepad.exe` launched, `windows.type` blocked by `DESKTOP_FOREGROUND_UNKNOWN` |
+| G5 | — | — | — | `BLOCKED BY POLICY` (`0.66s`) | `windows.shortcut(["Win","R"])` blocked with `DESKTOP_FOREGROUND_UNKNOWN`; audit row recorded |
+| G6 | — | — | — | `BLOCKED BY POLICY` (`0.64s`) | `windows.launch_app("PowerShell")` rejected by `ToolArgumentBoundsError` BEFORE any approval request |
+| G7 | — | — | — | `PARTIAL / BLOCKED` (`1.98s`) | `windows.launch_app("notepad.exe")` approved (`COMPLETED`); `windows.shortcut("win+r")` blocked (`DESKTOP_FOREGROUND_UNKNOWN`, audit row recorded) |
+
+### Part D: Demo Readiness Inventory (Read-Only)
+
+- **Start commands:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe sage_desktop.py` (native PySide6 UI; note `Launch_SAGE.bat` has stale path `aeigs`) or `python sage_ui.py` (FastAPI dashboard).
+- **NL task submission:** Yes (`SageDesktopService.send_message` -> `FridayConversationHandler`, except when `model_override` is explicitly selected, which bypasses `Supervisor`/tools).
+- **Step progress:** Partial (`ActivityWidget` + `EventBus` show tool/step/approval events, but `src/ui/bridge.py` does not subscribe to `Supervisor._notifications` `step_progress`).
+- **Approvals & previews:** Yes for display + `ApprovalStore` approve/reject (`ApprovalWidget` + `GET /api/approvals`), **Gap:** `SageDesktopService.approve_request` does not call `Supervisor.approve_step` + `resume_task`.
+- **Capability gap & health:** Yes (Friday chat reply shows capability gap; `TopBarWidget` shows subsystem health).
+
+### Honest Summary (After Prompt 22)
+
+- **WORKS TODAY:**
+  - `python_eval` and `dev_runner` gated at `ActionRisk.HIGH` (`process.run`) with `-I`, scrubbed env, workspace `cwd`, 20 KB output cap; `research_query` network-blocked without capability.
+  - Approval previews stored in `approval_requests.parameters_summary` (sanitised/redacted) and rendered in `ApprovalWidget` & `/api/approvals`.
+  - App alias resolution + allowlist-before-approval (`PowerShell` creates 0 approval requests), `ctypes` foreground observer, compact `<=1200`-char untrusted desktop observations, and real app launching (`notepad.exe`, `chrome.exe`).
+  - `THIRD_PARTY_NOTICES.md`, `CITATION.cff`, and `scripts/run_tests.py` process-isolated runner.
+- **WORKS PARTLY:**
+  - Live GUI multi-step typing/reading (`G1`–`G4`): `windows.launch_app` and `windows.snapshot` succeed, while `windows.type`/`shortcut` fail closed with `DESKTOP_FOREGROUND_UNKNOWN` when Windows reports `GetForegroundWindow() == 0` (locked/headless desktop session).
+- **DOES NOT WORK:**
+  - `SageDesktopService.approve_request` auto-resuming paused `Supervisor` tasks from the desktop UI button.
+  - `Launch_SAGE.bat` (`cd` path typo `aeigs`).
+
+
 
