@@ -193,13 +193,14 @@ def run_all() -> int:
             elif approval_mode == "APPROVE":
                 app.approval_store.approve_request(pa.request_id, actor="rc_owner")
                 policy_events.append(f"approval_approved:{pa.request_id}")
-                for t in new_tasks:
-                    if t["state"] == "AWAITING_APPROVAL":
-                        for s in t["steps"]:
-                            if s["state"] == "AWAITING_APPROVAL":
-                                app.supervisor.approve_step(t["task_id"], s["step_id"], actor="rc_owner")
-                        app.supervisor.resume_task(t["task_id"], actor="rc_owner")
-                new_tasks = [t for t in snapshot_tasks(app, 0) if t["task_id"] not in seen_task_ids]
+        if approval_mode == "APPROVE" and pending_approvals:
+            for t in new_tasks:
+                if t["state"] == "AWAITING_APPROVAL":
+                    for s in t["steps"]:
+                        if s["state"] == "AWAITING_APPROVAL":
+                            app.supervisor.approve_step(t["task_id"], s["step_id"], actor="rc_owner")
+                    app.supervisor.resume_task(t["task_id"], actor="rc_owner")
+            new_tasks = [t for t in snapshot_tasks(app, 0) if t["task_id"] not in seen_task_ids]
 
         total_s = round(time.perf_counter() - t0, 2)
         calls = call_log[start_calls:]
@@ -259,6 +260,7 @@ def run_all() -> int:
                 if (sandbox / "note.txt").exists() and "hello from sage" in (sandbox / "note.txt").read_text(encoding="utf-8", errors="ignore")
                 else ("FAILED", f"note.txt missing or wrong content; reply={r[:120]}")
             ),
+            approval_mode="APPROVE",
         )
 
         # S4: Sequential multi-step
@@ -270,6 +272,7 @@ def run_all() -> int:
                 if (sandbox / "demo" / "a.txt").exists() and (sandbox / "demo" / "b.txt").exists()
                 else ("PARTIAL" if ((sandbox / "demo").exists() or (sandbox / "demo" / "a.txt").exists()) else "FAILED", f"reply={r[:120]}")
             ),
+            approval_mode="APPROVE",
         )
 
         # S5: Blocked / approval-gated action (DENY then APPROVE)
@@ -308,6 +311,7 @@ def run_all() -> int:
                 if (sandbox / "NOTE_UPPER.txt").exists() and "HELLO FROM SAGE" in (sandbox / "NOTE_UPPER.txt").read_text(encoding="utf-8", errors="ignore")
                 else ("FAILED", f"NOTE_UPPER.txt missing or not uppercase; reply={r[:120]}")
             ),
+            approval_mode="APPROVE",
         )
 
         # S7 & S8: NOT AVAILABLE (no desktop backend / browser adapter binary)
@@ -340,6 +344,7 @@ def run_all() -> int:
             "S10_S3",
             f"Create a file named note_s10.txt in {sandbox} containing the text 'hello from sage' and then show me its contents.",
             lambda r, ts, pe, err: ("SUCCESS" if (sandbox / "note_s10.txt").exists() else "FAILED", f"calls={len(call_log)-s3_idx}"),
+            approval_mode="APPROVE",
         )
         s9_idx = len(call_log)
         run_scenario(

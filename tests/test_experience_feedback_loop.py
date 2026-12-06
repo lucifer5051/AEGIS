@@ -178,6 +178,7 @@ def test_01_experience_recorded_after_successful_goal(
     )
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=store,
         trust_authority=auth,
         tool_broker=broker,
@@ -226,6 +227,7 @@ def test_02_failure_event_recorded_on_execution_halt(
     )
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=store,
         trust_authority=auth,
         tool_broker=broker,
@@ -430,6 +432,7 @@ def test_06_planner_consumes_retrieved_operational_lessons(
     )
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=store,
         trust_authority=auth,
         tool_broker=broker,
@@ -679,6 +682,7 @@ def test_12_lessons_never_override_trustcore_authorizations(
     )
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=store,
         trust_authority=auth,
         tool_broker=broker,

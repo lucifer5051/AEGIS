@@ -421,6 +421,7 @@ def test_11_supervisor_handles_synthesis_failures_safely(test_db: sqlite3.Connec
         policy=SynthesisDegradationPolicy.RESILIENT,
     )
     sup_resilient = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_auth,
         tool_broker=tool_broker,
@@ -442,6 +443,7 @@ def test_11_supervisor_handles_synthesis_failures_safely(test_db: sqlite3.Connec
     plan_strict_json = _make_single_step_plan(target_file_strict)
 
     sup_strict = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_auth,
         tool_broker=tool_broker,
@@ -473,6 +475,7 @@ def test_12_experience_feedback_records_appropriate_degradation_events(
     plan_json = _make_single_step_plan(target_file)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_auth,
         tool_broker=tool_broker,
@@ -511,6 +514,7 @@ def test_13_existing_task_execution_behavior_remains_compatible(
     plan_provider = MockReasoningProvider(content=plan_json)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_auth,
         tool_broker=tool_broker,

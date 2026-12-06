@@ -288,6 +288,7 @@ def test_case_a_decision_changes_execution_strategy(
 
     mock_reasoner = MockReasoningProvider()
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -384,6 +385,7 @@ def test_case_b_decision_changes_model_or_provider_selection(
     fde_service = FastDecisionService(provider=fde_provider)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -443,6 +445,7 @@ def test_case_c_skill_or_tool_selection(
     fde_service = FastDecisionService(provider=fde_provider)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -493,6 +496,7 @@ def test_case_d_invalid_decision_enters_safe_fallback(
     broken_fde.evaluate.return_value = "invalid_decision_string_not_pydantic"
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -553,6 +557,7 @@ def test_case_e_trustcore_remains_authoritative(
     fde_service = FastDecisionService(provider=fde_provider)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=auth,
         tool_broker=broker,
@@ -609,6 +614,7 @@ def test_case_f_approval_remains_enforced(
     fde_service = FastDecisionService(provider=fde_provider)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=auth,
         tool_broker=broker,
@@ -654,6 +660,7 @@ def test_case_g_provider_unavailable_fails_closed(
     fde_service = FastDecisionService(provider=fde_provider)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -736,6 +743,7 @@ def test_case_h_decision_and_replanning_cooperate(
     fde_service = FastDecisionService(provider=fde_provider)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -796,6 +804,7 @@ def test_case_i_decision_observable_runtime_consequences(
     fde_service = FastDecisionService(provider=fde_provider)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,

@@ -187,6 +187,7 @@ def test_01_full_skill_execution_pipeline(
     registry.register_skill(read_write_manifest, executor=executor)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -234,6 +235,7 @@ def test_02_supervisor_selects_skill_deterministically(
     registry = SkillRegistry()
     registry.register_skill(read_write_manifest)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -387,6 +389,7 @@ def test_06_skill_cannot_bypass_trust_core(
     registry = SkillRegistry()
     registry.register_skill(manifest, executor=executor)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=strict_authority,
         tool_broker=broker,
@@ -412,6 +415,7 @@ def test_07_clarification_gate_no_llm_call(
     gate = ClarificationGate()
     provider = MagicMock(spec=LocalReasoningProvider)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -466,6 +470,7 @@ def test_08_invalid_invocation_input_rejected(
     registry = SkillRegistry()
     registry.register_skill(manifest, executor=executor)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -500,6 +505,7 @@ def test_08b_output_schema_verification_failure(
     registry = SkillRegistry()
     registry.register_skill(manifest, executor=executor)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -543,6 +549,7 @@ def test_09_tool_exception_produces_failed_result(
     registry = SkillRegistry()
     registry.register_skill(manifest, executor=executor)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -592,6 +599,7 @@ def test_10_excessive_ram_rejected_by_admission(
     )
     controller = SkillAdmissionController(concurrency_mgr)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -647,6 +655,7 @@ def test_11_verification_fail_after_successful_tool_return(
 
     provider = _make_mock_provider(json.dumps(plan))
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -748,6 +757,7 @@ def test_13_non_idempotent_step_not_retried(
 
     provider = _make_mock_provider(json.dumps(plan))
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -794,6 +804,7 @@ def test_14_retry_goes_through_trust_core(
     register_builtin_tools(strict_broker, allowed_roots=[sandbox])
     provider = _make_mock_provider(json.dumps(plan))
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=strict_authority,
         tool_broker=strict_broker,
@@ -935,6 +946,7 @@ def test_17_deterministic_skill_path_no_llm(
     registry.register_skill(manifest, executor=DeterministicSkillExecutor(writer_handler))
     mock_provider = MagicMock(spec=LocalReasoningProvider)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -996,6 +1008,7 @@ def test_18_offline_no_network_calls(
     registry = SkillRegistry()
     registry.register_skill(manifest, executor=DeterministicSkillExecutor(handler))
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,

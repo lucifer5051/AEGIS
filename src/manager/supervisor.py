@@ -18,6 +18,8 @@ Core Invariants:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 from typing import Any, Dict, List, Optional, Sequence
@@ -112,6 +114,7 @@ class Supervisor:
         model_gateway: Optional[Any] = None,
         strict_synthesis: bool = False,
         synthesis_policy: Optional[SynthesisDegradationPolicy] = None,
+        planning_mode: str = "incremental",
     ) -> None:
         """Initialize supervisor with required subsystems."""
         self._store = state_store
@@ -232,6 +235,7 @@ class Supervisor:
         self._clarification_gate = clarification_gate
         self._admission_controller = admission_controller
         self._notifications = notification_manager
+        self._planning_mode = planning_mode if planning_mode in ("incremental", "whole_plan") else "incremental"
         self._confirmation_gate = confirmation_gate or ConfirmationGate(
             context_assembler=self._context_assembler,
             planner=self._planner,
@@ -789,13 +793,42 @@ class Supervisor:
 
         # 3. Dispatch execution
         if running_step.tool_name:
+            pending_cp = self._get_pending_approval_checkpoint(task.task_id, step.step_id)
+            approval_request_id: Optional[str] = None
+            if pending_cp is not None:
+                expected_hash = pending_cp.get("binding_sha256")
+                actual_hash = self._step_binding_hash(
+                    step.step_id, running_step.tool_name, running_step.arguments
+                )
+                if not expected_hash or expected_hash != actual_hash:
+                    return self._store.transition_step_state(
+                        step.step_id,
+                        StepState.FAILED,
+                        result_summary="Approval binding mismatch: tool, arguments, or step changed.",
+                    )
+                approval_request_id = pending_cp.get("approval_request_id")
+
             # Tool action must go through ToolBroker (which verifies capability via TrustAuthority)
             tool_result = self._tools.invoke(
                 tool_name=running_step.tool_name,
                 args=running_step.arguments,
                 actor=actor,
                 project_id=task.project_id,
+                approval_request_id=approval_request_id,
             )
+
+            if approval_request_id is not None and tool_result.status != ToolResultStatus.DENIED:
+                self._store.create_checkpoint(
+                    task_id=task.task_id,
+                    step_id=step.step_id,
+                    checkpoint_seq=next_seq + 1,
+                    snapshot={
+                        "event": "STEP_APPROVAL_CONSUMED",
+                        "step_id": step.step_id,
+                        "approval_request_id": approval_request_id,
+                    },
+                )
+                next_seq += 1
 
             if tool_result.status == ToolResultStatus.SUCCESS:
                 completed_step = self._store.transition_step_state(
@@ -823,13 +856,32 @@ class Supervisor:
                     step.step_index,
                     tool_result.error_summary,
                 )
-                # Escalate to AWAITING_APPROVAL if approval possible, or fail
-                escalated_step = self._store.transition_step_state(
+                if tool_result.error_summary == "ApprovalRequiredError":
+                    binding_hash = self._step_binding_hash(
+                        step.step_id, running_step.tool_name, running_step.arguments
+                    )
+                    self._store.create_checkpoint(
+                        task_id=task.task_id,
+                        step_id=step.step_id,
+                        checkpoint_seq=next_seq + 1,
+                        snapshot={
+                            "event": "STEP_AWAITING_APPROVAL",
+                            "step_id": step.step_id,
+                            "step_index": step.step_index,
+                            "approval_request_id": tool_result.approval_request_id,
+                            "binding_sha256": binding_hash,
+                        },
+                    )
+                    return self._store.transition_step_state(
+                        step.step_id,
+                        StepState.AWAITING_APPROVAL,
+                        result_summary=f"Policy denied: {tool_result.error_summary}",
+                    )
+                return self._store.transition_step_state(
                     step.step_id,
-                    StepState.AWAITING_APPROVAL,
+                    StepState.FAILED,
                     result_summary=f"Policy denied: {tool_result.error_summary}",
                 )
-                return escalated_step
 
             # Status is ERROR or other failure
             failed_step = self._store.transition_step_state(
@@ -857,6 +909,38 @@ class Supervisor:
     # HUMAN-IN-THE-LOOP & RESUME
     # ==========================================================================
 
+    @staticmethod
+    def _step_binding_hash(
+        step_id: str,
+        tool_name: Optional[str],
+        arguments: Dict[str, Any],
+    ) -> str:
+        """Canonical hash binding an approval to exact step_id, tool_name, and arguments."""
+        payload = json.dumps(
+            {"step_id": step_id, "tool_name": tool_name, "arguments": arguments},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def _get_pending_approval_checkpoint(
+        self,
+        task_id: str,
+        step_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Return the latest unconsumed STEP_AWAITING_APPROVAL snapshot for a step."""
+        pending: Optional[Dict[str, Any]] = None
+        for cp in self._store.list_checkpoints(task_id):
+            if cp.step_id != step_id:
+                continue
+            event = cp.snapshot.get("event")
+            if event == "STEP_AWAITING_APPROVAL":
+                pending = cp.snapshot
+            elif event == "STEP_APPROVAL_CONSUMED" or cp.snapshot.get("step_completed"):
+                pending = None
+        return pending
+
     def approve_step(
         self,
         task_id: str,
@@ -881,6 +965,20 @@ class Supervisor:
                 "Expected 'AWAITING_APPROVAL'."
             )
 
+        approval_store = getattr(self._authority, "_approval_store", None)
+        pending_cp = self._get_pending_approval_checkpoint(task_id, step_id)
+        req_id = pending_cp.get("approval_request_id") if pending_cp else None
+        if req_id and approval_store is not None:
+            rec = approval_store.get_request(req_id)
+            if rec is None:
+                raise TaskStateError(f"Approval request '{req_id}' not found.")
+            if rec.status == "PENDING":
+                approval_store.approve_request(req_id, actor=actor)
+            elif rec.status != "APPROVED" or rec.is_expired():
+                raise TaskStateError(
+                    f"Approval request '{req_id}' cannot be approved (status={rec.status})."
+                )
+
         # Transition step to PENDING so resume_task/execute_task can dispatch it
         self._store.transition_step_state(
             step_id,
@@ -890,6 +988,37 @@ class Supervisor:
         updated_task = self._store.transition_task_state(task_id, TaskState.EXECUTING)
         logger.info("Step %r approved by %r for task %r", step_id, actor, task_id)
         return updated_task
+
+    def reject_step(
+        self,
+        task_id: str,
+        step_id: str,
+        actor: str = "human_user",
+        reason: str = "Approval denied by user.",
+    ) -> TaskRecord:
+        """Reject an escalated step and fail the task without executing the step."""
+        task = self._store.get_task(task_id)
+        if not task:
+            raise TaskNotFoundError(f"Task not found: {task_id}")
+        step = self._store.get_step(step_id)
+        if not step:
+            raise StepNotFoundError(f"Step not found: {step_id}")
+        if step.state != StepState.AWAITING_APPROVAL:
+            raise TaskStateError(
+                f"Cannot reject step '{step_id}' in state '{step.state.value}'. "
+                "Expected 'AWAITING_APPROVAL'."
+            )
+
+        approval_store = getattr(self._authority, "_approval_store", None)
+        pending_cp = self._get_pending_approval_checkpoint(task_id, step_id)
+        req_id = pending_cp.get("approval_request_id") if pending_cp else None
+        if req_id and approval_store is not None:
+            rec = approval_store.get_request(req_id)
+            if rec is not None and rec.status == "PENDING":
+                approval_store.reject_request(req_id, actor=actor, reason=reason)
+
+        self._store.transition_step_state(step_id, StepState.FAILED, result_summary=reason)
+        return self._store.transition_task_state(task_id, TaskState.FAILED, error_summary=reason)
 
     def resume_task(
         self,
@@ -902,8 +1031,26 @@ class Supervisor:
             raise TaskNotFoundError(f"Task not found: {task_id}")
 
         if task.state == TaskState.AWAITING_APPROVAL:
-            # Check if all steps in AWAITING_APPROVAL have been resolved
             steps = self._store.list_task_steps(task_id)
+            approval_store = getattr(self._authority, "_approval_store", None)
+            if approval_store is not None:
+                for s in steps:
+                    if s.state != StepState.AWAITING_APPROVAL:
+                        continue
+                    pending_cp = self._get_pending_approval_checkpoint(task_id, s.step_id)
+                    req_id = pending_cp.get("approval_request_id") if pending_cp else None
+                    if req_id:
+                        rec = approval_store.get_request(req_id)
+                        if rec is not None and (
+                            rec.status in ("REJECTED", "EXPIRED", "REVOKED") or rec.is_expired()
+                        ):
+                            reason = f"Approval {rec.status.lower()}."
+                            self._store.transition_step_state(
+                                s.step_id, StepState.FAILED, result_summary=reason
+                            )
+                            return self._store.transition_task_state(
+                                task_id, TaskState.FAILED, error_summary=reason
+                            )
             if not any(s.state == StepState.AWAITING_APPROVAL for s in steps):
                 task = self._store.transition_task_state(task_id, TaskState.EXECUTING)
 
@@ -942,6 +1089,7 @@ class Supervisor:
         max_total_steps: Optional[int] = None,
         mode: Optional[str] = None,
         task_overrides: Optional[Dict[str, Any]] = None,
+        planning_mode: Optional[str] = None,
     ) -> "GoalExecutionResult":
         """Execute a natural-language goal end-to-end through the bounded agent loop.
 
@@ -1273,6 +1421,22 @@ class Supervisor:
                     )
                 if shortlist:
                     shortlist_names = [t.name for t in shortlist]
+
+        effective_planning_mode = planning_mode or self._planning_mode
+        if effective_planning_mode == "incremental" and hasattr(planner, "provider"):
+            return self._execute_incremental_goal(
+                goal_text=goal_text,
+                actor=actor,
+                project_id=project_id,
+                session_id=session_id,
+                planner=planner,
+                shortlist_names=shortlist_names,
+                routing_decision=routing_decision,
+                strategy_str=strategy_str,
+                route_str=route_str,
+                max_total_steps=max_total_steps,
+                t_start=t_start,
+            )
 
         # PLANNING (with one internal repair attempt)
         try:
@@ -2155,6 +2319,331 @@ class Supervisor:
         finally:
             if admission and admission.lease and self._admission_controller is not None:
                 self._admission_controller.release_lease(admission.lease)
+
+    _INCREMENTAL_STEP_SCHEMA: Dict[str, Any] = {
+        "type": "object",
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "tool": {"type": "string"},
+                    "arguments": {"type": "object"},
+                },
+                "required": ["tool", "arguments"],
+                "additionalProperties": False,
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "final": {"type": "string"},
+                },
+                "required": ["final"],
+                "additionalProperties": False,
+            },
+        ],
+    }
+
+    def _emit_step_progress(
+        self,
+        task_id: str,
+        step_index: int,
+        status: str,
+        detail: str,
+        step_id: Optional[str] = None,
+    ) -> None:
+        """Emit step progress via durable checkpoint and optional notification manager."""
+        try:
+            seq = len(self._store.list_checkpoints(task_id)) + 1
+            self._store.create_checkpoint(
+                task_id=task_id,
+                step_id=step_id,
+                checkpoint_seq=seq,
+                snapshot={
+                    "event": "STEP_PROGRESS",
+                    "step_index": step_index,
+                    "status": status,
+                    "detail": detail[:200],
+                },
+            )
+        except Exception:
+            pass
+        if self._notifications is not None:
+            for meth in ("emit", "notify"):
+                fn = getattr(self._notifications, meth, None)
+                if callable(fn):
+                    try:
+                        fn(
+                            "step_progress",
+                            {
+                                "task_id": task_id,
+                                "step_index": step_index,
+                                "status": status,
+                                "detail": detail[:200],
+                            },
+                        )
+                    except Exception:
+                        pass
+                    break
+
+    @staticmethod
+    def _parse_incremental_action(
+        raw_text: str,
+        allowed_tools: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Parse and validate a single incremental step JSON object."""
+        cleaned = raw_text.strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            cleaned = "\n".join(lines).strip()
+        obj = json.loads(cleaned)
+        if not isinstance(obj, dict):
+            raise ValueError("Incremental step output must be a JSON object.")
+        if "final" in obj and "tool" not in obj:
+            final_val = obj["final"]
+            if not isinstance(final_val, str) or not final_val.strip():
+                raise ValueError("'final' must be a non-empty string.")
+            return {"final": final_val.strip()}
+        if "tool" in obj and "arguments" in obj:
+            tool_name = obj["tool"]
+            args = obj["arguments"]
+            if not isinstance(tool_name, str) or not tool_name:
+                raise ValueError("'tool' must be a non-empty string.")
+            if allowed_tools and tool_name not in allowed_tools:
+                raise ValueError(
+                    f"Tool '{tool_name}' is not in the allowed shortlist: {list(allowed_tools)}"
+                )
+            if not isinstance(args, dict):
+                raise ValueError("'arguments' must be a JSON object.")
+            return {"tool": tool_name, "arguments": args}
+        raise ValueError("Output must be either {\"tool\": ..., \"arguments\": {...}} or {\"final\": \"...\"}.")
+
+    def _execute_incremental_goal(
+        self,
+        *,
+        goal_text: str,
+        actor: str,
+        project_id: Optional[str],
+        session_id: Optional[str],
+        planner: Any,
+        shortlist_names: Optional[List[str]],
+        routing_decision: Any,
+        strategy_str: str,
+        route_str: str,
+        max_total_steps: Optional[int],
+        t_start: float,
+    ) -> "GoalExecutionResult":
+        """Execute a goal one tool action at a time with bounded observation feedback."""
+        from src.reasoning.models import ReasoningRequest
+
+        step_limit = min(max_total_steps, 8) if max_total_steps is not None else 8
+        catalog = self._tools.list_tools() if self._tools is not None else {}
+        allowed_tools = list(shortlist_names) if shortlist_names is not None else sorted(catalog.keys())
+        tool_lines = []
+        for name in allowed_tools:
+            defn = catalog.get(name)
+            if defn is None:
+                continue
+            params = ", ".join(p.name for p in getattr(defn, "parameters", []))
+            tool_lines.append(f"- {name}({params}): {defn.description}")
+        tools_block = "\n".join(tool_lines) if tool_lines else "(none)"
+
+        system_prompt = (
+            "You are SAGE's step-by-step planner. Decide ONLY the single next action.\n"
+            f"Available tools:\n{tools_block}\n\n"
+            "Reply with EITHER:\n"
+            '  {"tool": "<tool_name>", "arguments": {...}}\n'
+            "OR, when the goal is complete:\n"
+            '  {"final": "<concise answer>"}\n'
+            "Output ONLY raw JSON."
+        )
+
+        task = self.submit_goal(
+            goal_text=goal_text,
+            session_id=session_id,
+            project_id=project_id,
+            metadata={
+                "routing_decision": routing_decision.model_dump(),
+                "execution_strategy": strategy_str,
+                "planning_mode": "incremental",
+            },
+            routing_intent=route_str,
+        )
+        self._store.transition_task_state(task.task_id, TaskState.PLANNING)
+        task = self._store.transition_task_state(task.task_id, TaskState.EXECUTING)
+
+        history_lines: List[str] = []
+        seen_calls: set[tuple[str, str]] = set()
+        all_observations: List[StepObservation] = []
+        completed_steps: List[Dict[str, Any]] = []
+
+        for step_idx in range(step_limit):
+            history_block = "\n".join(history_lines) if history_lines else "(none)"
+            prompt = f"Goal: {goal_text}\nHistory:\n{history_block}"
+            req = ReasoningRequest(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                temperature=0.0,
+                max_tokens=256,
+                response_format={"type": "json_object", "schema": self._INCREMENTAL_STEP_SCHEMA},
+            )
+            resp = planner.provider.reason(req)
+            try:
+                action = self._parse_incremental_action(resp.content, allowed_tools)
+            except Exception as first_err:
+                repair_req = ReasoningRequest(
+                    prompt=(
+                        f"{prompt}\nPrevious invalid output: {resp.content[:400]}\n"
+                        f"Validation error: {first_err}\n"
+                        "Return ONLY valid JSON matching {\"tool\": ..., \"arguments\": {...}} or {\"final\": \"...\"}."
+                    ),
+                    system_prompt=system_prompt,
+                    temperature=0.0,
+                    max_tokens=256,
+                    response_format={"type": "json_object", "schema": self._INCREMENTAL_STEP_SCHEMA},
+                )
+                repair_resp = planner.provider.reason(repair_req)
+                try:
+                    action = self._parse_incremental_action(repair_resp.content, allowed_tools)
+                except Exception as repair_err:
+                    err_msg = f"Incremental planning failed: {repair_err}"
+                    failed_task = self._store.transition_task_state(
+                        task.task_id, TaskState.FAILED, error_summary=err_msg
+                    )
+                    return GoalExecutionResult(
+                        goal_text=goal_text,
+                        success=False,
+                        synthesis=err_msg,
+                        task_record=failed_task,
+                        observations=all_observations,
+                        routing_decision=routing_decision,
+                    )
+
+            if "final" in action:
+                answer = action["final"]
+                self._emit_step_progress(task.task_id, step_idx, "completed", answer)
+                final_task = self._store.transition_task_state(task.task_id, TaskState.COMPLETED)
+                self._record_goal_experience(
+                    task=final_task,
+                    goal_text=goal_text,
+                    success=True,
+                    completed_steps=completed_steps,
+                    project_id=project_id,
+                    latency_ms=(time.perf_counter() - t_start) * 1000.0,
+                )
+                return GoalExecutionResult(
+                    goal_text=goal_text,
+                    success=True,
+                    synthesis=answer,
+                    task_record=final_task,
+                    observations=all_observations,
+                    routing_decision=routing_decision,
+                )
+
+            tool_name = action["tool"]
+            args = action["arguments"]
+            call_key = (tool_name, json.dumps(args, sort_keys=True, default=str))
+            if call_key in seen_calls:
+                err_msg = f"Halted: repeated identical tool call '{tool_name}'."
+                failed_task = self._store.transition_task_state(
+                    task.task_id, TaskState.FAILED, error_summary=err_msg
+                )
+                return GoalExecutionResult(
+                    goal_text=goal_text,
+                    success=False,
+                    synthesis=err_msg,
+                    task_record=failed_task,
+                    observations=all_observations,
+                    routing_decision=routing_decision,
+                )
+            seen_calls.add(call_key)
+
+            defn = catalog.get(tool_name)
+            action_name = defn.action_name if defn is not None else tool_name
+            step_record = self._store.create_step(
+                task_id=task.task_id,
+                step_index=step_idx,
+                action_name=action_name,
+                tool_name=tool_name,
+                arguments=args,
+            )
+            self._emit_step_progress(
+                task.task_id, step_idx, "started", f"Invoking {tool_name}", step_id=step_record.step_id
+            )
+            step_result = self._execute_step(task, step_record, actor=actor)
+
+            if step_result.state == StepState.AWAITING_APPROVAL:
+                paused_task = self._store.transition_task_state(
+                    task.task_id,
+                    TaskState.AWAITING_APPROVAL,
+                    error_summary="Step requires authorization approval.",
+                )
+                self._emit_step_progress(
+                    task.task_id,
+                    step_idx,
+                    "awaiting_approval",
+                    f"Approval required for {tool_name}",
+                    step_id=step_record.step_id,
+                )
+                return GoalExecutionResult(
+                    goal_text=goal_text,
+                    success=False,
+                    synthesis=f"Execution paused: '{tool_name}' requires user approval.",
+                    task_record=paused_task,
+                    observations=all_observations,
+                    routing_decision=routing_decision,
+                )
+
+            if step_result.state == StepState.FAILED:
+                err_msg = step_result.result_summary or f"Step '{tool_name}' failed."
+                failed_task = self._store.transition_task_state(
+                    task.task_id, TaskState.FAILED, error_summary=err_msg
+                )
+                self._emit_step_progress(
+                    task.task_id, step_idx, "failed", err_msg, step_id=step_record.step_id
+                )
+                return GoalExecutionResult(
+                    goal_text=goal_text,
+                    success=False,
+                    synthesis=err_msg,
+                    task_record=failed_task,
+                    observations=all_observations,
+                    routing_decision=routing_decision,
+                )
+
+            raw_obs = step_result.result_summary or ""
+            trunc_obs = raw_obs[:800]
+            history_lines.append(f"{step_idx + 1}. {tool_name}({json.dumps(args)}) -> {trunc_obs}")
+            all_observations.append(
+                StepObservation(
+                    step_number=step_idx + 1,
+                    tool_name=tool_name,
+                    status=ObservationStatus.SUCCESS,
+                    exit_code=0,
+                    output_summary=trunc_obs,
+                    raw_output=raw_obs,
+                )
+            )
+            completed_steps.append({"tool": tool_name, "arguments": args, "result_summary": trunc_obs})
+            self._emit_step_progress(
+                task.task_id, step_idx, "completed", trunc_obs, step_id=step_record.step_id
+            )
+
+        err_msg = f"Incremental planner reached maximum step limit ({step_limit})."
+        failed_task = self._store.transition_task_state(
+            task.task_id, TaskState.FAILED, error_summary=err_msg
+        )
+        return GoalExecutionResult(
+            goal_text=goal_text,
+            success=False,
+            synthesis=err_msg,
+            task_record=failed_task,
+            observations=all_observations,
+            routing_decision=routing_decision,
+        )
 
 
 class GoalExecutionResult:

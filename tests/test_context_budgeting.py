@@ -389,6 +389,7 @@ def test_12_supervisor_replanning_uses_bounded_context(
 
     assembler = ContextAssembler(conn=test_db, default_token_budget=1024)
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=store,
         trust_authority=auth,
         tool_broker=broker,

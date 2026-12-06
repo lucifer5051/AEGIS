@@ -546,6 +546,7 @@ class TestSupervisorAndPlannerIntegration:
         register_builtin_tools(tool_broker, allowed_roots=[sandbox])
 
         supervisor = Supervisor(
+            planning_mode="whole_plan",
             state_store=state_store,
             trust_authority=trust_auth,
             tool_broker=tool_broker,

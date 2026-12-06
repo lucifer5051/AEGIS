@@ -140,6 +140,7 @@ def test_e2e_single_step_file_write_succeeds(
     mock_provider = _make_mock_reasoning_provider(plan_json)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -194,6 +195,7 @@ def test_e2e_denied_tool_produces_failure_not_exception(
     register_builtin_tools(broker, allowed_roots=[output_root])
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=strict_authority,
         tool_broker=broker,
@@ -221,6 +223,7 @@ def test_e2e_planner_validation_fail_closed(
     mock_provider = _make_mock_reasoning_provider("this is not json at all {{{")
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -263,6 +266,7 @@ def test_e2e_unknown_tool_in_plan_fails_closed(
     mock_provider = _make_mock_reasoning_provider(bad_plan)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -305,6 +309,7 @@ def test_e2e_verifier_catches_semantic_failure(
             )
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -328,6 +333,7 @@ def test_e2e_no_reasoning_provider_raises(
 ) -> None:
     """Supervisor must raise RuntimeError when no planner/provider configured."""
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,

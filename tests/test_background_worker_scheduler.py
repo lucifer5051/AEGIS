@@ -161,6 +161,7 @@ def system_fixture(db_conn: sqlite3.Connection, sandbox: Path):
     memory_engine = UnifiedMemoryEngine(db_conn)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_auth,
         tool_broker=tool_broker,

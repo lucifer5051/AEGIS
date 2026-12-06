@@ -146,6 +146,7 @@ def test_replan_from_observed_failure(
     ]
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -225,6 +226,7 @@ def test_successful_step_preservation(
     ]
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -295,6 +297,7 @@ def test_replanning_reaches_original_goal(
     ]
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -343,6 +346,7 @@ def test_replan_limit_reached_terminates_safely(
     mock_provider.reason.return_value = _make_reasoning_response(plan_json)
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -417,6 +421,7 @@ def test_invalid_revised_plan_rejected(
     ]
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -487,6 +492,7 @@ def test_authorization_reevaluated_on_replan(
     ]
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=strict_auth,
         tool_broker=broker,
@@ -558,6 +564,7 @@ def test_uncertain_side_effect_stops_safely(
             )
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -626,6 +633,7 @@ def test_planner_failure_preserves_previous_state(
     mock_provider.reason.side_effect = side_effect
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
@@ -710,6 +718,7 @@ def test_state_continuity_and_checkpoints(
     ]
 
     supervisor = Supervisor(
+            planning_mode="whole_plan",
         state_store=state_store,
         trust_authority=trust_authority,
         tool_broker=tool_broker,
