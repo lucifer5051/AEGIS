@@ -270,6 +270,11 @@ class WindowsMCPClient:
                     pass
             if mapped:
                 upstream_args = mapped
+        elif upstream_name == "Snapshot":
+            upstream_args = {
+                "use_vision": bool(upstream_args.get("use_vision", False)),
+                "use_dom": bool(upstream_args.get("use_dom", False)),
+            }
         elif upstream_name == "Type":
             mapped = {"text": str(upstream_args.get("text", ""))}
             if "element_id" in upstream_args and upstream_args["element_id"] is not None:
