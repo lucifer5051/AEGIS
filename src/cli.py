@@ -368,11 +368,164 @@ def handle_whatsapp_cli(argv: list[str]) -> int:
     return 0
 
 
+def build_demo_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sage demo", description="SAGE Terminal Demo Runner")
+    parser.add_argument("--script", default=None, help="Path to text file of tasks (one per line).")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI color output.")
+    parser.add_argument("--db-path", default=None, help="Optional SQLCipher database path.")
+    return parser
+
+
+def run_demo_session(
+    tasks_iter,
+    *,
+    app: Any,
+    input_fn=input,
+    output_fn=print,
+) -> int:
+    """Run an interactive or scripted terminal demo session against *app*."""
+    import time
+    from uuid import uuid4
+    from src.communication.domain import (
+        ChannelPermissionLevel,
+        ChannelPlatform,
+        CommunicationContext,
+        IncomingMessage,
+    )
+
+    sup = getattr(app, "supervisor", getattr(app, "_supervisor", None))
+    store = getattr(app, "_state_store", getattr(sup, "_store", None))
+    approval_store = getattr(app, "approval_store", getattr(app, "_approval_store", None))
+    step_events: list[dict] = []
+
+    if sup is not None:
+        orig_notif = getattr(sup, "_notifications", None)
+
+        class _DemoNotifier:
+            def emit(self, name: str, payload: dict) -> None:
+                if orig_notif is not None and hasattr(orig_notif, "emit"):
+                    try:
+                        orig_notif.emit(name, payload)
+                    except Exception:
+                        pass
+                if name == "step_progress" and isinstance(payload, dict):
+                    step_events.append(payload)
+                    output_fn(
+                        f"  step {payload.get('step_index', 0)}: "
+                        f"{payload.get('tool', '')} [{payload.get('status', '')}] "
+                        f"{payload.get('elapsed_s', 0.0)}s"
+                    )
+
+        sup._notifications = _DemoNotifier()
+
+    for raw_line in tasks_iter:
+        goal = raw_line.strip()
+        if not goal or goal.startswith("#"):
+            continue
+        if goal.lower() in ("quit", "exit"):
+            break
+
+        t0 = time.perf_counter()
+        step_events.clear()
+        approvals_asked = 0
+        seen_ids = {t.task_id for t in store.list_tasks()} if store is not None else set()
+
+        ctx = CommunicationContext(
+            channel=ChannelPlatform.DESKTOP,
+            sender_id="demo_owner",
+            conversation_id="demo_cli",
+            user_id="demo_owner",
+            display_name="Owner",
+            permissions=[ChannelPermissionLevel.ADMIN],
+            session_id="demo_cli",
+        )
+        msg = IncomingMessage(
+            message_id=str(uuid4()),
+            channel=ChannelPlatform.DESKTOP,
+            sender_id="demo_owner",
+            conversation_id="demo_cli",
+            text=goal,
+            is_authenticated=True,
+        )
+        reply = app.friday_handler.handle_message(ctx, msg)
+
+        # Handle any pending approvals interactively
+        if approval_store is not None:
+            for _ in range(8):
+                pending = approval_store.list_pending()
+                if not pending:
+                    break
+                for pa in pending:
+                    approvals_asked += 1
+                    output_fn(
+                        f"\n[APPROVAL REQUIRED] action={pa.action_name} risk={pa.action_risk_level}\n"
+                        f"  preview: {pa.parameters_summary}"
+                    )
+                    ans = input_fn("approve? [y/N] ").strip().lower()
+                    if ans in ("y", "yes"):
+                        approval_store.approve_request(pa.request_id, actor="demo_owner")
+                        if sup is not None and store is not None:
+                            for t in store.list_tasks():
+                                if t.task_id not in seen_ids and getattr(t.state, "value", str(t.state)) == "AWAITING_APPROVAL":
+                                    for s in store.list_task_steps(t.task_id):
+                                        if getattr(s.state, "value", str(s.state)) == "AWAITING_APPROVAL":
+                                            sup.approve_step(t.task_id, s.step_id, actor="demo_owner")
+                                    resumed = sup.resume_task(t.task_id, actor="demo_owner")
+                                    reply = f"Task {getattr(resumed.state, 'value', resumed.state)}"
+                    else:
+                        approval_store.reject_request(pa.request_id, actor="demo_owner", reason="Denied in demo CLI")
+                        if sup is not None and store is not None:
+                            for t in store.list_tasks():
+                                if t.task_id not in seen_ids and getattr(t.state, "value", str(t.state)) == "AWAITING_APPROVAL":
+                                    for s in store.list_task_steps(t.task_id):
+                                        if getattr(s.state, "value", str(s.state)) == "AWAITING_APPROVAL":
+                                            sup.reject_step(t.task_id, s.step_id, actor="demo_owner", reason="Denied in demo CLI")
+                        reply = "Action denied by user."
+
+        elapsed = round(time.perf_counter() - t0, 2)
+        step_count = len(
+            [s for t in (store.list_tasks() if store else []) if t.task_id not in seen_ids for s in store.list_task_steps(t.task_id)]
+        ) or len(step_events)
+        output_fn(f"Answer: {reply}")
+        output_fn(f"Summary: steps={step_count} approvals={approvals_asked} elapsed={elapsed}s")
+    return 0
+
+
+def handle_demo_cli(argv: list[str]) -> int:
+    """Handle `python -m src.cli demo [--script FILE] [--no-color]`."""
+    parser = build_demo_parser()
+    args = parser.parse_args(argv)
+    from src.runtime import SageApplication
+    from src.trust import AutonomyTier
+
+    db_path = Path(args.db_path) if args.db_path else _get_runtime_db_path()
+    app = SageApplication(db_path=db_path, migrations_dir=_get_migrations_dir())
+    app.start()
+    app.trust_authority._policy.set_autonomy_tier(AutonomyTier.SUPERVISED)
+    try:
+        if args.script:
+            lines = Path(args.script).read_text(encoding="utf-8").splitlines()
+            return run_demo_session(lines, app=app)
+
+        def _interactive():
+            while True:
+                try:
+                    yield input("sage> ")
+                except EOFError:
+                    break
+
+        return run_demo_session(_interactive(), app=app)
+    finally:
+        app.stop()
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry point. Returns exit code."""
     raw_args = list(sys.argv[1:]) if argv is None else list(argv)
     if raw_args and raw_args[0] == "whatsapp":
         return handle_whatsapp_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "demo":
+        return handle_demo_cli(raw_args[1:])
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)

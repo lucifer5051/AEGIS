@@ -88,3 +88,5 @@ whatsapp_session/
 logs/
 smoke_results/
 eval_results/
+
+live_pack_results/

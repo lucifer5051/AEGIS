@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -253,9 +253,10 @@ def _run_one(
     return entry
 
 
-def main() -> int:
-    round_name = sys.argv[1] if len(sys.argv) > 1 else "round1"
-    only_ids = set(sys.argv[2].split(",")) if len(sys.argv) > 2 else None
+def main(argv: Optional[List[str]] = None) -> int:
+    args = list(sys.argv[1:]) if argv is None else list(argv)
+    round_name = args[0] if len(args) > 0 else "round1"
+    only_ids = set(args[1].split(",")) if len(args) > 1 else None
 
     sandbox = Path(tempfile.gettempdir()) / "sage_reality_check"
     sandbox.mkdir(parents=True, exist_ok=True)
