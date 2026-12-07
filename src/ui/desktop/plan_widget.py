@@ -69,9 +69,12 @@ class StepItemWidget(QWidget):
         name_label = QLabel(name)
         name_label.setStyleSheet(f"color: {TEXT_BRIGHT}; font-size: 12px; font-weight: 500;")
 
-        tool = step_dict.get("tool_name", "")
-        summary = step_dict.get("output_summary", "")
+        tool = step_dict.get("tool_name", step_dict.get("tool", ""))
+        elapsed_s = step_dict.get("elapsed_s")
+        summary = str(step_dict.get("output_summary", step_dict.get("observation", "")))[:200]
         detail_text = tool
+        if elapsed_s is not None:
+            detail_text += f" ({elapsed_s}s)"
         if summary:
             detail_text += f" — {summary}"
         detail_label = QLabel(detail_text)

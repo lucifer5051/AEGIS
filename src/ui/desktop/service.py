@@ -58,6 +58,8 @@ class UiService(QObject):
         self._active_agent_id = "friday"
         self._active_session_id: Optional[str] = None
         self._active_task_id: Optional[str] = None
+        self._approval_lock = threading.Lock()
+        self._inflight_approvals: set[str] = set()
 
         # Register event bus listener callback
         self._bus.add_listener(self._on_bus_event)
@@ -228,7 +230,12 @@ class UiService(QObject):
     # Conversational Message Routing
     # -------------------------------------------------------------------------
 
-    def send_chat_message(self, text: str, model_override: Optional[str] = None) -> None:
+    def send_chat_message(
+        self,
+        text: str,
+        model_override: Optional[str] = None,
+        raw_chat: bool = False,
+    ) -> None:
         """Send message to currently selected agent and session with strict identity isolation."""
         brain = getattr(self._app, "central_brain", None)
         clean_text = text.strip()
@@ -292,7 +299,7 @@ class UiService(QObject):
                             text=clean_text,
                         )
 
-                        if effective_model:
+                        if raw_chat:
                             gw = getattr(self._app, "model_gateway", None)
                             if gw:
                                 req = ModelRequest(
@@ -300,16 +307,24 @@ class UiService(QObject):
                                     system_prompt=handler._build_system_prompt(ctx),
                                     task_category=TaskCategory.GENERAL_CHAT,
                                     model_alias=effective_model if effective_model in ("fast", "balanced", "reasoning", "coding", "local") else None,
-                                    model_id=effective_model if effective_model not in ("fast", "balanced", "reasoning", "coding", "local") else None,
+                                    model_id=effective_model if effective_model and effective_model not in ("fast", "balanced", "reasoning", "coding", "local") else None,
                                 )
                                 resp = gw.generate(req)
                                 reply = resp.content
-                                used_model = getattr(resp, "model_id", effective_model)
+                                used_model = getattr(resp, "model_id", effective_model or "balanced")
                             else:
                                 reply = handler.handle_message(ctx, msg)
                         else:
+                            if effective_model:
+                                gw = getattr(self._app, "model_gateway", None)
+                                reg = getattr(gw, "_registry", None) or getattr(gw, "registry", None)
+                                if reg and hasattr(reg, "set_alias"):
+                                    try:
+                                        reg.set_alias("balanced", effective_model)
+                                    except Exception:
+                                        pass
                             reply = handler.handle_message(ctx, msg)
-                            used_model = "balanced"
+                            used_model = effective_model or "balanced"
 
                 # 2. Specialized independent agent (Atlas, Hephaestus, Hermes)
                 else:
@@ -475,12 +490,29 @@ class UiService(QObject):
             logger.warning("Failed refreshing approvals: %s", exc)
 
     def approve_request(self, request_id: str) -> None:
-        """Approve an escalation request through TrustCore ApprovalStore."""
+        """Approve an escalation request and resume the paused Supervisor task off the UI thread."""
+        with self._approval_lock:
+            if request_id in self._inflight_approvals:
+                return
+            self._inflight_approvals.add(request_id)
+
         def _worker() -> None:
             try:
                 store = getattr(self._app, "approval_store", getattr(self._app, "_approval_store", None))
+                sup = getattr(self._app, "supervisor", getattr(self._app, "_supervisor", None))
+                state_store = getattr(self._app, "_state_store", getattr(sup, "_store", None))
                 if store:
                     rec = store.approve_request(request_id, actor="desktop-user")
+                    if sup is not None and state_store is not None and rec.task_id:
+                        steps = state_store.list_task_steps(rec.task_id)
+                        awaiting = [
+                            s for s in steps
+                            if getattr(getattr(s, "state", None), "value", str(getattr(s, "state", ""))) == "AWAITING_APPROVAL"
+                        ]
+                        for step in awaiting:
+                            sup.approve_step(rec.task_id, step.step_id, actor="desktop-user")
+                        if awaiting:
+                            sup.resume_task(rec.task_id, actor="desktop-user")
                     self._bus.emit(
                         EventType.APPROVAL_GRANTED,
                         message=f"Approval granted for {rec.action_name}",
@@ -490,18 +522,34 @@ class UiService(QObject):
                         request_id=request_id,
                     )
                     self.refresh_approvals()
+                    self.refresh_tasks()
             except Exception as exc:
                 self.error_occurred.emit(f"Approval error: {exc}")
+            finally:
+                with self._approval_lock:
+                    self._inflight_approvals.discard(request_id)
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def reject_request(self, request_id: str, reason: str = "Rejected by user") -> None:
-        """Reject an escalation request through TrustCore ApprovalStore."""
+        """Reject an escalation request and fail the paused Supervisor step off the UI thread."""
+        with self._approval_lock:
+            if request_id in self._inflight_approvals:
+                return
+            self._inflight_approvals.add(request_id)
+
         def _worker() -> None:
             try:
                 store = getattr(self._app, "approval_store", getattr(self._app, "_approval_store", None))
+                sup = getattr(self._app, "supervisor", getattr(self._app, "_supervisor", None))
+                state_store = getattr(self._app, "_state_store", getattr(sup, "_store", None))
                 if store:
                     rec = store.reject_request(request_id, actor="desktop-user", reason=reason)
+                    if sup is not None and state_store is not None and rec.task_id:
+                        steps = state_store.list_task_steps(rec.task_id)
+                        for step in steps:
+                            if getattr(getattr(step, "state", None), "value", str(getattr(step, "state", ""))) == "AWAITING_APPROVAL":
+                                sup.reject_step(rec.task_id, step.step_id, actor="desktop-user", reason=reason)
                     self._bus.emit(
                         EventType.APPROVAL_REJECTED,
                         message=f"Approval rejected for {rec.action_name}",
@@ -511,8 +559,12 @@ class UiService(QObject):
                         request_id=request_id,
                     )
                     self.refresh_approvals()
+                    self.refresh_tasks()
             except Exception as exc:
                 self.error_occurred.emit(f"Rejection error: {exc}")
+            finally:
+                with self._approval_lock:
+                    self._inflight_approvals.discard(request_id)
 
         threading.Thread(target=_worker, daemon=True).start()
 

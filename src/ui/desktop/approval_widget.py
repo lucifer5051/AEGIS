@@ -16,29 +16,69 @@ from PySide6.QtWidgets import (
 )
 
 
+def format_approval_card(approval: dict) -> dict:
+    """Format an approval record into display fields and warning metadata."""
+    req_id = str(approval.get("request_id", approval.get("id", "")))
+    action = str(
+        approval.get("action_name", approval.get("action", approval.get("requested_action", "unknown")))
+    )
+    risk = str(
+        approval.get("action_risk_level", approval.get("risk_level", approval.get("risk", "MEDIUM")))
+    ).upper()
+    preview = str(approval.get("parameters_summary", ""))
+    resource = str(approval.get("resource", approval.get("target_resource", "")))
+    tool_name = preview.split()[0] if preview else action
+    is_destructive = risk in ("HIGH", "CRITICAL")
+    what_will_happen = (
+        f"Execute {tool_name} ({action}) — {preview[:220]}"
+        if preview
+        else f"Execute {action} on {resource or 'target resource'}"
+    )
+    return {
+        "id": req_id,
+        "tool_name": tool_name,
+        "action": action,
+        "risk": risk,
+        "preview": preview,
+        "resource": resource,
+        "what_will_happen": what_will_happen,
+        "is_destructive": is_destructive,
+        "task_id": str(approval.get("task_id", "")),
+    }
+
+
 class _ApprovalRow(QFrame):
     approved = Signal(str)
     rejected = Signal(str)
 
     def __init__(self, approval: dict, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._id = approval.get("request_id", approval.get("id", ""))
+        card = format_approval_card(approval)
+        self._id = card["id"]
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setObjectName("approvalRow")
+        if card["is_destructive"]:
+            self.setStyleSheet("QFrame#approvalRow { border: 1px solid #FF5555; border-radius: 6px; }")
 
         layout = QVBoxLayout(self)
         layout.setSpacing(4)
         layout.setContentsMargins(8, 8, 8, 8)
 
-        action = approval.get("action_name", approval.get("action", approval.get("requested_action", "unknown")))
-        risk = approval.get("action_risk_level", approval.get("risk_level", approval.get("risk", "MEDIUM")))
-        resource = approval.get("resource", approval.get("target_resource", ""))
-        preview = approval.get("parameters_summary", "")
-        task_id = approval.get("task_id", "")
+        action = card["action"]
+        risk = card["risk"]
+        resource = card["resource"]
+        preview = card["preview"]
+        task_id = card["task_id"]
 
-        title_lbl = QLabel(f"<b>{action}</b>")
+        header_text = f"⚠ <b>{card['tool_name']}</b> ({action})" if card["is_destructive"] else f"<b>{card['tool_name']}</b> ({action})"
+        title_lbl = QLabel(header_text)
         title_lbl.setWordWrap(True)
         layout.addWidget(title_lbl)
+
+        what_lbl = QLabel(card["what_will_happen"])
+        what_lbl.setObjectName("approvalWhat")
+        what_lbl.setWordWrap(True)
+        layout.addWidget(what_lbl)
 
         if preview:
             prev_lbl = QLabel(f"Preview: {preview}")

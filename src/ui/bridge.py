@@ -126,5 +126,52 @@ def attach(sage_app: Any) -> None:
         approval_store.create_request = _create_request_patched
         logger.debug("UI bridge: patched ApprovalStore.create_request")
 
+    # --- Supervisor._notifications: step_progress ---
+    if supervisor and not getattr(supervisor, "__sage_ui_step_notif_attached__", False):
+        _orig_notif = getattr(supervisor, "_notifications", None)
+
+        class _BridgeStepNotifier:
+            def emit(self, name: str, payload: dict) -> None:
+                if _orig_notif is not None:
+                    for meth in ("emit", "notify"):
+                        fn = getattr(_orig_notif, meth, None)
+                        if callable(fn):
+                            try:
+                                fn(name, payload)
+                            except Exception:
+                                pass
+                            break
+                if name != "step_progress" or not isinstance(payload, dict):
+                    return
+                status_raw = str(payload.get("status", "")).lower()
+                etype = EventType.STEP_STARTED
+                ui_status = "RUNNING"
+                if status_raw in ("completed", "final", "done"):
+                    etype = EventType.STEP_COMPLETED
+                    ui_status = "COMPLETED"
+                elif status_raw in ("failed", "denied"):
+                    etype = EventType.STEP_FAILED
+                    ui_status = status_raw.upper()
+                elif status_raw == "awaiting_approval":
+                    etype = EventType.APPROVAL_REQUIRED
+                    ui_status = "AWAITING_APPROVAL"
+                from src.models.errors import redact_secrets_from_text
+
+                obs = redact_secrets_from_text(str(payload.get("detail", "")))[:200]
+                bus.emit(
+                    etype,
+                    message=f"Step {payload.get('step_index', 0)}: {payload.get('tool', '')} [{ui_status}]",
+                    task_id=payload.get("task_id"),
+                    component="supervisor",
+                    status=ui_status,
+                    step_index=payload.get("step_index", 0),
+                    tool=payload.get("tool", ""),
+                    elapsed_s=payload.get("elapsed_s", 0.0),
+                    observation=obs,
+                )
+
+        supervisor._notifications = _BridgeStepNotifier()
+        supervisor.__sage_ui_step_notif_attached__ = True
+
     bus.emit(EventType.RUNTIME_STARTED, message="SAGE UI bridge attached", component="ui_bridge", status="ok")
     logger.info("SAGE UI runtime bridge attached successfully.")

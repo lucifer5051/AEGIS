@@ -384,7 +384,28 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     async def approve(request_id: str, body: ApprovalDecision, request: Request):
         _check_auth(request)
         try:
-            rec = _sage_app.approval_store.approve_request(request_id, actor=body.actor)
+            import asyncio
+
+            def _do_approve():
+                rec = _sage_app.approval_store.approve_request(request_id, actor=body.actor)
+                sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+                state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+                task_state = None
+                if sup is not None and state_store is not None and isinstance(getattr(rec, "task_id", None), str) and rec.task_id:
+                    steps = state_store.list_task_steps(rec.task_id)
+                    if isinstance(steps, (list, tuple)):
+                        awaiting = [
+                            s for s in steps
+                            if getattr(getattr(s, "state", None), "value", str(getattr(s, "state", ""))) == "AWAITING_APPROVAL"
+                        ]
+                        for s in awaiting:
+                            sup.approve_step(rec.task_id, s.step_id, actor=body.actor)
+                        if awaiting:
+                            t_res = sup.resume_task(rec.task_id, actor=body.actor)
+                            task_state = getattr(getattr(t_res, "state", None), "value", None)
+                return rec, task_state
+
+            rec, task_state = await asyncio.to_thread(_do_approve)
             bus = get_event_bus()
             bus.emit(
                 EventType.APPROVAL_GRANTED,
@@ -394,7 +415,7 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 status="APPROVED",
                 request_id=request_id,
             )
-            return {"status": rec.status}
+            return {"status": rec.status, "task_state": task_state}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -402,9 +423,25 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     async def reject(request_id: str, body: RejectionDecision, request: Request):
         _check_auth(request)
         try:
-            rec = _sage_app.approval_store.reject_request(
-                request_id, actor=body.actor, reason=body.reason
-            )
+            import asyncio
+
+            def _do_reject():
+                rec = _sage_app.approval_store.reject_request(
+                    request_id, actor=body.actor, reason=body.reason
+                )
+                sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+                state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+                task_state = None
+                if sup is not None and state_store is not None and isinstance(getattr(rec, "task_id", None), str) and rec.task_id:
+                    steps = state_store.list_task_steps(rec.task_id)
+                    if isinstance(steps, (list, tuple)):
+                        for s in steps:
+                            if getattr(getattr(s, "state", None), "value", str(getattr(s, "state", ""))) == "AWAITING_APPROVAL":
+                                t_res = sup.reject_step(rec.task_id, s.step_id, actor=body.actor, reason=body.reason)
+                                task_state = getattr(getattr(t_res, "state", None), "value", None)
+                return rec, task_state
+
+            rec, task_state = await asyncio.to_thread(_do_reject)
             bus = get_event_bus()
             bus.emit(
                 EventType.APPROVAL_REJECTED,
@@ -414,7 +451,7 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 status="REJECTED",
                 request_id=request_id,
             )
-            return {"status": rec.status}
+            return {"status": rec.status, "task_state": task_state}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

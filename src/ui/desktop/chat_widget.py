@@ -15,6 +15,7 @@ from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont, QKeyEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -309,15 +310,25 @@ class FridayChatWidget(QFrame):
         self.input_edit.setFixedHeight(46)
         self.input_edit.send_requested.connect(self._on_send_clicked)
 
+        self.raw_chat_toggle = QCheckBox("Raw chat (no tools)")
+        self.raw_chat_toggle.setObjectName("rawChatToggle")
+        self.raw_chat_toggle.setChecked(False)
+        self.raw_chat_toggle.setToolTip("Bypass Friday/Supervisor tools and send directly to the model")
+
         self.send_btn = QPushButton("Send")
         self.send_btn.setProperty("class", "btn-primary")
         self.send_btn.setFixedHeight(46)
         self.send_btn.clicked.connect(self._on_send_clicked)
 
         input_layout.addWidget(self.input_edit, stretch=1)
+        input_layout.addWidget(self.raw_chat_toggle)
         input_layout.addWidget(self.send_btn)
 
         layout.addWidget(input_container)
+
+    def is_raw_chat(self) -> bool:
+        """Return True when the explicit Raw chat (no tools) toggle is checked."""
+        return bool(self.raw_chat_toggle.isChecked())
 
     def add_message(self, role: str, text: str, timestamp: str = "") -> None:
         """Add a message bubble to the list with proper dynamic size."""
