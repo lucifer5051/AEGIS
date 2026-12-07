@@ -258,11 +258,13 @@ python -m src.cli whatsapp unlink [--yes]
 | `DraftDefenses` asserted at startup | `src/gateway/whatsapp_runtime.py:assert_draft_defenses_active` (called in `src/gateway/whatsapp_runtime.py:run_simulated_whatsapp` & `src/gateway/whatsapp_runtime.py:run_live_whatsapp`) | `tests/test_whatsapp_prompt12.py::test_startup_assertion_aborts_if_draft_defense_switch_off` | Direct library callers instantiating `LocalDraftProvider` outside `whatsapp_runtime.py` |
 | Desktop interact actions restricted to allowlisted foreground, shortcuts, and typing targets | `src/desktop/broker_integration.py:execute_guarded_desktop_tool` + `src/desktop/policy.py:WindowsDesktopToolPolicy.validate_foreground`, `validate_shortcut`, `validate_type_action` | `tests/test_desktop_interaction_guard.py::test_win_r_and_forbidden_shortcuts_denied_ctrl_s_allowed`, `tests/test_desktop_interaction_guard.py::test_focus_drift_stops_task_and_audits_without_typed_canary` | See [Desktop Automation Security](DESKTOP_SECURITY.md) (allowlisted app UI capabilities, untrusted screen text) |
 | Destructive actions and code execution (`python_eval`, `dev_runner`, `file_delete`, `windows.launch_app`) require approval under `SUPERVISED` | `src/tools/builtin.py:register_builtin_tools`, `src/tools/builtin.py:python_eval_handler`, `src/tools/builtin.py:dev_runner_handler` (`ActionRisk.HIGH` / `process.run`, `-I`, scrubbed env) | `tests/test_code_exec_and_approval_previews.py::test_python_eval_and_dev_runner_require_approval_in_supervised`, `tests/test_code_exec_and_approval_previews.py::test_python_eval_and_dev_runner_scrub_env_and_cap_output` | Subprocess `-I` + env scrub is not an OS container; approved code runs under the user's OS account |
+| External MCP servers default to `HIGH` risk, forbid shell wrappers, scrub env, and wrap outputs as untrusted data | `src/mcp/registry.py:MCPServerConfig.validate_command`, `src/mcp/client.py:build_scrubbed_env`, `src/mcp/toolbridge.py:compute_mcp_tool_risk`, `src/mcp/toolbridge.py:register_mcp_server_tools` | `tests/test_mcp_and_doctor.py::test_registry_shell_refusal_path_escape_and_risk_rules`, `tests/test_mcp_and_doctor.py::test_toolbridge_empty_allow_untrusted_wrapping_preview_and_high_approval` | Server-side bugs or local file side effects inside an explicitly allowlisted MCP server |
 
 ---
 
 ## 9. Related Documentation
 - [Desktop Automation Security & Threat Model](DESKTOP_SECURITY.md)
+- [MCP & External Connectors](MCP_AND_CONNECTORS.md)
 - [Prompt Injection Defense Evaluation](EVALUATION.md)
 - [4-Minute Viva Demonstration Script](DEMO_SCRIPT.md)
 - [Real-Model Smoke Test Tables](smoke/README.md)

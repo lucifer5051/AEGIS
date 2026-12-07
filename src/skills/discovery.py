@@ -98,6 +98,11 @@ class ToolDiscoveryService:
                 score = self._custom_ranker(tool, intent)
             else:
                 score = self._calculate_deterministic_score(tool, intent, intent_tokens)
+            if score > 0.0:
+                if tool.name.startswith("mcp."):
+                    score += 0.25
+                elif not tool.name.startswith("windows."):
+                    score += 0.10
             if score >= min_score:
                 scored.append((score, tool))
 

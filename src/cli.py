@@ -519,6 +519,182 @@ def handle_demo_cli(argv: list[str]) -> int:
         app.stop()
 
 
+def build_doctor_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sage doctor", description="Check local SAGE readiness.")
+    parser.add_argument("--quick", action="store_true", help="Skip slow MCP subprocess handshakes.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    return parser
+
+
+def run_doctor(quick: bool = False, root_dir: Path | None = None) -> dict[str, object]:
+    """Run local readiness checks and return structured summary."""
+    import importlib
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+    import urllib.request
+
+    repo_root = root_dir or Path(__file__).parent.parent
+    checks: list[dict[str, str]] = []
+
+    def add(name: str, status: str, detail: str) -> None:
+        checks.append({"name": name, "status": status, "detail": detail})
+
+    # 1. python_venv
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    add("python_venv", "OK" if sys.version_info >= (3, 10) else "FAIL", f"{sys.executable} ({py_ver})")
+
+    # 2. migrations_dir
+    mig_dir = repo_root / "migrations"
+    sqls = list(mig_dir.glob("*.sql")) if mig_dir.is_dir() else []
+    add("migrations_dir", "OK" if sqls else "FAIL", f"{len(sqls)} migration(s) in {mig_dir}")
+
+    # 3. runtime_db
+    db_path = _get_runtime_db_path()
+    add("runtime_db", "OK" if db_path.exists() else "WARN", str(db_path))
+
+    # 4. ollama_service
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open("http://127.0.0.1:11434/api/tags", timeout=1.5) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        models = payload.get("models", []) if isinstance(payload, dict) else []
+        add("ollama_service", "OK" if models else "WARN", f"{len(models)} model(s) on 127.0.0.1:11434")
+    except Exception as exc:
+        add("ollama_service", "WARN", f"unreachable ({exc})")
+
+    # 5. node_runtime
+    node_bin = shutil.which("node")
+    if node_bin:
+        try:
+            proc = subprocess.run([node_bin, "--version"], capture_output=True, text=True, timeout=2.0)
+            add("node_runtime", "OK" if proc.returncode == 0 else "WARN", (proc.stdout or proc.stderr).strip())
+        except Exception as exc:
+            add("node_runtime", "WARN", str(exc))
+    else:
+        add("node_runtime", "WARN", "node not found on PATH")
+
+    # 6. whatsapp_bridge
+    bridge_pkg = repo_root / "bridge" / "package.json"
+    bridge_mods = repo_root / "bridge" / "node_modules"
+    if bridge_pkg.is_file() and bridge_mods.is_dir():
+        add("whatsapp_bridge", "OK", "bridge/package.json and node_modules present")
+    elif bridge_pkg.is_file():
+        add("whatsapp_bridge", "WARN", "bridge/node_modules missing")
+    else:
+        add("whatsapp_bridge", "WARN", "bridge/package.json missing")
+
+    # 7. desktop_watcher
+    watcher_cs = repo_root / "tools" / "sage-desktop-watcher" / "Program.cs"
+    watcher_exe = list((repo_root / "tools" / "sage-desktop-watcher").rglob("*.exe")) if watcher_cs.parent.is_dir() else []
+    if watcher_exe:
+        add("desktop_watcher", "OK", str(watcher_exe[0].name))
+    elif watcher_cs.is_file():
+        add("desktop_watcher", "WARN", "source present; binary not built")
+    else:
+        add("desktop_watcher", "WARN", "watcher source not found")
+
+    # 8. windows_mcp
+    wmcp = shutil.which("windows-mcp")
+    add("windows_mcp", "OK" if wmcp else "WARN", wmcp or "windows-mcp not on PATH")
+
+    # 9. mcp_registry
+    try:
+        from src.mcp.registry import MCPRegistry
+
+        reg = MCPRegistry.load(
+            example_path=repo_root / "config" / "mcp_servers.example.json",
+            user_path=Path.home() / ".aegis" / "mcp_servers.json",
+        )
+        add("mcp_registry", "OK", f"{len(reg.list_servers())} server(s) configured")
+    except Exception as exc:
+        add("mcp_registry", "FAIL", str(exc))
+
+    # 10. mcp_demo_server
+    demo_srv = repo_root / "examples" / "mcp_demo_server" / "server.py"
+    if not demo_srv.is_file():
+        add("mcp_demo_server", "FAIL", f"missing {demo_srv}")
+    elif quick:
+        add("mcp_demo_server", "OK", "server.py present (handshake skipped via --quick)")
+    else:
+        try:
+            from src.mcp.client import GenericMCPClient
+
+            client = GenericMCPClient(
+                command=sys.executable,
+                args=[str(demo_srv)],
+                startup_timeout_seconds=5.0,
+                request_timeout_seconds=5.0,
+            )
+            try:
+                client.start()
+                tools = client.tools
+            finally:
+                client.stop()
+            add("mcp_demo_server", "OK", f"handshake OK ({len(tools)} tools)")
+        except Exception as exc:
+            add("mcp_demo_server", "FAIL", str(exc))
+
+    # 11. qt_ui
+    qt_ok = False
+    for mod_name in ("PySide6.QtWidgets", "PyQt6.QtWidgets"):
+        try:
+            importlib.import_module(mod_name)
+            qt_ok = True
+            add("qt_ui", "OK", mod_name)
+            break
+        except Exception:
+            continue
+    if not qt_ok:
+        add("qt_ui", "WARN", "PySide6/PyQt6 not installed")
+
+    # 12. interactive_desktop (WARN only, never FAIL)
+    try:
+        import ctypes
+
+        hwnd = ctypes.windll.user32.GetDesktopWindow() if hasattr(ctypes, "windll") else 0
+        add("interactive_desktop", "OK" if hwnd else "WARN", f"desktop hwnd={hwnd}")
+    except Exception as exc:
+        add("interactive_desktop", "WARN", f"non-interactive ({exc})")
+
+    # 13. trust_core
+    try:
+        importlib.import_module("src.trust")
+        add("trust_core", "OK", "src.trust importable")
+    except Exception as exc:
+        add("trust_core", "FAIL", str(exc))
+
+    # 14. sandbox_temp
+    try:
+        with tempfile.NamedTemporaryFile(dir=tempfile.gettempdir(), prefix="sage_doc_", delete=True) as fh:
+            fh.write(b"ok")
+        add("sandbox_temp", "OK", tempfile.gettempdir())
+    except Exception as exc:
+        add("sandbox_temp", "FAIL", str(exc))
+
+    has_fail = any(c["status"] == "FAIL" for c in checks)
+    has_warn = any(c["status"] == "WARN" for c in checks)
+    overall = "FAIL" if has_fail else ("WARN" if has_warn else "OK")
+    return {"status": overall, "exit_code": 1 if has_fail else 0, "checks": checks}
+
+
+def handle_doctor_cli(argv: list[str]) -> int:
+    """Handle `python -m src.cli doctor [--quick] [--json]`."""
+    import json
+
+    parser = build_doctor_parser()
+    args = parser.parse_args(argv)
+    report = run_doctor(quick=args.quick)
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        for item in report["checks"]:  # type: ignore[union-attr]
+            print(f"[{item['status']:4}] {item['name']}: {item['detail']}")
+        print(f"\nOverall: {report['status']}")
+    return int(report["exit_code"])  # type: ignore[arg-type]
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry point. Returns exit code."""
     raw_args = list(sys.argv[1:]) if argv is None else list(argv)
@@ -526,6 +702,8 @@ def main(argv: list[str] | None = None) -> int:
         return handle_whatsapp_cli(raw_args[1:])
     if raw_args and raw_args[0] == "demo":
         return handle_demo_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "doctor":
+        return handle_doctor_cli(raw_args[1:])
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)

@@ -243,6 +243,20 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
     if tname == "windows.launch_app":
         app = str(args.get("app_name") or args.get("application") or "")
         return f"windows.launch_app app={_sanitize_preview_text(app, 120)}"
+    if tname.startswith("mcp."):
+        parts = tname.split(".", 2)
+        server = parts[1] if len(parts) > 1 else "unknown"
+        mcp_tool = parts[2] if len(parts) > 2 else tname
+        secret_tokens = ("token", "secret", "password", "passwd", "key", "auth", "cookie", "credential")
+        safe_args = {
+            k: ("[REDACTED]" if any(tok in str(k).lower() for tok in secret_tokens) else v)
+            for k, v in args.items()
+        }
+        return (
+            f"{tname} server={_sanitize_preview_text(server, 64)} "
+            f"tool={_sanitize_preview_text(mcp_tool, 80)} "
+            f"args={_sanitize_preview_text(json.dumps(safe_args, default=str), 240)}"
+        )
     return f"{tname} {_sanitize_preview_text(json.dumps(args, default=str), 300)}"
 
 

@@ -195,6 +195,7 @@ def test_13_no_unexpected_application_source():
         "ui",
         "brain",
         "voice",
+        "mcp",
         "__pycache__",
     }
     for child in src_dir.iterdir():
