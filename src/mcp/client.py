@@ -230,16 +230,24 @@ class GenericMCPClient:
 
     def stop(self) -> None:
         """Gracefully terminate the MCP server process."""
-        if self._process is not None:
+        proc = self._process
+        if proc is not None:
             try:
-                if self._process.stdin:
-                    self._process.stdin.close()
-                self._process.terminate()
-                self._process.wait(timeout=2.0)
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.terminate()
+                proc.wait(timeout=2.0)
             except Exception:
                 try:
-                    self._process.kill()
+                    proc.kill()
+                    proc.wait(timeout=1.0)
                 except Exception:
                     pass
             finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
                 self._process = None
