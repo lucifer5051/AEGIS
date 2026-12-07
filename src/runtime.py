@@ -40,6 +40,8 @@ from src.desktop.client import DesktopObserverClient
 from src.desktop.config import WindowsMCPConfig
 from src.desktop.mcp_client import WindowsMCPClient
 from src.desktop.policy import WindowsDesktopToolPolicy
+from src.forge.forge import ForgeOrchestrator
+from src.forge.store import ForgedSkillStore, register_all_installed
 from src.mcp.client import GenericMCPClient
 from src.mcp.registry import MCPRegistry
 from src.mcp.toolbridge import register_mcp_server_tools
@@ -101,6 +103,8 @@ class SageApplication:
         mcp_user_path: Optional[Path] = None,
         mcp_project_root: Optional[Path] = None,
         mcp_handshake_timeout: float = 10.0,
+        forge_enabled: Optional[bool] = None,
+        forge_data_dir: Optional[Path] = None,
     ) -> None:
         self._owns_connection = conn is None
         self._start_workers_on_boot = start_workers
@@ -195,7 +199,11 @@ class SageApplication:
         self._state_store = StateStore(self._conn)
 
         self._tool_broker = ToolBroker(self._trust_authority)
-        register_builtin_tools(self._tool_broker)
+        resolved_forge_dir = Path(forge_data_dir) if forge_data_dir is not None else (
+            resolved_db.parent if conn is None else (Path.home() / ".aegis" / "runtime")
+        )
+        self._forge_store = ForgedSkillStore(resolved_forge_dir)
+        register_builtin_tools(self._tool_broker, forge_store=self._forge_store)
 
         self._skill_registry = SkillRegistry()
         register_first_party_skills(self._skill_registry, self._tool_broker)
@@ -264,6 +272,26 @@ class SageApplication:
             reasoning_provider=self._reasoning_provider,
             model_gateway=self._model_gateway,
             unified_memory=self._memory_engine,
+        )
+        cfg_forge = cfg_meta.get("forge") if isinstance(cfg_meta, dict) else None
+        if forge_enabled is not None:
+            self._forge_enabled = bool(forge_enabled)
+        elif isinstance(cfg_forge, dict) and "enabled" in cfg_forge:
+            self._forge_enabled = bool(cfg_forge["enabled"])
+        else:
+            self._forge_enabled = True
+        self._supervisor._forge_enabled = self._forge_enabled
+        self._forge_startup_report: Dict[str, Any] = {"loaded": [], "skipped": []}
+
+        def _local_research(q: str) -> str:
+            from src.tools.builtin import research_query_handler
+            from src.trust.capability import ResourceScope
+
+            return research_query_handler({"query": q, "top_k": 3}, ResourceScope())
+
+        self._forge_orchestrator = ForgeOrchestrator(
+            model_gateway=self._model_gateway,
+            research_fn=_local_research,
         )
 
         # =====================================================================
@@ -419,6 +447,87 @@ class SageApplication:
         """Return status, tool count, and per-tool risk for all configured MCP servers."""
         return [dict(v, tools=list(v.get("tools", []))) for v in self._mcp_server_states.values()]
 
+    @property
+    def forge_enabled(self) -> bool:
+        return self._forge_enabled
+
+    @property
+    def forge_store(self) -> ForgedSkillStore:
+        return self._forge_store
+
+    @property
+    def forge_orchestrator(self) -> ForgeOrchestrator:
+        return self._forge_orchestrator
+
+    def _audit_forge_failure(self, skill_name: str, reason_code: str) -> None:
+        try:
+            from src.trust.audit import AuditDecision, AuditEventType
+
+            auditor = getattr(self._trust_authority, "_auditor", None)
+            if auditor is not None:
+                auditor.write(
+                    event_type=AuditEventType.AUTHZ_DECISION,
+                    actor="sage_runtime",
+                    target_entity_type="forged_skill",
+                    target_entity_id=skill_name,
+                    project_id=None,
+                    decision=AuditDecision.DENY,
+                    policy_rule_id=reason_code,
+                    telemetry={"reason_code": reason_code},
+                )
+        except Exception as exc:
+            logger.warning("Forge failure audit failed: %s", exc)
+
+    def start_forge_install(
+        self,
+        task_text: str,
+        *,
+        actor: str = "cli_user",
+        progress_cb: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Run Skill Forge synthesis loop and submit approval-gated forge_install task."""
+        import json as _json
+        from src.manager.models import StepPlan
+
+        if not self._forge_enabled:
+            raise RuntimeError("Skill Forge is disabled by configuration.")
+
+        existing = [
+            {"name": n, "description": d.description}
+            for n, d in sorted(self._tool_broker.list_tools().items())
+        ]
+        outcome = self._forge_orchestrator.forge_for_task(
+            task_text,
+            existing,
+            progress_cb=progress_cb,
+        )
+        if not outcome.success or outcome.spec is None or outcome.validation is None:
+            return {"outcome": outcome, "task_record": None, "approval_request": None}
+
+        spec = outcome.spec
+        task_rec = self._supervisor.submit_goal(goal_text=f"Install forged skill '{spec.name}'")
+        step = StepPlan(
+            action_name="forge.install",
+            tool_name="forge_install",
+            arguments={
+                "name": spec.name,
+                "description": spec.description,
+                "input_schema_json": _json.dumps(spec.input_schema),
+                "code": spec.code,
+                "test_cases_json": _json.dumps([{"args": tc.args, "expected": tc.expected} for tc in spec.test_cases]),
+                "validation_summary": f"pure={outcome.validation.pure}, ast_nodes={outcome.validation.ast_nodes}",
+                "test_summary": f"{len(outcome.test_results)}/{len(spec.test_cases)} passed",
+            },
+        )
+        self._supervisor.plan_task(task_rec.task_id, [step])
+        final_rec = self._supervisor.execute_task(task_rec.task_id, actor=actor)
+        pending_reqs = self._approval_store.list_pending(task_id=task_rec.task_id)
+        return {
+            "outcome": outcome,
+            "task_record": final_rec,
+            "approval_request": pending_reqs[0] if pending_reqs else None,
+        }
+
     def _audit_mcp_failure(self, server_name: str, reason_code: str) -> None:
         try:
             from src.trust.audit import AuditDecision, AuditEventType
@@ -505,6 +614,15 @@ class SageApplication:
                         "tools": [],
                         "reason": reason,
                     }
+
+        # 2C. Re-validate and register previously installed forged skills
+        if self._forge_enabled:
+            loaded, skipped = register_all_installed(
+                self._tool_broker,
+                self._forge_store,
+                audit_fn=self._audit_forge_failure,
+            )
+            self._forge_startup_report = {"loaded": loaded, "skipped": skipped}
 
         # 3. Start background worker threads if configured
         if self._start_workers_on_boot:

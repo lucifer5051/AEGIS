@@ -196,6 +196,7 @@ def test_13_no_unexpected_application_source():
         "brain",
         "voice",
         "mcp",
+        "forge",
         "__pycache__",
     }
     for child in src_dir.iterdir():

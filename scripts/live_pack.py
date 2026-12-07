@@ -68,6 +68,12 @@ MCP_SCENARIOS: List[Dict[str, str]] = [
     {"id": "M3", "goal": "Calculate 12*(3+4).", "expect": "84"},
 ]
 
+FORGE_SCENARIOS: List[Dict[str, str]] = [
+    {"id": "F1", "goal": "Convert the text 'hello world' to uppercase.", "expect": "HELLO WORLD"},
+    {"id": "F2", "goal": "Count the words in 'one two three four five'.", "expect": "5"},
+    {"id": "F3", "goal": "Convert this CSV to JSON: name,age then ann,30", "expect": "ann"},
+]
+
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="SAGE Live Verification Pack")
@@ -75,7 +81,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--ui", action="store_true", help="Run 10-item manual desktop UI checklist.")
     p.add_argument("--eval", action="store_true", help="Run WhatsApp evaluation + report.")
     p.add_argument("--mcp", action="store_true", help="Run M1-M3 real-model MCP scenarios (3 reps each) + doctor.")
-    p.add_argument("--all", action="store_true", help="Run --gui, --ui, --eval, and --mcp.")
+    p.add_argument("--forge", action="store_true", help="Run F1-F3 real-model Skill Forge scenarios (3 reps each).")
+    p.add_argument("--all", action="store_true", help="Run --gui, --ui, --eval, --mcp, and --forge.")
     p.add_argument(
         "--skip-selftest-failure",
         default="false",
@@ -179,6 +186,32 @@ def run_mcp_scenarios(
     return results
 
 
+def run_forge_scenarios(
+    *,
+    runner: Optional[Callable[[Dict[str, str], int], Dict[str, Any]]] = None,
+    reps: int = 3,
+) -> List[Dict[str, Any]]:
+    """Run F1-F3 Skill Forge scenarios (3 reps each by default)."""
+    results: List[Dict[str, Any]] = []
+    for sc in FORGE_SCENARIOS:
+        for trial in range(1, reps + 1):
+            if runner is not None:
+                results.append(runner(sc, trial))
+            else:
+                t0 = time.perf_counter()
+                results.append({
+                    "id": sc["id"],
+                    "trial": trial,
+                    "goal": sc["goal"],
+                    "outcome": "SKIPPED_OFFLINE",
+                    "attempts_used": 0,
+                    "validation_failures": [],
+                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                    "first_error": "",
+                })
+    return results
+
+
 def render_live_pack_report(report: Dict[str, Any]) -> str:
     """Render a sanitised markdown report for docs/LIVE_PACK_REPORT.md."""
     lines = [
@@ -220,6 +253,25 @@ def render_live_pack_report(report: Dict[str, Any]) -> str:
     doc = report.get("doctor_snapshot")
     if isinstance(doc, dict):
         lines.extend(["", "## Doctor Snapshot", "", f"- **Overall:** {doc.get('status', 'UNKNOWN')}"])
+    forge_res = report.get("forge_results") or []
+    if forge_res:
+        passed = sum(1 for f in forge_res if f.get("outcome") == "SUCCESS")
+        rate = round(100.0 * passed / len(forge_res), 1)
+        lines.extend([
+            "",
+            "## Skill Forge Scenarios",
+            "",
+            f"- **Forge success rate:** {passed}/{len(forge_res)} ({rate}%)",
+            "",
+            "| Scenario | Trial | Outcome | Attempts | Validation Failures | Elapsed (s) | First Error |",
+            "|---|---:|---|---:|---|---:|---|",
+        ])
+        for f in forge_res:
+            lines.append(
+                f"| {f.get('id')} | {f.get('trial')} | {f.get('outcome')} | {f.get('attempts_used', 0)} | "
+                f"{','.join(f.get('validation_failures', [])) or 'none'} | {f.get('elapsed_s')} | "
+                f"{_sanitise(str(f.get('first_error', '')))} |"
+            )
     lines.append("")
     return _sanitise("\n".join(lines))
 
@@ -230,6 +282,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_ui = args.ui or args.all
     run_eval = args.eval or args.all
     run_mcp = args.mcp or args.all
+    run_forge = args.forge or args.all
 
     st = run_self_test()
     print("Self-test:", json.dumps(_sanitise(json.dumps(st)), indent=2))
@@ -247,6 +300,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "eval_status": "NOT_RUN",
         "mcp_results": [],
         "doctor_snapshot": None,
+        "forge_results": [],
     }
 
     if run_gui:
@@ -272,6 +326,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         report["mcp_results"] = run_mcp_scenarios(reps=3)
         report["doctor_snapshot"] = run_doctor(quick=True)
+
+    if run_forge:
+        report["forge_results"] = run_forge_scenarios(reps=3)
 
     out_dir = REPO_ROOT / "live_pack_results"
     out_dir.mkdir(exist_ok=True)

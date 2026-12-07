@@ -71,6 +71,8 @@ This document catalogs foundational research papers, frameworks, and academic li
 | **SELF-RAG: Learning to Retrieve, Generate, and Critique** | Asai et al. (ICLR 2024) | Adaptive retrieval tokens determining when external context is required vs redundant. |
 | **Attention Is All You Need (Transformer Architecture)** | Vaswani et al. (NeurIPS 2017) | Core architecture powering local Qwen/GGUF models in AEGIS. |
 | **VOYAGER: An Open-Ended Embodied Agent with LLMs** | Wang et al. (2023) | Lifelong learning libraries and programmatic skill repositories. |
+| **LATM (Large Language Models as Tool Makers)** | Cai et al. (2023 — owner to verify) | Closed-loop tool synthesis and verification from task failures. |
+| **Hermes Agent** | Nous Research (owner to verify) | Experience-driven skill creation and reuse across agent sessions. |
 | **Robust Speech Recognition via Large-Scale Weak Supervision (Whisper)** | Radford et al. (2022) | High-accuracy offline speech processing informing voice input subsystems. |
 | **Evaluating Inference Compute for Generative AI: Enterprise Framework** | Smith et al. (2024) | Local vs remote compute trade-offs; justifies AEGIS strict offline-first data sovereignty. |
 | **TMCS: Tool-Grounded Multi-Agent Reasoning for Compositional Chemical Discovery** | Chemical Multi-Agent Team (2024) | Specialized scientific tool-augmented agent workflows. |

@@ -48,6 +48,8 @@ class UiService(QObject):
     # System Status & Errors
     status_updated = Signal(dict)                    # Component health dict
     error_occurred = Signal(str)                     # Error message string
+    forge_offer_available = Signal(str)              # Original task text for Skill Forge offer
+    forge_progress = Signal(str)                     # Progress status line during forge
 
     def __init__(self, sage_app: Any, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -661,6 +663,24 @@ class UiService(QObject):
             "mcp_connections": self._app.mcp_status() if hasattr(self._app, "mcp_status") else [],
         }
         self.status_updated.emit(status)
+
+    def trigger_forge(self, task_text: str) -> None:
+        """Run Skill Forge synthesis for a CapabilityGap task and surface approval request."""
+        if not hasattr(self._app, "start_forge_install"):
+            self.error_occurred.emit("Skill Forge is not available in this runtime.")
+            return
+        try:
+            res = self._app.start_forge_install(
+                task_text,
+                actor="desktop-user",
+                progress_cb=lambda stage, info: self.forge_progress.emit(f"{stage}: {info}"),
+            )
+            outcome = res.get("outcome")
+            if outcome is not None and not outcome.success:
+                self.message_received.emit("friday", outcome.summary, "now")
+            self.refresh_approvals()
+        except Exception as exc:
+            self.error_occurred.emit(f"Skill Forge failed: {exc}")
 
     def close(self) -> None:
         """Cleanly unsubscribe from EventBus and shut down background listeners."""

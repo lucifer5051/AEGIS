@@ -1431,11 +1431,14 @@ class Supervisor:
                                 f"{s.manifest.skill_id} ({s.manifest.description.rstrip('.')})"
                                 for s in sorted(skills_list, key=lambda x: x.manifest.skill_id)
                             )
+                    self.last_capability_gap = gap
                     gap_reply = (
                         f"I do not have a matching tool for that request yet. "
                         f"Here is what I can do today — tools: {tool_desc}{skill_desc}. "
                         f"If you would like, we can reframe this using one of those capabilities or discuss it in plain chat."
                     )
+                    if getattr(self, "_forge_enabled", True):
+                        gap_reply += "\nI can try to build a small tool for this. Build it? [y/N]"
                     return GoalExecutionResult(
                         goal_text=goal_text,
                         success=False,

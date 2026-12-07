@@ -482,6 +482,36 @@ def run_demo_session(
                                             sup.reject_step(t.task_id, s.step_id, actor="demo_owner", reason="Denied in demo CLI")
                         reply = "Action denied by user."
 
+        if "Build it? [y/N]" in str(reply) and hasattr(app, "start_forge_install"):
+            build_ans = input_fn("Build it? [y/N]: ").strip().lower()
+            if build_ans in ("y", "yes"):
+                def _forge_prog(stage: str, info: dict) -> None:
+                    output_fn(f"  [forge] {stage}: {info}")
+
+                f_res = app.start_forge_install(text, actor="demo_owner", progress_cb=_forge_prog)
+                outcome = f_res.get("outcome")
+                req = f_res.get("approval_request")
+                task_rec = f_res.get("task_record")
+                if outcome is not None and not outcome.success:
+                    reply = outcome.summary
+                elif req is not None and task_rec is not None:
+                    approvals_asked += 1
+                    r_lvl = getattr(req, "action_risk_level", "CRITICAL")
+                    output_fn(f"[APPROVAL REQUIRED] {req.action_name} ({r_lvl})\n{req.parameters_summary}")
+                    ans = input_fn("Approve? [y/N]: ").strip().lower()
+                    if ans in ("y", "yes"):
+                        for s in store.list_task_steps(task_rec.task_id):
+                            if getattr(s.state, "value", str(s.state)) == "AWAITING_APPROVAL":
+                                sup.approve_step(task_rec.task_id, s.step_id, actor="demo_owner")
+                        sup.resume_task(task_rec.task_id, actor="demo_owner")
+                        rerun = sup.execute_goal(text, actor="demo_owner")
+                        reply = getattr(rerun, "synthesis", "") or reply
+                    else:
+                        for s in store.list_task_steps(task_rec.task_id):
+                            if getattr(s.state, "value", str(s.state)) == "AWAITING_APPROVAL":
+                                sup.reject_step(task_rec.task_id, s.step_id, actor="demo_owner", reason="Denied in demo CLI")
+                        reply = "Skill installation denied by user."
+
         elapsed = round(time.perf_counter() - t0, 2)
         step_count = len(
             [s for t in (store.list_tasks() if store else []) if t.task_id not in seen_ids for s in store.list_task_steps(t.task_id)]
@@ -704,6 +734,46 @@ def handle_doctor_cli(argv: list[str]) -> int:
     return int(report["exit_code"])  # type: ignore[arg-type]
 
 
+def handle_forge_cli(argv: list[str], data_dir: Path | None = None) -> int:
+    """Handle `python -m src.cli forge list|show <name>|remove <name>`."""
+    import json
+    from src.forge.store import ForgedSkillStore
+
+    parser = argparse.ArgumentParser(prog="sage forge", description="Manage forged skills.")
+    sub = parser.add_subparsers(dest="subcmd")
+    sub.add_parser("list", help="List installed forged skills.")
+    p_show = sub.add_parser("show", help="Show manifest and code of a forged skill.")
+    p_show.add_argument("name")
+    p_rm = sub.add_parser("remove", help="Remove a forged skill.")
+    p_rm.add_argument("name")
+    args = parser.parse_args(argv)
+
+    store = ForgedSkillStore(data_dir or _get_runtime_db_path().parent)
+    if args.subcmd == "list":
+        items = store.list_skills()
+        if not items:
+            print("No forged skills installed.")
+        for it in items:
+            print(f"- {it.get('name')} (pure={it.get('pure', False)}): {it.get('description', '')}")
+        return 0
+    if args.subcmd == "show":
+        item = store.get(args.name)
+        if item is None:
+            print(f"Forged skill '{args.name}' not found.", file=sys.stderr)
+            return 1
+        print(json.dumps({k: v for k, v in item.items() if k != "code"}, indent=2))
+        print("\n--- skill.py ---\n" + str(item.get("code", "")))
+        return 0
+    if args.subcmd == "remove":
+        if store.remove(args.name):
+            print(f"Removed forged skill '{args.name}'.")
+            return 0
+        print(f"Forged skill '{args.name}' not found.", file=sys.stderr)
+        return 1
+    parser.print_help()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry point. Returns exit code."""
     raw_args = list(sys.argv[1:]) if argv is None else list(argv)
@@ -713,6 +783,8 @@ def main(argv: list[str] | None = None) -> int:
         return handle_demo_cli(raw_args[1:])
     if raw_args and raw_args[0] == "doctor":
         return handle_doctor_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "forge":
+        return handle_forge_cli(raw_args[1:])
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)

@@ -243,6 +243,16 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
     if tname == "windows.launch_app":
         app = str(args.get("app_name") or args.get("application") or "")
         return f"windows.launch_app app={_sanitize_preview_text(app, 120)}"
+    if tname == "forge_install":
+        sname = _sanitize_preview_text(str(args.get("name", "")), 50)
+        desc = _sanitize_preview_text(str(args.get("description", "")), 160)
+        val = _sanitize_preview_text(str(args.get("validation_summary", "pure=True")), 80)
+        tests = _sanitize_preview_text(str(args.get("test_summary", "")), 80)
+        code_preview = str(args.get("code", ""))[:800].replace("\r\n", "\n")
+        return (
+            f"forge_install name={sname} desc={desc} | validation={val} | tests={tests}\n"
+            f"--- code (first 800 chars) ---\n{code_preview}"
+        )
     if tname.startswith("mcp."):
         parts = tname.split(".", 2)
         server = parts[1] if len(parts) > 1 else "unknown"
@@ -583,9 +593,28 @@ FILE_RESTORE_TOOL = ToolDefinition(
 )
 
 
+FORGE_INSTALL_TOOL = ToolDefinition(
+    name="forge_install",
+    action_name="forge.install",
+    risk=ActionRisk.CRITICAL,
+    scope=ResourceScope(),
+    description="Install a validated pure-function forged skill after owner approval.",
+    parameters=(
+        ToolParameterSchema(name="name", param_type=ParamType.STRING, required=True, description="Skill name."),
+        ToolParameterSchema(name="description", param_type=ParamType.STRING, required=True, description="Skill description."),
+        ToolParameterSchema(name="input_schema_json", param_type=ParamType.STRING, required=True, description="JSON input schema."),
+        ToolParameterSchema(name="code", param_type=ParamType.STRING, required=True, description="Validated Python source."),
+        ToolParameterSchema(name="test_cases_json", param_type=ParamType.STRING, required=True, description="JSON test cases."),
+        ToolParameterSchema(name="validation_summary", param_type=ParamType.STRING, required=False, description="Validation summary."),
+        ToolParameterSchema(name="test_summary", param_type=ParamType.STRING, required=False, description="Test summary."),
+    ),
+)
+
+
 def register_builtin_tools(
     broker: ToolBroker,
     allowed_roots: Optional[Sequence[Path]] = None,
+    forge_store: Optional[Any] = None,
 ) -> None:
     """Register the canonical suite of built-in safe local tools into the broker."""
     # Scope adjustment if specific roots provided
@@ -666,3 +695,30 @@ def register_builtin_tools(
     broker.register(research_tool, inline_handler=research_query_handler)
     broker.register(delete_tool, inline_handler=file_delete_handler)
     broker.register(restore_tool, inline_handler=file_restore_handler)
+
+    if forge_store is not None:
+        def _forge_install_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
+            import json as _json
+            from src.forge.spec import ForgeSpec, ForgeTestCase
+            from src.forge.store import register_forged_skill
+            from src.forge.validator import validate_skill_code
+
+            code = str(args["code"])
+            vres = validate_skill_code(code)
+            if not vres.valid:
+                raise ValueError(f"Forge validation failed: {[v.code for v in vres.violations]}")
+            schema = _json.loads(str(args["input_schema_json"]))
+            raw_tcs = _json.loads(str(args["test_cases_json"]))
+            tcs = [ForgeTestCase(args=t["args"], expected=t["expected"]) for t in raw_tcs]
+            spec = ForgeSpec(
+                name=str(args["name"]),
+                description=str(args["description"]),
+                input_schema=schema,
+                code=code,
+                test_cases=tcs,
+            )
+            manifest = forge_store.install(spec, pure=vres.pure)
+            tdef = register_forged_skill(broker, forge_store, spec.name)
+            return _json.dumps({"installed": spec.name, "tool": tdef.name, "risk": tdef.risk.value, "sha256": manifest["sha256"]})
+
+        broker.register(FORGE_INSTALL_TOOL, inline_handler=_forge_install_handler)

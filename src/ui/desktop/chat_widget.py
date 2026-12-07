@@ -283,6 +283,7 @@ class FridayChatWidget(QFrame):
     """Central conversation panel integrating chat and input."""
 
     message_sent = Signal(str)
+    forge_requested = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -297,6 +298,13 @@ class FridayChatWidget(QFrame):
         self.msg_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.msg_list.setStyleSheet(f"background-color: {BG_MAIN}; border: none; padding: 8px;")
         layout.addWidget(self.msg_list, stretch=1)
+
+        # Skill Forge Offer Button (shown when CapabilityGap offers to build a tool)
+        self._pending_forge_task: str = ""
+        self.forge_btn = QPushButton("Build Tool (Skill Forge)")
+        self.forge_btn.setVisible(False)
+        self.forge_btn.clicked.connect(self._on_forge_clicked)
+        layout.addWidget(self.forge_btn)
 
         # Input Area
         input_container = QWidget()
@@ -352,5 +360,17 @@ class FridayChatWidget(QFrame):
         text = self.input_edit.toPlainText().strip()
         if not text:
             return
+        self.forge_btn.setVisible(False)
         self.input_edit.clear()
         self.message_sent.emit(text)
+
+    def show_forge_offer(self, task_text: str) -> None:
+        """Display the Build Tool button for a CapabilityGap task."""
+        self._pending_forge_task = task_text
+        self.forge_btn.setVisible(bool(task_text))
+
+    def _on_forge_clicked(self) -> None:
+        if self._pending_forge_task:
+            task = self._pending_forge_task
+            self.forge_btn.setVisible(False)
+            self.forge_requested.emit(task)
