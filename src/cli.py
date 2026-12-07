@@ -503,6 +503,9 @@ def handle_demo_cli(argv: list[str]) -> int:
     app.start()
     app.trust_authority._policy.set_autonomy_tier(AutonomyTier.SUPERVISED)
     try:
+        for srv in app.mcp_status():
+            tools_txt = ", ".join(f"{t['name']}[{t['risk']}]" for t in srv.get("tools", [])) or "none"
+            print(f"[MCP] {srv['name']}: {srv['state']} ({tools_txt})")
         if args.script:
             lines = Path(args.script).read_text(encoding="utf-8").splitlines()
             return run_demo_session(lines, app=app)
@@ -526,7 +529,7 @@ def build_doctor_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_doctor(quick: bool = False, root_dir: Path | None = None) -> dict[str, object]:
+def run_doctor(quick: bool = False, root_dir: Path | None = None, app: object | None = None) -> dict[str, object]:
     """Run local readiness checks and return structured summary."""
     import importlib
     import json
@@ -601,13 +604,19 @@ def run_doctor(quick: bool = False, root_dir: Path | None = None) -> dict[str, o
 
     # 9. mcp_registry
     try:
-        from src.mcp.registry import MCPRegistry
+        if app is not None and hasattr(app, "mcp_status"):
+            statuses = app.mcp_status()  # type: ignore[attr-defined]
+            summary = ", ".join(f"{s['name']}={s['state']}({s['tool_count']})" for s in statuses) or "0 servers"
+            any_down = any(s.get("state") == "DOWN" for s in statuses)
+            add("mcp_registry", "WARN" if any_down else "OK", summary)
+        else:
+            from src.mcp.registry import MCPRegistry
 
-        reg = MCPRegistry.load(
-            example_path=repo_root / "config" / "mcp_servers.example.json",
-            user_path=Path.home() / ".aegis" / "mcp_servers.json",
-        )
-        add("mcp_registry", "OK", f"{len(reg.list_servers())} server(s) configured")
+            reg = MCPRegistry.load(
+                example_path=repo_root / "config" / "mcp_servers.example.json",
+                user_path=Path.home() / ".aegis" / "mcp_servers.json",
+            )
+            add("mcp_registry", "OK", f"{len(reg.list_servers())} server(s) configured")
     except Exception as exc:
         add("mcp_registry", "FAIL", str(exc))
 

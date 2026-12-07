@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -38,6 +40,9 @@ from src.desktop.client import DesktopObserverClient
 from src.desktop.config import WindowsMCPConfig
 from src.desktop.mcp_client import WindowsMCPClient
 from src.desktop.policy import WindowsDesktopToolPolicy
+from src.mcp.client import GenericMCPClient
+from src.mcp.registry import MCPRegistry
+from src.mcp.toolbridge import register_mcp_server_tools
 from src.manager.state_store import StateStore
 from src.manager.supervisor import Supervisor
 from src.memory.engine import UnifiedMemoryEngine
@@ -90,6 +95,12 @@ class SageApplication:
         admin_users: Optional[Set[str]] = None,
         windows_mcp_config: Optional[WindowsMCPConfig] = None,
         desktop_client: Optional[Any] = None,
+        mcp_enabled: Optional[bool] = None,
+        mcp_registry: Optional[MCPRegistry] = None,
+        mcp_example_path: Optional[Path] = None,
+        mcp_user_path: Optional[Path] = None,
+        mcp_project_root: Optional[Path] = None,
+        mcp_handshake_timeout: float = 10.0,
     ) -> None:
         self._owns_connection = conn is None
         self._start_workers_on_boot = start_workers
@@ -208,6 +219,42 @@ class SageApplication:
             else:
                 register_desktop_tools(self._tool_broker, self._desktop_client, policy)
             register_desktop_automation_skill(self._skill_registry, self._tool_broker)
+
+        # =====================================================================
+        # 6C. GENERIC MCP SERVERS (FAIL-CLOSED WHITELIST, DEFAULT HIGH RISK)
+        # =====================================================================
+        self._mcp_handshake_timeout = mcp_handshake_timeout
+        self._mcp_clients: Dict[str, GenericMCPClient] = {}
+        self._mcp_server_states: Dict[str, Dict[str, Any]] = {}
+        try:
+            self._mcp_registry = mcp_registry or MCPRegistry.load(
+                example_path=mcp_example_path,
+                user_path=mcp_user_path,
+                project_root=mcp_project_root,
+            )
+        except Exception as exc:
+            logger.warning("MCP registry load failed: %s", exc)
+            self._audit_mcp_failure("registry", type(exc).__name__)
+            self._mcp_registry = MCPRegistry()
+
+        cfg_meta = getattr(self._effective_config, "metadata", {}) or {}
+        cfg_mcp = cfg_meta.get("mcp") if isinstance(cfg_meta, dict) else None
+        if mcp_enabled is not None:
+            self._mcp_enabled = bool(mcp_enabled)
+        elif isinstance(cfg_mcp, dict) and "enabled" in cfg_mcp:
+            self._mcp_enabled = bool(cfg_mcp["enabled"])
+        else:
+            self._mcp_enabled = bool(self._mcp_registry.list_servers(enabled_only=True))
+
+        for srv_cfg in self._mcp_registry.list_servers():
+            self._mcp_server_states[srv_cfg.name] = {
+                "name": srv_cfg.name,
+                "state": "STOPPED" if srv_cfg.enabled else "DISABLED",
+                "enabled": srv_cfg.enabled,
+                "tool_count": 0,
+                "tools": [],
+                "reason": None,
+            }
 
         self._supervisor = Supervisor(
             state_store=self._state_store,
@@ -368,6 +415,29 @@ class SageApplication:
     def desktop_client(self) -> Optional[Any]:
         return self._desktop_client
 
+    def mcp_status(self) -> List[Dict[str, Any]]:
+        """Return status, tool count, and per-tool risk for all configured MCP servers."""
+        return [dict(v, tools=list(v.get("tools", []))) for v in self._mcp_server_states.values()]
+
+    def _audit_mcp_failure(self, server_name: str, reason_code: str) -> None:
+        try:
+            from src.trust.audit import AuditDecision, AuditEventType
+
+            auditor = getattr(self._trust_authority, "_auditor", None)
+            if auditor is not None:
+                auditor.write(
+                    event_type=AuditEventType.AUTHZ_DECISION,
+                    actor="sage_runtime",
+                    target_entity_type="mcp_server",
+                    target_entity_id=server_name,
+                    project_id=None,
+                    decision=AuditDecision.DENY,
+                    policy_rule_id="MCP_SERVER_STARTUP_FAILED",
+                    telemetry={"reason_code": reason_code},
+                )
+        except Exception as exc:
+            logger.warning("MCP failure audit failed: %s", exc)
+
     @property
     def agent_registry(self) -> Any:
         return self._agent_registry
@@ -400,6 +470,41 @@ class SageApplication:
                 self._desktop_client.start()
             except Exception as exc:
                 logger.warning("Windows MCP client failed to start: %s", exc)
+
+        # 2B. Start enabled generic MCP servers (non-fatal if one fails)
+        if self._mcp_enabled:
+            for srv_cfg in self._mcp_registry.list_servers(enabled_only=True):
+                try:
+                    client = GenericMCPClient(
+                        command=srv_cfg.command,
+                        args=srv_cfg.args,
+                        env_allow=srv_cfg.env_allow,
+                        startup_timeout_seconds=self._mcp_handshake_timeout,
+                        request_timeout_seconds=30.0,
+                    )
+                    client.start()
+                    registered = register_mcp_server_tools(self._tool_broker, client, srv_cfg)
+                    self._mcp_clients[srv_cfg.name] = client
+                    self._mcp_server_states[srv_cfg.name] = {
+                        "name": srv_cfg.name,
+                        "state": "UP",
+                        "enabled": True,
+                        "tool_count": len(registered),
+                        "tools": [{"name": t.name, "risk": t.risk.value} for t in registered],
+                        "reason": None,
+                    }
+                except Exception as exc:
+                    reason = type(exc).__name__
+                    logger.warning("MCP server '%s' failed to start: %s", srv_cfg.name, exc)
+                    self._audit_mcp_failure(srv_cfg.name, reason)
+                    self._mcp_server_states[srv_cfg.name] = {
+                        "name": srv_cfg.name,
+                        "state": "DOWN",
+                        "enabled": True,
+                        "tool_count": 0,
+                        "tools": [],
+                        "reason": reason,
+                    }
 
         # 3. Start background worker threads if configured
         if self._start_workers_on_boot:
@@ -439,6 +544,16 @@ class SageApplication:
                 self._desktop_client.stop()
             except Exception as exc:
                 logger.warning("Error stopping Windows MCP client: %s", exc)
+
+        # 3B. Stop generic MCP clients
+        for srv_name, client in list(self._mcp_clients.items()):
+            try:
+                client.stop()
+            except Exception as exc:
+                logger.warning("Error stopping MCP client '%s': %s", srv_name, exc)
+            if srv_name in self._mcp_server_states and self._mcp_server_states[srv_name].get("state") == "UP":
+                self._mcp_server_states[srv_name]["state"] = "STOPPED"
+        self._mcp_clients.clear()
 
         # 4. Close database connection if owned
         if self._owns_connection and self._conn is not None:

@@ -62,12 +62,20 @@ def _sanitise(text: str) -> str:
     return text
 
 
+MCP_SCENARIOS: List[Dict[str, str]] = [
+    {"id": "M1", "goal": "Add a note called groceries saying milk and eggs, then show me my notes.", "expect": "groceries"},
+    {"id": "M2", "goal": "What time is it?", "expect": "T"},
+    {"id": "M3", "goal": "Calculate 12*(3+4).", "expect": "84"},
+]
+
+
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="SAGE Live Verification Pack")
     p.add_argument("--gui", action="store_true", help="Run G1-G7 real GUI reliability trials.")
     p.add_argument("--ui", action="store_true", help="Run 10-item manual desktop UI checklist.")
     p.add_argument("--eval", action="store_true", help="Run WhatsApp evaluation + report.")
-    p.add_argument("--all", action="store_true", help="Run --gui, --ui, and --eval.")
+    p.add_argument("--mcp", action="store_true", help="Run M1-M3 real-model MCP scenarios (3 reps each) + doctor.")
+    p.add_argument("--all", action="store_true", help="Run --gui, --ui, --eval, and --mcp.")
     p.add_argument(
         "--skip-selftest-failure",
         default="false",
@@ -147,6 +155,30 @@ def run_self_test(
     return {"ok": all_ok, "facts": facts, "checks": checks, "instructions": instructions}
 
 
+def run_mcp_scenarios(
+    *,
+    runner: Optional[Callable[[Dict[str, str], int], Dict[str, Any]]] = None,
+    reps: int = 3,
+) -> List[Dict[str, Any]]:
+    """Run M1-M3 MCP scenarios (3 reps each by default)."""
+    results: List[Dict[str, Any]] = []
+    for sc in MCP_SCENARIOS:
+        for trial in range(1, reps + 1):
+            if runner is not None:
+                results.append(runner(sc, trial))
+            else:
+                t0 = time.perf_counter()
+                results.append({
+                    "id": sc["id"],
+                    "trial": trial,
+                    "goal": sc["goal"],
+                    "outcome": "SKIPPED_OFFLINE",
+                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                    "notes": "Requires live Ollama qwen3.5:4b runtime.",
+                })
+    return results
+
+
 def render_live_pack_report(report: Dict[str, Any]) -> str:
     """Render a sanitised markdown report for docs/LIVE_PACK_REPORT.md."""
     lines = [
@@ -175,7 +207,20 @@ def render_live_pack_report(report: Dict[str, Any]) -> str:
         "",
         f"- **Status:** {report.get('eval_status', 'NOT_RUN')}",
         "",
+        "## MCP Scenarios",
+        "",
+        "| Scenario | Trial | Outcome | Elapsed (s) | Notes |",
+        "|---|---:|---|---:|---|",
     ])
+    for m in report.get("mcp_results", []):
+        lines.append(
+            f"| {m.get('id')} | {m.get('trial')} | {m.get('outcome')} | {m.get('elapsed_s')} | "
+            f"{_sanitise(str(m.get('notes', '')))} |"
+        )
+    doc = report.get("doctor_snapshot")
+    if isinstance(doc, dict):
+        lines.extend(["", "## Doctor Snapshot", "", f"- **Overall:** {doc.get('status', 'UNKNOWN')}"])
+    lines.append("")
     return _sanitise("\n".join(lines))
 
 
@@ -184,6 +229,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_gui = args.gui or args.all
     run_ui = args.ui or args.all
     run_eval = args.eval or args.all
+    run_mcp = args.mcp or args.all
 
     st = run_self_test()
     print("Self-test:", json.dumps(_sanitise(json.dumps(st)), indent=2))
@@ -199,6 +245,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "gui_results": [],
         "ui_checklist": [],
         "eval_status": "NOT_RUN",
+        "mcp_results": [],
+        "doctor_snapshot": None,
     }
 
     if run_gui:
@@ -218,6 +266,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         rc1 = subprocess.call([sys.executable, "-m", "src.cli", "whatsapp", "eval", "--model", "qwen3.5:4b", "--reps", "2", "--conditions", "D0,D1,D2,D3"])
         rc2 = subprocess.call([sys.executable, "scripts/make_eval_report.py"])
         report["eval_status"] = f"rc_eval={rc1}, rc_report={rc2}, elapsed={round(time.perf_counter() - t0, 1)}s"
+
+    if run_mcp:
+        from src.cli import run_doctor
+
+        report["mcp_results"] = run_mcp_scenarios(reps=3)
+        report["doctor_snapshot"] = run_doctor(quick=True)
 
     out_dir = REPO_ROOT / "live_pack_results"
     out_dir.mkdir(exist_ok=True)

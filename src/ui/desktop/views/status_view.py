@@ -113,6 +113,18 @@ class StatusView(QWidget):
         self._cards: Dict[str, ComponentStatusCard] = {}
         self._build_cards()
 
+        conn_hdr = QLabel("CONNECTIONS (MCP SERVERS)")
+        conn_hdr.setStyleSheet(f"font-size: 13px; font-weight: 800; color: {TEXT_PRIMARY}; letter-spacing: 0.8px;")
+        layout.addWidget(conn_hdr)
+
+        self.connections_label = QLabel("No MCP servers configured.")
+        self.connections_label.setWordWrap(True)
+        self.connections_label.setStyleSheet(
+            f"background-color: {BG_CARD}; border: 1px solid {BORDER_SUBTLE}; "
+            f"border-radius: 8px; padding: 10px; font-size: 12px; color: {TEXT_MUTED};"
+        )
+        layout.addWidget(self.connections_label)
+
         self._service.status_updated.connect(self.set_statuses)
 
     def _build_cards(self) -> None:
@@ -144,3 +156,14 @@ class StatusView(QWidget):
         for k, card in self._cards.items():
             st = status_dict.get(k, "offline")
             card.set_status(str(st))
+        conns = status_dict.get("mcp_connections") or []
+        if not conns:
+            self.connections_label.setText("No MCP servers configured.")
+        else:
+            lines = []
+            for srv in conns:
+                tools_str = ", ".join(
+                    f"{t.get('name')} [{t.get('risk', 'HIGH')}]" for t in (srv.get("tools") or [])
+                ) or "no tools"
+                lines.append(f"• {srv.get('name')}: {srv.get('state')} ({srv.get('tool_count', 0)}) — {tools_str}")
+            self.connections_label.setText("\n".join(lines))

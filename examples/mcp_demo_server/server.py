@@ -98,7 +98,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "calc",
-        "description": "Evaluate numeric arithmetic (+ - * / parentheses).",
+        "description": "Calculate and evaluate numeric arithmetic (+ - * / parentheses).",
         "inputSchema": {
             "type": "object",
             "properties": {"expression": {"type": "string", "description": "Arithmetic expression."}},

@@ -658,6 +658,7 @@ class UiService(QObject):
             "desktop": "online",
             "skills_system": "online",
             "local_inference": "online" if has_local else "degraded",
+            "mcp_connections": self._app.mcp_status() if hasattr(self._app, "mcp_status") else [],
         }
         self.status_updated.emit(status)
 
