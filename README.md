@@ -15,8 +15,9 @@ Its **WhatsApp Autonomous Agent** subsystem (AEGIS/SAGE) drafts replies for up t
 
 ```powershell
 <venv>\Scripts\Activate.ps1
-python -m src.cli doctor --quick
+python -m src.cli doctor
 python -m src.cli demo
+python scripts/live_pack.py --all
 python -m src.cli whatsapp run --simulate
 # Or double-click Launch_SAGE.bat for the desktop UI
 ```
@@ -328,7 +329,8 @@ SAGE includes communication gateway abstractions (`src/communication/`, `src/gat
 | **Resident Fallback Engine** | **Implemented & Offline Tested** | Zero-dependency local model adapter (`sage-local-v1`). |
 | **Local GGUF (llama.cpp)** | **Implemented & Offline Tested** | Quantized local inference adapter via llama.cpp. |
 | **Ollama Daemon Adapter** | **Implemented & Offline Tested** | Loopback daemon connection (`127.0.0.1:11434`) with proxy bypass. |
-| **Generic MCP Stdio Client** | **Implemented & Offline Tested** | Pure-stdlib JSON-RPC 2.0 client, strict config registry, and TrustCore-gated `ToolBroker` bridge (`src/mcp/`). |
+| **Generic MCP Stdio Client** | **Implemented & Tested (Demo Server)** | Pure-stdlib JSON-RPC 2.0 client wired into `SageApplication`, `StatusView`, `demo`, and `doctor`; tested over real stdio with `examples/mcp_demo_server/server.py`. Real third-party MCP servers other than `windows-mcp` are **UNTESTED**. |
+| **Skill Forge (`src/forge/`)** | **EXPERIMENTAL** | Pure-function `run(args)` synthesis on `CapabilityGap`, AST validator, `python -I` defence-in-depth sandbox, `CRITICAL` `forge_install` approval, SHA-256 store; tested offline with stubbed models. |
 | **Cloud Gateways (Gemini/OpenAI/Anthropic)** | **Implemented** | Cloud provider adapters; requires user-provided API keys. |
 | **WhatsApp Transport** | **Implemented & Offline Tested** | Local-first autonomous agent with Baileys bridge, local-only drafting (`router=None`), injection defense, and owner self-chat `#approve`. See [WhatsApp Agent Architecture](docs/WHATSAPP_AGENT.md). |
 | **Telegram Adapter** | **Stubbed / Not Active** | Extensible bot adapter interface only. |

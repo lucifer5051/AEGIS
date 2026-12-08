@@ -6,15 +6,19 @@ when Qt tests and full-suite tests share a single Python interpreter process.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
 
 def main() -> int:
     extra = sys.argv[1:] or ["-q"]
-    rc1 = subprocess.call([sys.executable, "-m", "pytest", "tests/test_desktop_app.py", *extra])
+    env = dict(os.environ)
+    env["SAGE_TEST_FASTEXIT"] = "1"
+    rc1 = subprocess.call([sys.executable, "-m", "pytest", "tests/test_desktop_app.py", *extra], env=env)
     rc2 = subprocess.call(
-        [sys.executable, "-m", "pytest", "--ignore=tests/test_desktop_app.py", *extra]
+        [sys.executable, "-m", "pytest", "--ignore=tests/test_desktop_app.py", *extra],
+        env=env,
     )
     return rc1 or rc2
 

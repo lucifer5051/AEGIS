@@ -370,5 +370,9 @@ Implemented in `src/desktop/policy.py`, `src/desktop/broker_integration.py`, `sr
   - `SageDesktopService.approve_request` auto-resuming paused `Supervisor` tasks from the desktop UI button.
   - `Launch_SAGE.bat` (`cd` path typo `aeigs`).
 
+### Status Note (After Prompt 23–24)
+- **Invalidated Live GUI Trials**: The Part C live GUI trials above (`G1`–`G7`) are **invalid** as interactive UI measurements because the Windows screen was locked/off (`GetForegroundWindow() == 0`); they are superseded by `scripts/live_pack.py --gui` (and `--all`) run by the owner in an active unlocked desktop session.
+- **Fixed in Prompt 23–24**: `UiService.approve_request` / `reject_request` now resume/reject paused `Supervisor` steps, `Launch_SAGE.bat` was rewritten, and MCP + experimental Skill Forge are wired into `SageApplication`, `StatusView`, `demo`, and `doctor`.
+
 
 
