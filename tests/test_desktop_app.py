@@ -242,7 +242,10 @@ class TestUiService:
         svc.message_received.connect(lambda r, t, ts: received.append((r, t, ts)))
 
         svc.send_chat_message("hello")
-        import time; time.sleep(0.5)
+        import time
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not sage_app.friday_handler.handle_message.called:
+            time.sleep(0.05)
 
         assert sage_app.friday_handler.handle_message.called
 

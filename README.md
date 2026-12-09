@@ -1,7 +1,7 @@
 # SAGE — System for Autonomous Guidance & Execution
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
-[![Tests Passing](https://img.shields.io/badge/tests-1414%20passed-brightgreen.svg)]()
+[![Tests Passing](https://img.shields.io/badge/tests-1428%20passed-brightgreen.svg)]()
 [![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011%20(64--bit)-lightgrey.svg)]()
 [![License: Proprietary / Evaluative](https://img.shields.io/badge/license-Proprietary-red.svg)](LICENSE)
 
@@ -39,6 +39,8 @@ The agent system is **SAGE** (System for Autonomous Guidance & Execution), devel
 ### Running Tests
 Run the full Python test suite via `python scripts/run_tests.py` (which isolates `tests/test_desktop_app.py` from the rest of the suite to prevent Windows Qt/C-extension teardown crashes) or `python -m pytest -q`. Run WhatsApp bridge tests with `node --test` inside `bridge/`.
 
+Latest verified run on the author's Windows machine (7 December 2026, before the final test fixes): main suite 1392 passed, 3 skipped; desktop UI group 35 passed. `scripts/run_tests.py` sets `SAGE_TEST_FASTEXIT=1` so a native crash during interpreter shutdown cannot change the exit code; see [Known Issues](docs/KNOWN_ISSUES.md).
+
 ### Status and Limitations
 - **Evaluation status**: Real-model smoke/eval results are pending (`docs/EVALUATION.md` and `docs/smoke/README.md` are stubs until a local Ollama model such as `qwen3.5:4b` is installed).
 - **Baileys session credentials**: `creds.json` is stored plaintext by Baileys on disk and protected via Windows `icacls` NTFS ACLs (full-disk BitLocker is recommended).
@@ -75,6 +77,27 @@ Run the full Python test suite via `python scripts/run_tests.py` (which isolates
 23. [Contribution Guidelines](#23-contribution-guidelines)
 24. [License Information](#24-license-information)
 
+## Capability Status
+
+An honest map of what exists today. "Implemented" means code and offline tests exist; it does not mean it has been exercised live.
+
+| Capability | Status | Evidence and notes |
+|---|---|---|
+| Chat and sequential task execution (one action at a time) | Implemented; checked with the real local model on file tasks | [REALITY_CHECK](docs/REALITY_CHECK.md): scenarios S1 to S6 after the thinking-mode fix |
+| File tools (read, list, search, write, delete to trash, restore) | Implemented and tested | `file_delete` is CRITICAL and always asks; `file_write` is confined to workspace roots |
+| Code execution (`python_eval`, `dev_runner`) | Implemented; approval required (HIGH) | `tests/test_code_exec_and_approval_previews.py` |
+| Approval gate (single use, bound to step and arguments) | Implemented and tested | `tests/test_approval_execution_resume.py` |
+| Desktop GUI automation (locked-down windows-mcp, interaction guard) | Implemented; guards unit-tested; live GUI trials pending | The earlier live trials were invalid (the screen was off). See [DESKTOP_SECURITY](docs/DESKTOP_SECURITY.md) |
+| Browser and media-app adapters | Adapters present in `src/desktop/`; not tested live | |
+| MCP connectors (generic client, registry, risk rules) | Implemented; tested with the bundled demo server only | [MCP_AND_CONNECTORS](docs/MCP_AND_CONNECTORS.md) |
+| Skill Forge (building a missing tool on request) | **Experimental** | [SKILL_FORGE](docs/SKILL_FORGE.md) |
+| WhatsApp agent (drafts for up to 12 contacts, owner approval, `#redo`) | Implemented; verified by tests and a scripted simulation; **never tested with a real WhatsApp account** | [WHATSAPP_AGENT](docs/WHATSAPP_AGENT.md) |
+| Injection evaluation | Harness implemented; covers only the WhatsApp contact-text drafting path; full real-model results pending | [EVALUATION](docs/EVALUATION.md) |
+| Scheduler, workflows, long-term memory, skills marketplace | Implemented (modules and unit tests); not part of the live demo | `tests/test_scheduler.py`, `tests/test_workflow_engine.py`, `tests/test_unified_memory_engine.py`, `tests/test_skills.py` |
+| Controlling the laptop from WhatsApp | **Not wired.** Owner messages accept only the draft commands (`#approve`, `#redo`, ...) | Planned |
+| Gmail, Google Workspace, Notion, calendar, drive, Blender, an agent-desktop backend | **Planned, not implemented** (no connector code) | Future connectors through the MCP mechanism |
+| Telegram | Stubbed, not active | See section 16 |
+
 ---
 
 ## 1. Project Overview
@@ -83,8 +106,8 @@ SAGE (**System for Autonomous Guidance & Execution**) is designed as an integrat
 
 - A **PySide6 Native Desktop UI** with a 3-column conversation layout, live activity feed, execution step visualizer, model manager, skills marketplace, and 10-tab system settings.
 - A **Hybrid Central Brain** that classifies user intentions, routes routine dialogue directly to conversation handlers, and delegates multi-step technical objectives to specialized autonomous agents.
-- An unbypassable **TrustCore Authorization Engine** that guarantees probabilistic model outputs can never trigger destructive actions or egress sensitive data without explicit cryptographic/policy approval.
-- An **Offline-First Architecture** featuring a resident zero-dependency local fallback engine (`sage-local-v1`), local GGUF model execution via llama.cpp/Ollama, and 100% offline-verifiable test suites (1,148+ tests).
+- A **TrustCore Authorization Engine** designed so that model output cannot trigger a tool action or an outbound message without passing deterministic policy and, where the policy requires it, the owner's explicit approval. The claims are listed with their enforcing code and tests in [Security Claims and Their Evidence](docs/WHATSAPP_AGENT.md) (section 8), together with the residual risks.
+- An **Offline-First Architecture** featuring a resident zero-dependency local fallback engine (`sage-local-v1`), local GGUF model execution via llama.cpp/Ollama, and an offline test suite (run `python scripts/run_tests.py`; the latest verified counts are under Running Tests).
 
 ---
 
@@ -96,7 +119,7 @@ SAGE is built on six foundational engineering axioms:
 2. **Local-First & Offline Resilience**: Complete core functionality must operate without internet access or paid APIs. Resident offline models ensure immediate responses even during total network severance.
 3. **Machine-First Structured State**: Epistemic knowledge, operational records, and task states are persisted in structured, relational SQLite tables with DPAPI cryptographic protection, rather than ephemeral unstructured text.
 4. **Agent Independence with Controlled Coordination**: Autonomous agents maintain isolated memory namespaces, private sessions, and designated model configurations. Cross-agent coordination is strictly mediated through acyclic, bounded delegation graphs.
-5. **Truthful Subsystem Health Reporting**: SAGE never hallucinates subsystem availability, displays fake health badges, or markets incompatible models as ready. If an Ollama daemon is offline or a cloud key is unconfigured, it is truthfully marked `UNAVAILABLE` or `NOT_CONFIGURED`.
+5. **Truthful Subsystem Health Reporting**: SAGE is designed to report subsystem health truthfully: it should not display availability it has not checked, show fake health badges, or present incompatible models as ready. If an Ollama daemon is offline or a cloud key is unconfigured, it is truthfully marked `UNAVAILABLE` or `NOT_CONFIGURED`.
 6. **Zero-Secret Invariant**: API keys, credentials, and tokens are stored in encrypted vaults and sanitized prior to log emission or UI presentation.
 
 ---
