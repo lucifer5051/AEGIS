@@ -83,6 +83,13 @@ class SidebarWidget(QFrame):
         # System Navigation
         # ---------------------------------------------------------------------
         self._nav_layout.addSpacing(14)
+        self._add_section_header("SETUP & ABILITIES")
+
+        self.btn_setup = self._create_nav_button("🧭  Setup", "setup")
+        self.btn_capabilities = self._create_nav_button("🧰  Capabilities", "capabilities")
+        self.btn_proposals = self._create_nav_button("📝  Proposals", "proposals")
+
+        self._nav_layout.addSpacing(14)
         self._add_section_header("SYSTEM")
 
         self.btn_memory = self._create_nav_button("🧠  Memory", "memory")
