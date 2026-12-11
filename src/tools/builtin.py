@@ -273,6 +273,10 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
         from src.tools.general_tools import describe_general_preview
 
         return describe_general_preview(tname, args)
+    if tname == "propose_change":
+        from src.tools.proposal_tools import describe_propose_preview
+
+        return describe_propose_preview(tname, args)
     if tname in ("search_workspace", "repo_map"):
         from src.tools.index_tools import describe_index_preview
 
@@ -738,6 +742,11 @@ def register_builtin_tools(
     from src.tools.index_tools import register_index_tools
 
     register_index_tools(broker, workspace_roots=allowed_roots)
+
+    # Self-extension (Prompt 28 Phase 5.2): propose_change writes a review file only.
+    from src.tools.proposal_tools import register_propose_change
+
+    register_propose_change(broker)
 
     if forge_store is not None:
         def _forge_install_handler(args: Dict[str, Any], scope: ResourceScope) -> str:

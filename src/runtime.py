@@ -190,6 +190,27 @@ class SageApplication:
             except Exception as exc:
                 logger.info("Local reasoning model not initialized: %s", exc)
 
+            # Prefer the real local Ollama model when Ollama is answering
+            # (Prompt 28 Phase 5.1: Skill Forge needs a real model, not the offline stub).
+            try:
+                import json as _json
+                import urllib.request as _urllib
+
+                _opener = _urllib.build_opener(_urllib.ProxyHandler({}))
+                with _opener.open("http://127.0.0.1:11434/api/tags", timeout=1.5) as _resp:
+                    _json.loads(_resp.read().decode("utf-8", errors="replace"))
+                from src.models.adapters.ollama import OllamaProviderAdapter
+
+                _ollama = OllamaProviderAdapter(
+                    default_model=os.environ.get("SAGE_MODEL", "").strip() or "qwen3.5:4b"
+                )
+                registry.register_provider(_ollama)
+                for _alias in ("local", "fast", "balanced", "coding"):
+                    registry.set_alias(_alias, _ollama.default_model)
+                logger.info("Registered OllamaProviderAdapter (%s) from 127.0.0.1:11434", _ollama.default_model)
+            except Exception as exc:
+                logger.info("Ollama adapter not registered: %s", exc)
+
             # Ensure an authoritative local offline fallback exists if no weights are resident
             if not registry.list_models():
                 from src.models.adapters.offline import LocalOfflineChatProvider

@@ -42,13 +42,19 @@ def extract_json_object(raw_text: str) -> Dict[str, Any]:
             lines = lines[:-1]
         cleaned = "\n".join(lines).strip()
     try:
-        obj = json.loads(cleaned)
+        obj = json.loads(cleaned, strict=False)
     except json.JSONDecodeError:
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start == -1 or end <= start:
             raise ForgeSpecError("Response did not contain a valid JSON object.")
-        obj = json.loads(cleaned[start : end + 1])
+        try:
+            obj = json.loads(cleaned[start : end + 1], strict=False)
+        except json.JSONDecodeError as exc:
+            raise ForgeSpecError(
+                f"Response was not valid JSON ({exc.msg} at line {exc.lineno} column {exc.colno}); "
+                "escape newlines inside the code string as \\n"
+            ) from exc
     if not isinstance(obj, dict):
         raise ForgeSpecError("Forge spec output must be a JSON object.")
     return obj

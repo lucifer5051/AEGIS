@@ -922,6 +922,131 @@ def handle_level_cli(argv: list[str]) -> int:
     return 0
 
 
+def handle_proposals_cli(argv: list[str]) -> int:
+    """Handle `sage proposals list|show|approve|reject` (Prompt 28 Phase 5.2)."""
+    import argparse as _argparse
+
+    from src.agent.proposals import ProposalError, ProposalStore
+
+    parser = _argparse.ArgumentParser(prog="sage proposals", description="Review SAGE's own proposed changes.")
+    sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("list", help="List pending proposals.")
+    p_show = sub.add_parser("show", help="Show one proposal.")
+    p_show.add_argument("id")
+    p_appr = sub.add_parser("approve", help="Approve a proposal.")
+    p_appr.add_argument("id")
+    p_rej = sub.add_parser("reject", help="Reject a proposal.")
+    p_rej.add_argument("id")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 2
+
+    store = ProposalStore()
+    try:
+        if args.cmd in (None, "list"):
+            pending = store.list(status="pending")
+            if not pending:
+                print("No pending proposals.")
+                return 0
+            for prop in pending:
+                print(f"{prop.id}  [{prop.kind}] {prop.title}  ({prop.created_at})")
+            print("\nShow: sage proposals show <id>   Approve: sage proposals approve <id>")
+            return 0
+        if args.cmd == "show":
+            print(store.render_markdown(store.get(args.id)))
+            return 0
+        if args.cmd == "approve":
+            result = store.approve(args.id)
+            prop = result["proposal"]
+            print(f"Approved {prop.id}: {prop.title}")
+            for step in result["steps"]:
+                print(step)
+            return 0
+        if args.cmd == "reject":
+            prop = store.reject(args.id)
+            print(f"Rejected {prop.id}: {prop.title}. Nothing changed.")
+            return 0
+    except ProposalError as exc:
+        print(f"[SAGE ERROR] {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def handle_forge_from_task_cli(argv: list[str]) -> int:
+    """Handle `sage forge-from-task "<task>"` (Prompt 28 Phase 5.1).
+
+    Collects the missing bits (inputs / output / an example), runs Skill Forge and
+    leaves the generated skill in a needs_approval task - never auto-activated.
+    """
+    import argparse as _argparse
+
+    parser = _argparse.ArgumentParser(
+        prog="sage forge-from-task", description="Ask SAGE to build a new pure-function skill for a task."
+    )
+    parser.add_argument("task", help="What the skill should do.")
+    parser.add_argument("--db-path", default=None)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 2
+
+    task_text = args.task.strip()
+    if sys.stdin.isatty():
+        print("Skill Forge needs four things: the need, the inputs, the output, and an example.")
+        for label, key in (
+            ("Inputs (comma separated, or blank)", "inputs"),
+            ("Output (one line)", "output"),
+            ("One example input -> output (or blank)", "example"),
+        ):
+            try:
+                answer = input(f"{label}: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            if answer:
+                task_text += f"\n{key}: {answer}"
+
+    try:
+        from src.runtime import SageApplication
+
+        db_path = Path(args.db_path) if args.db_path else _get_runtime_db_path()
+        app = SageApplication(db_path=db_path, migrations_dir=_get_migrations_dir())
+        app.start()
+    except Exception as exc:
+        print(f"[SAGE ERROR] Failed to initialize SAGE runtime: {exc}", file=sys.stderr)
+        return 1
+
+    def _progress(stage: str, info: dict) -> None:
+        print(f"  [forge] {stage}: {info}")
+
+    try:
+        result = app.start_forge_install(task_text, actor="cli_user", progress_cb=_progress)
+    except Exception as exc:
+        print(f"[SAGE ERROR] Skill Forge failed: {exc}", file=sys.stderr)
+        return 1
+
+    outcome = result.get("outcome")
+    summary = getattr(outcome, "summary", "")
+    if summary:
+        print(summary)
+    approval = result.get("approval_request")
+    if approval is None:
+        print("No approval request was created; nothing was installed.")
+        return 1
+
+    spec = getattr(outcome, "spec", None)
+    if spec is not None:
+        print(f"\nGenerated skill: {spec.name}")
+        print(f"  description: {spec.description}")
+        print(f"  pure: {getattr(getattr(outcome, 'validation', None), 'pure', 'unknown')}")
+        print("  code preview:")
+        print("  " + spec.code.strip().replace("\n", "\n  ")[:1200])
+    request_id = getattr(approval, "request_id", None) or getattr(approval, "id", "?")
+    print(f"\nStatus: needs_approval (request {request_id}). Nothing is active yet.")
+    print("Approve it with your normal approval command, then: sage forge list")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry point. Returns exit code."""
     raw_args = list(sys.argv[1:]) if argv is None else list(argv)
@@ -939,6 +1064,10 @@ def main(argv: list[str] | None = None) -> int:
         return handle_level_cli(raw_args[1:])
     if raw_args and raw_args[0] == "index":
         return handle_index_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "proposals":
+        return handle_proposals_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "forge-from-task":
+        return handle_forge_from_task_cli(raw_args[1:])
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)
