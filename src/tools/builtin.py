@@ -415,7 +415,11 @@ def research_query_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
 
 FILE_WRITE_TOOL = ToolDefinition(
     name="file_write",
-    description="Write UTF-8 text content to a local file path.",
+    description=(
+        "Write UTF-8 text to a local file directly, with no application. Use "
+        "only when no app is named; to type in Notepad, use windows.type then "
+        "windows.save_document_as."
+    ),
     action_name="filesystem.write",
     risk=ActionRisk.MEDIUM,
     scope=ResourceScope(filesystem_prefixes=frozenset(["."])),

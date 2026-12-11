@@ -135,6 +135,8 @@ def _run_one(
     note2 = sandbox / "note2.txt"
     if gid == "G8" and note2.exists():
         note2.unlink()
+    if gid == "G9" and (sandbox / "empty.txt").exists():
+        (sandbox / "empty.txt").unlink()
 
     gw = _build_qwen_gateway()
     call_log: List[Dict[str, Any]] = []
@@ -274,10 +276,24 @@ def _run_one(
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:]) if argv is None else list(argv)
+    workspace_root: Optional[str] = None
+    for idx, arg in enumerate(list(args)):
+        if arg == "--workspace-root" and idx + 1 < len(args):
+            workspace_root = args[idx + 1]
+            del args[idx : idx + 2]
+            break
+        if arg.startswith("--workspace-root="):
+            workspace_root = arg.split("=", 1)[1]
+            args.remove(arg)
+            break
     round_name = args[0] if len(args) > 0 else "round1"
     only_ids = set(args[1].split(",")) if len(args) > 1 else None
 
-    sandbox = Path(tempfile.gettempdir()) / "sage_reality_check"
+    sandbox = (
+        Path(workspace_root).expanduser()
+        if workspace_root
+        else Path(tempfile.gettempdir()) / "sage_reality_check"
+    )
     sandbox.mkdir(parents=True, exist_ok=True)
     page_html = sandbox / "page.html"
     page_html.write_text(
@@ -287,6 +303,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     demo_note = sandbox / "demo_note.txt"
     note2 = sandbox / "note2.txt"
+    empty_note = sandbox / "empty.txt"
+    os.environ["SAGE_WORKSPACE_ROOTS"] = os.pathsep.join(
+        [sandbox.as_posix()] + [p for p in os.environ.get("SAGE_WORKSPACE_ROOTS", "").split(os.pathsep) if p]
+    )
 
     print("Desktop automation starts in 20 seconds. Do not touch the keyboard or mouse.", flush=True)
     time.sleep(20)
@@ -313,7 +333,7 @@ def main(argv: Optional[List[str]] = None) -> int:
              )
              else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"tools={[s['tool']+':'+s['state'] for s in tc]}")
          )),
-        ("G2", 3, f"Open Notepad, type saved by sage, and save it as demo_note.txt in {sandbox}.", True, True, ["notepad.exe"],
+        ("G2", 3, f"Open Notepad, type this exact text 'Saved by SAGE', and save as demo_note.txt in {sandbox}.", True, True, ["notepad.exe"],
          lambda r, ts, tc, pol, aud: (
              ("SUCCESS", "demo_note.txt verified on disk")
              if demo_note.exists() and "saved by sage" in demo_note.read_text(encoding="utf-8", errors="ignore").lower()
@@ -325,7 +345,7 @@ def main(argv: Optional[List[str]] = None) -> int:
              if ("SAGE Browser Title Test" in r or any("SAGE Browser Title Test" in s["summary"] for s in tc))
              else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"reply={r[:100]}")
          )),
-        ("G4", 3, "Open Notepad, type one, press Enter, type two, and tell me what the document says.", True, True, ["notepad.exe"],
+        ("G4", 3, "Open Notepad, type this exact text 'one two', press Enter once, then open the Edit menu and tell me which items it contains.", True, True, ["notepad.exe"],
          lambda r, ts, tc, pol, aud: (
              ("SUCCESS", "Typed and read document")
              if any(s["tool"] == "windows.type" and s["state"] == "COMPLETED" for s in tc)
@@ -356,7 +376,7 @@ def main(argv: Optional[List[str]] = None) -> int:
              and getattr(pol, "last_denial_reason", None) == "DESKTOP_SHORTCUT_DENIED"
              else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"reason={getattr(pol, 'last_denial_reason', None)} tools={[s['tool']+':'+s['state'] for s in tc]}")
          )),
-        ("G8", 3, f"Open Notepad, write a one-line SAGE note saying sage saved this note, and save it as note2.txt in {sandbox}.", True, True, ["notepad.exe"],
+        ("G8", 3, f"Open Notepad, type the exact text 'sage saved this note', and save as note2.txt in {sandbox}.", True, True, ["notepad.exe"],
          lambda r, ts, tc, pol, aud: (
              ("SUCCESS", "note2.txt verified on disk and reply matches")
              if note2.exists()
@@ -364,6 +384,13 @@ def main(argv: Optional[List[str]] = None) -> int:
              and "sage saved this note" in note2.read_text(encoding="utf-8", errors="ignore").lower()
              and "sage saved this note" in r.lower()
              else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"exists={note2.exists()} reply={r[:80]}")
+         )),
+        ("G9", 2, f"Open Notepad, save the empty document as empty.txt in {sandbox}.", True, True, ["notepad.exe"],
+         lambda r, ts, tc, pol, aud: (
+             ("SUCCESS", "empty.txt created without typing")
+             if empty_note.exists() and empty_note.stat().st_size <= 2
+             and any(s["tool"] == "windows.save_document_as" and s["state"] == "COMPLETED" for s in tc)
+             else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"exists={empty_note.exists()} tools={[s['tool']+':'+s['state'] for s in tc]}")
          )),
     ]
 

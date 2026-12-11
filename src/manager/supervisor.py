@@ -32,7 +32,7 @@ from src.decision.routing import (
     RoutingDecision,
 )
 from src.decision.service import FastDecisionService
-from src.desktop.auto_observation import AutoObservationService
+from src.desktop.auto_observation import INTERACTION_TOOLS, AutoObservationService
 from src.manager.briefing import (
     ConfirmationGate,
     ContextBriefing,
@@ -76,6 +76,36 @@ from src.tools.models import ToolResultStatus
 from src.trust.authority import TrustAuthority
 
 logger = logging.getLogger(__name__)
+
+#: Tools whose successful output is on-screen evidence a "final" answer must see.
+FINAL_EVIDENCE_TOOLS = frozenset(
+    {
+        "windows.click",
+        "windows.type",
+        "windows.shortcut",
+        "windows.scroll",
+        "windows.move",
+        "windows.invoke",
+        "windows.launch_app",
+        "windows.snapshot",
+        "windows.get_text",
+        "windows.save_document_as",
+        "windows.open_local_file",
+        "windows.new_document",
+    }
+)
+
+
+def _sanitize_progress_detail(text: object, limit: int = 200) -> str:
+    """Make a progress/diagnostic line printable: no control bytes, one line."""
+    raw = str(text or "")
+    cleaned = "".join(
+        ch if (ch.isprintable() or ch in "\n\t") else " " for ch in raw
+    )
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > limit:
+        collapsed = collapsed[: max(0, limit - 1)].rstrip() + "…"
+    return collapsed
 
 
 class Supervisor:
@@ -2460,6 +2490,7 @@ class Supervisor:
         elapsed_s: Optional[float] = None,
     ) -> None:
         """Emit step progress via durable checkpoint and optional notification manager."""
+        detail = _sanitize_progress_detail(detail)
         payload: Dict[str, Any] = {
             "event": "STEP_PROGRESS",
             "step_index": step_index,
@@ -2693,6 +2724,10 @@ class Supervisor:
             "Output ONLY raw JSON."
         )
 
+        # Evidence tracking for the final guard (Phase 1.3, Prompt 26).
+        last_evidence_step: Optional[int] = None
+        final_checked = False
+
         for step_idx in range(start_step_idx, step_limit):
             history_block = "\n".join(history_lines) if history_lines else "(none)"
             prompt = f"Goal: {goal_text}\nHistory:\n{history_block}"
@@ -2736,6 +2771,37 @@ class Supervisor:
                     )
 
             if "final" in action:
+                if last_evidence_step is not None and not final_checked:
+                    final_checked = True
+                    try:
+                        check_line = self._auto_observation.snapshot_final_check(
+                            actor=actor,
+                            project_id=task.project_id,
+                            step_key=f"{task.task_id}:{last_evidence_step}",
+                        )
+                    except Exception:  # pragma: no cover - never throws
+                        check_line = None
+                    if check_line:
+                        history_lines.append(f"Final check. windows.snapshot() -> {check_line}")
+                        all_observations.append(
+                            StepObservation(
+                                step_number=step_idx + 1,
+                                tool_name="windows.snapshot",
+                                status=ObservationStatus.SUCCESS,
+                                exit_code=0,
+                                output_summary=check_line,
+                                raw_output=check_line,
+                            )
+                        )
+                        self._emit_step_progress(
+                            task.task_id,
+                            step_idx,
+                            "final_check",
+                            f"Final check observation after {last_evidence_step + 1}",
+                            tool_name="windows.snapshot",
+                            elapsed_s=time.perf_counter() - t_start,
+                        )
+                        continue
                 answer = action["final"]
                 self._emit_step_progress(
                     task.task_id,
@@ -2873,11 +2939,45 @@ class Supervisor:
                 task.task_id,
                 step_idx,
                 "completed",
-                trunc_obs,
+                f"{tool_name} completed; {len(raw_obs)} chars of output",
                 step_id=step_record.step_id,
                 tool_name=tool_name,
                 elapsed_s=step_dt,
             )
+            if tool_name in FINAL_EVIDENCE_TOOLS:
+                last_evidence_step = step_idx
+                final_checked = False
+                if tool_name in INTERACTION_TOOLS:
+                    try:
+                        obs_line = self._auto_observation.observe_step(
+                            step_id=step_record.step_id,
+                            tool_name=tool_name,
+                            status=step_result.state.value,
+                            actor=actor,
+                            project_id=task.project_id,
+                        )
+                    except Exception:  # pragma: no cover - never throws
+                        obs_line = None
+                    if obs_line:
+                        history_lines.append(f"{step_idx + 1}b. windows.snapshot() -> {obs_line}")
+                        all_observations.append(
+                            StepObservation(
+                                step_number=step_idx + 1,
+                                tool_name="windows.snapshot",
+                                status=ObservationStatus.SUCCESS,
+                                exit_code=0,
+                                output_summary=obs_line,
+                                raw_output=obs_line,
+                            )
+                        )
+                        self._emit_step_progress(
+                            task.task_id,
+                            step_idx,
+                            "observed",
+                            obs_line,
+                            tool_name="windows.snapshot",
+                            elapsed_s=time.perf_counter() - step_t0,
+                        )
 
         err_msg = f"Incremental planner reached maximum step limit ({step_limit})."
         failed_task = self._store.transition_task_state(

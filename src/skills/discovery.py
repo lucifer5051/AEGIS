@@ -9,11 +9,17 @@ Follows the ToolScope efficiency principle:
 
 from __future__ import annotations
 
+import json
 import re
-from typing import Callable, List, Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.tools.models import ToolDefinition
 from src.trust.capability import ActionRisk
+
+#: Deterministic intent routing table (apps, save/open phrases, exclusions).
+INTENT_ROUTES_PATH = Path(__file__).resolve().parents[2] / "config" / "intent_routes.json"
 
 # Severity ranking for ActionRisk
 _RISK_ORDER = {
@@ -52,6 +58,110 @@ TOOL_INTENT_HINTS: Mapping[str, Tuple[str, ...]] = {
 _INTENT_HINT_BONUS = 40.0
 
 
+def _phrase_in(phrase: str, text: str) -> bool:
+    """Whole-word phrase match (so 'edge' does not match 'knowledge')."""
+    pattern = r"(?<![a-z0-9])" + re.escape(phrase.lower()) + r"(?![a-z0-9])"
+    return re.search(pattern, text) is not None
+
+
+@dataclass(frozen=True)
+class IntentRoute:
+    """Deterministic routing decision for one intent string."""
+
+    app_names: Tuple[str, ...] = ()
+    include: Tuple[str, ...] = ()
+    exclude: frozenset[str] = frozenset()
+
+    @property
+    def names_app(self) -> bool:
+        return bool(self.app_names)
+
+
+def load_intent_routes(path: Optional[Path] = None) -> Dict[str, object]:
+    """Load the routing table; a missing or broken file means no routing."""
+    target = Path(path) if path is not None else INTENT_ROUTES_PATH
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+class IntentRouter:
+    """Applies the routing table to a shortlist (no model calls)."""
+
+    def __init__(self, table: Optional[Mapping[str, object]] = None) -> None:
+        self._table: Mapping[str, object] = table if table is not None else load_intent_routes()
+
+    def route(self, intent: Optional[str]) -> IntentRoute:
+        if not intent or not self._table:
+            return IntentRoute()
+        text = intent.lower()
+        apps = self._table.get("apps") or {}
+        named: List[str] = []
+        if isinstance(apps, Mapping):
+            for app, aliases in apps.items():
+                if isinstance(aliases, (list, tuple)) and any(
+                    isinstance(a, str) and _phrase_in(a, text) for a in aliases
+                ):
+                    named.append(str(app))
+
+        include: List[str] = []
+        exclude: set[str] = set()
+        routes = self._table.get("routes") or []
+        if isinstance(routes, list):
+            for rule in routes:
+                if not isinstance(rule, Mapping):
+                    continue
+                phrases = rule.get("phrases") or []
+                if not any(isinstance(p, str) and _phrase_in(p, text) for p in phrases):
+                    continue
+                for name in rule.get("include") or []:
+                    if isinstance(name, str) and name not in include:
+                        include.append(name)
+                for name in rule.get("exclude") or []:
+                    if isinstance(name, str):
+                        exclude.add(name)
+
+        if named:
+            app_rule = self._table.get("app_rule") or {}
+            if isinstance(app_rule, Mapping):
+                for name in app_rule.get("exclude") or []:
+                    if isinstance(name, str):
+                        exclude.add(name)
+        return IntentRoute(tuple(named), tuple(include), frozenset(exclude))
+
+    def apply(
+        self,
+        ranked: Sequence[ToolDefinition],
+        candidates: Sequence[ToolDefinition],
+        intent: Optional[str],
+        top_k: Optional[int],
+    ) -> List[ToolDefinition]:
+        route = self.route(intent)
+        if not route.names_app and not route.include and not route.exclude:
+            return list(ranked)
+
+        kept = [tool for tool in ranked if tool.name not in route.exclude]
+        by_name = {tool.name: tool for tool in candidates}
+        forced: List[ToolDefinition] = []
+        for name in route.include:
+            tool = by_name.get(name)
+            if tool is not None and tool.name not in route.exclude and tool not in forced:
+                forced.append(tool)
+        forced_names = {tool.name for tool in forced}
+        kept = [tool for tool in kept if tool.name not in forced_names]
+        if route.names_app:
+            desktop = [t for t in kept if t.name.startswith("windows.")]
+            rest = [t for t in kept if not t.name.startswith("windows.")]
+            kept = desktop + rest
+        ordered = forced + kept
+        if top_k is not None and top_k > 0:
+            ordered = ordered[:top_k]
+        return ordered
+
+
+
 class ToolDiscoveryService:
     """Deterministic tool discovery and context reduction service."""
 
@@ -60,6 +170,8 @@ class ToolDiscoveryService:
         custom_ranker: Optional[Callable[[ToolDefinition, str], float]] = None,
     ) -> None:
         self._custom_ranker = custom_ranker
+        self._router = IntentRouter()
+        self.last_route = IntentRoute()
 
     def filter_tools(
         self,
@@ -133,6 +245,8 @@ class ToolDiscoveryService:
         scored.sort(key=lambda item: (-item[0], item[1].name))
 
         results = [tool for _, tool in scored]
+        results = self._router.apply(results, candidates, intent, top_k)
+        self.last_route = self._router.route(intent)
         if top_k is not None and top_k > 0:
             results = results[:top_k]
 

@@ -425,11 +425,10 @@ def build_tool_definitions(
         action_name="desktop.launch",
         risk=ActionRisk.HIGH,
         description=(
-            "Open a local file inside the workspace roots. Use this to open the "
-            "file in the browser (Microsoft Edge by default) or in Notepad, for "
-            "example to open page.html in the browser or open the file in the "
-            "browser to view a page. Arguments are built internally and no shell "
-            "is used."
+            "Open a local file inside the workspace in an application; Edge by "
+            "default. Use only when the user names the app or says to open the "
+            "page; not a general launcher, so use windows.launch_app to launch "
+            "an application itself. Arguments are built internally; no shell."
         ),
         parameters=[
             ToolParameterSchema(
