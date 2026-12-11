@@ -235,6 +235,22 @@ class ToolBroker:
                 error_summary="Scope override would widen the tool's declared scope.",
             )
 
+        # --- 2b. Outbound-email preflight ---
+        # A disallowed recipient, a header-injection attempt or an unusable
+        # attachment is refused here, before the Trust Core is asked for a
+        # capability, so the owner is never shown an approval card for an email
+        # that could not be sent anyway.
+        if tool_name == "email_send":
+            try:
+                from src.tools.assistant import preflight_email_args
+
+                refusal = preflight_email_args(validated_args)
+            except Exception:
+                refusal = "EMAIL_PREFLIGHT_FAILED: email policy could not be evaluated"
+            if refusal:
+                logger.info("invoke: email preflight refused send for actor=%r", actor)
+                return ToolResult.denied(tool_name=tool_name, error_summary=refusal)
+
         # --- 3. Request capability ---
         try:
             cap = self._authority.request_capability(

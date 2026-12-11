@@ -196,9 +196,14 @@ class CommunicationGateway:
                 "• `/reject <request_id>` - Reject a pending TrustCore action\n"
                 "• `/integrations` - List integrations SAGE can connect to\n"
                 "• `/connect <id>` - Setup steps + safe check for an integration\n"
-                "• `/disconnect <id>` - Disconnect an integration locally"
+                "• `/disconnect <id>` - Disconnect an integration locally\n"
+                "• `/level` - Show the active permission level (L1-L4)\n"
+                "• `/level <1-4>` - Set it (L4 must be spelled `/level 4 FULL_AUTOMATION`)"
             )
             return self._send_reply(context, help_text, reply_to_id=message.message_id)
+
+        elif command == "/level":
+            return self._cmd_level(context, args, reply_to_id=message.message_id)
 
         elif command == "/status":
             statuses = self.health_check()
@@ -311,6 +316,55 @@ class CommunicationGateway:
         except Exception as exc:
             logger.error("Disconnect failed: %s", exc)
             return self._send_reply(context, f"Disconnect failed: {exc}", reply_to_id=reply_to_id)
+
+    def _cmd_level(
+        self, context: CommunicationContext, args: str, reply_to_id: Optional[str] = None
+    ) -> Optional[OutgoingMessage]:
+        """Show or set the owner-facing permission level (Prompt 28 Phase 3.1)."""
+        from src.agent.permissions import (
+            format_levels_table,
+            level_badge,
+            load_level,
+            require_typed_confirmation,
+            save_level,
+        )
+
+        tokens = args.split()
+        if not tokens:
+            current = load_level()
+            return self._send_reply(
+                context,
+                f"Current: {level_badge(current.number)}\n{format_levels_table()}",
+                reply_to_id=reply_to_id,
+            )
+
+        try:
+            number = int(tokens[0])
+        except ValueError:
+            return self._send_reply(
+                context, "Usage: /level (show) or /level <1-4>.", reply_to_id=reply_to_id
+            )
+
+        if number == 4:
+            typed = tokens[1] if len(tokens) > 1 else ""
+            if not require_typed_confirmation(4, typed):
+                return self._send_reply(
+                    context,
+                    "Refusing L4 without confirmation. Send: /level 4 FULL_AUTOMATION",
+                    reply_to_id=reply_to_id,
+                )
+
+        try:
+            saved = save_level(number)
+        except Exception as exc:
+            return self._send_reply(
+                context, f"Could not set level: {exc}", reply_to_id=reply_to_id
+            )
+        return self._send_reply(
+            context,
+            f"Permission level set to {level_badge(saved.number)}. Trust Core still gates CRITICAL actions.",
+            reply_to_id=reply_to_id,
+        )
 
     def _cmd_task(
         self, context: CommunicationContext, goal: str, actor: str, reply_to_id: Optional[str] = None

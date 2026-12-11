@@ -819,6 +819,65 @@ def handle_integrations_cli(argv: list[str]) -> int:
     return 0
 
 
+def handle_level_cli(argv: list[str]) -> int:
+    """Handle `sage level [1-4]` (Prompt 28 Phase 3.1)."""
+    import argparse as _argparse
+
+    from src.agent.permissions import (
+        MAX_LEVEL,
+        PermissionLevelError,
+        format_levels_table,
+        get_level,
+        level_badge,
+        load_level,
+        require_typed_confirmation,
+        save_level,
+    )
+
+    parser = _argparse.ArgumentParser(prog="sage level", description="Show or set SAGE's permission level (1-4).")
+    parser.add_argument("number", nargs="?", type=int, help="New level 1-4. Omit to show the current level.")
+    parser.add_argument("--yes", action="store_true", help="Skip the typed confirmation required for L4.")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 2
+
+    if args.number is None:
+        current = load_level()
+        print(f"Current: {level_badge(current.number)}")
+        print(format_levels_table())
+        print("Set with: sage level <1-4>   (L4 needs typing FULL_AUTOMATION or --yes)")
+        return 0
+
+    try:
+        target = get_level(args.number)
+    except PermissionLevelError as exc:
+        print(f"[SAGE ERROR] {exc}", file=sys.stderr)
+        return 2
+
+    if target.number > MAX_LEVEL:  # defensive: get_level already bounds 1-4
+        print(f"[SAGE ERROR] level must be 1-{MAX_LEVEL}", file=sys.stderr)
+        return 2
+
+    if target.number == 4 and not args.yes:
+        print("L4 FULL_AUTOMATION runs MEDIUM and HIGH actions without asking.")
+        print("CRITICAL actions (email_send, file delete, code execution) still ask.")
+        answer = ""
+        if sys.stdin.isatty():
+            try:
+                answer = input(f"Type {target.name.upper().replace(' ', '_')} to confirm: ")
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+        if not require_typed_confirmation(4, answer):
+            print("Not confirmed; level unchanged.")
+            return 1
+
+    saved = save_level(target.number)
+    print(f"Permission level set to {level_badge(saved.number)}.")
+    print("Takes effect for the next SAGE start; Trust Core still gates CRITICAL actions.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry point. Returns exit code."""
     raw_args = list(sys.argv[1:]) if argv is None else list(argv)
@@ -832,6 +891,8 @@ def main(argv: list[str] | None = None) -> int:
         return handle_forge_cli(raw_args[1:])
     if raw_args and raw_args[0] in ("integrations", "connect", "disconnect"):
         return handle_integrations_cli(raw_args)
+    if raw_args and raw_args[0] == "level":
+        return handle_level_cli(raw_args[1:])
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)

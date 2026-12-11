@@ -71,6 +71,7 @@ from src.manager.synthesis import (
 )
 from src.manager.verifier import StepVerifier, VerificationOutcome
 from src.reasoning.base import LocalReasoningProvider
+from src.agent.reasoning import MAX_REPLANS
 from src.tools.broker import ToolBroker
 from src.tools.models import ToolResultStatus
 from src.trust.authority import TrustAuthority
@@ -2540,6 +2541,50 @@ class Supervisor:
                         pass
                     break
 
+    def _reasoning_config(self) -> Dict[str, Any]:
+        """Read reasoning_effort / reasoning_max_model_calls from effective config."""
+        try:
+            if self._config_manager is None:
+                return {}
+            resolved = self._config_manager.get_effective_config()
+            profile = getattr(resolved, "autonomy_profile", None)
+            metadata = getattr(profile, "metadata", None) or {}
+            return {
+                "reasoning_effort": str(metadata.get("reasoning_effort", "low")).lower(),
+                "reasoning_max_model_calls": metadata.get("reasoning_max_model_calls", 24),
+            }
+        except Exception:
+            return {}
+
+    def _make_reasoner(self, planner: Any, allowed_tools: Sequence[str]) -> Any:
+        """Build the bounded test-time reasoner, or None when effort is "low"."""
+        from src.agent.reasoning import reasoner_from_config
+        from src.reasoning.models import ReasoningRequest
+
+        cfg = self._reasoning_config()
+        if str(cfg.get("reasoning_effort", "low")).lower() == "low":
+            return None
+        if planner is None or getattr(planner, "provider", None) is None:
+            return None
+
+        provider = planner.provider
+
+        def complete(prompt: str, max_tokens: int = 200, thinking: bool = False) -> Optional[str]:
+            try:
+                resp = provider.reason(
+                    ReasoningRequest(
+                        prompt=prompt,
+                        system_prompt="You are SAGE's reasoning helper. Answer in one short plain-text sentence or JSON.",
+                        temperature=0.0,
+                        max_tokens=max_tokens,
+                    )
+                )
+                return getattr(resp, "content", None)
+            except Exception:
+                return None
+
+        return reasoner_from_config(complete, cfg, list(allowed_tools))
+
     @staticmethod
     def _parse_incremental_action(
         raw_text: str,
@@ -2739,9 +2784,21 @@ class Supervisor:
         last_evidence_step: Optional[int] = None
         final_checked = False
 
+        # Prompt 28 Phase 3.2: bounded test-time reasoning (low effort = off).
+        reasoner = self._make_reasoner(planner, allowed_tools)
+        plan_block = ""
+        if reasoner is not None and reasoner.enabled:
+            reasoner.plan(goal_text)
+            plan_block = reasoner.plan_text()
+            if plan_block:
+                self._emit_step_progress(
+                    task.task_id, 0, "plan", f"PLAN: {len(reasoner.state.subgoals)} subgoal(s)"
+                )
+
         for step_idx in range(start_step_idx, step_limit):
             history_block = "\n".join(history_lines) if history_lines else "(none)"
-            prompt = f"Goal: {goal_text}\nHistory:\n{history_block}"
+            plan_section = f"\nPlan (subgoals):\n{plan_block}\n" if plan_block else ""
+            prompt = f"Goal: {goal_text}\n{plan_section}History:\n{history_block}"
             req = ReasoningRequest(
                 prompt=prompt,
                 system_prompt=system_prompt,
@@ -2814,6 +2871,18 @@ class Supervisor:
                         )
                         continue
                 answer = action["final"]
+                if reasoner is not None and reasoner.enabled:
+                    obs_text = "\n".join(
+                        str(getattr(o, "raw_output", None) or getattr(o, "output_summary", ""))
+                        for o in all_observations
+                    )
+                    rewritten = reasoner.verify(goal_text, answer=answer, observations=obs_text)
+                    if rewritten:
+                        self._emit_step_progress(
+                            task.task_id, step_idx, "verify", "VERIFY: answer rewritten after re-reading evidence"
+                        )
+                        answer = rewritten
+                        action["final"] = rewritten
                 self._emit_step_progress(
                     task.task_id,
                     step_idx,
@@ -2935,6 +3004,33 @@ class Supervisor:
             raw_obs = step_result.result_summary or ""
             trunc_obs = raw_obs[:800]
             history_lines.append(f"{step_idx + 1}. {tool_name}({json.dumps(args)}) -> {trunc_obs}")
+            # Prompt 28 Phase 3.2: one-line CHECK after the step (medium/high effort).
+            if reasoner is not None and reasoner.enabled:
+                satisfied = reasoner.check(step_idx, trunc_obs)
+                if satisfied is not None:
+                    self._emit_step_progress(
+                        task.task_id,
+                        step_idx,
+                        "check",
+                        f"subgoal satisfied={satisfied}"
+                        + (f" (replan {reasoner.state.replans}/{MAX_REPLANS})" if satisfied is False else ""),
+                        tool_name=tool_name,
+                        elapsed_s=step_dt,
+                    )
+                if satisfied is False:
+                    history_lines.append(
+                        "CHECK: the previous action did not satisfy its subgoal. "
+                        "Reconsider the next step (bounded replan)."
+                    )
+                    self._store.create_checkpoint(
+                        task_id=task.task_id,
+                        checkpoint_seq=len(self._store.list_checkpoints(task.task_id)) + 1,
+                        snapshot={
+                            "event": "CHECK_REPLAN",
+                            "step_index": step_idx,
+                            "replans": reasoner.state.replans,
+                        },
+                    )
             all_observations.append(
                 StepObservation(
                     step_number=step_idx + 1,

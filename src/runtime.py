@@ -146,6 +146,15 @@ class SageApplication:
             trustcore_tier = TrustCoreAutonomyTier.STRICT_MANUAL
 
         self._trust_authority = build_trust_authority(self._conn, autonomy_tier=trustcore_tier)
+
+        # Prompt 28 Phase 3.1: an owner-set permission level wins over the config tier.
+        try:
+            from src.agent.permissions import apply_level_to_authority, level_file_path
+
+            if level_file_path().exists():
+                self._permission_level = apply_level_to_authority(self._trust_authority)
+        except Exception:  # pragma: no cover - missing/corrupt level file keeps config tier
+            pass
         self._approval_store = ApprovalStore(self._conn)
 
         # =====================================================================

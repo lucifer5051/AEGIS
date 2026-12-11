@@ -124,6 +124,14 @@ def format_approval_card(
         if language_note == "marathi"
         else ""
     )
+    # Prompt 28 Phase 3.1: every approval card names the active permission level.
+    try:
+        from src.agent.permissions import load_level
+
+        _perm = load_level()
+        level_line = f"Permission: L{_perm.number} {_perm.name} ({_perm.tier.name})\n"
+    except Exception:
+        level_line = ""
     return (
         f"[AEGIS] Draft #{d_id}{redo_tag}{banter_tag}{tag}\n"
         f"{warning_line}"
@@ -131,7 +139,8 @@ def format_approval_card(
         f"From: {display_label} (...{last2})   mode: {style_mode}\n"
         f'They wrote: "{sanitized_their}"\n'
         f'Draft: "{sanitized_draft}"\n'
-        f"#approve {d_id} | #edit {d_id} <text> | #reject {d_id} | #redo {d_id}   expires in {expires_in_hours}h"
+        f"#approve {d_id} | #edit {d_id} <text> | #reject {d_id} | #redo {d_id}   expires in {expires_in_hours}h\n"
+        f"{level_line}"
     )
 
 
