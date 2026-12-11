@@ -273,6 +273,10 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
         from src.tools.general_tools import describe_general_preview
 
         return describe_general_preview(tname, args)
+    if tname in ("search_workspace", "repo_map"):
+        from src.tools.index_tools import describe_index_preview
+
+        return describe_index_preview(tname, args)
     if tname.startswith("mcp."):
         parts = tname.split(".", 2)
         server = parts[1] if len(parts) > 1 else "unknown"
@@ -729,6 +733,11 @@ def register_builtin_tools(
     from src.tools.general_tools import register_general_tools
 
     register_general_tools(broker, workspace_roots=allowed_roots)
+
+    # Workspace search (Prompt 28 Phase 4.2): search_workspace + repo_map.
+    from src.tools.index_tools import register_index_tools
+
+    register_index_tools(broker, workspace_roots=allowed_roots)
 
     if forge_store is not None:
         def _forge_install_handler(args: Dict[str, Any], scope: ResourceScope) -> str:

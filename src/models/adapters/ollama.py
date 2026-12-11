@@ -77,6 +77,25 @@ class OllamaProviderAdapter(BaseModelProvider):
         self.default_model = default_model
         self._http_client = http_client
         self._thinking_support_cache: Dict[str, bool] = {}
+        self._num_ctx_cache: Dict[str, int] = {}
+
+    def _num_ctx(self, model: str) -> int:
+        """Real context length from /api/show, clamped; cached per model (Phase 4.1)."""
+        if model in self._num_ctx_cache:
+            return self._num_ctx_cache[model]
+        try:
+            from src.agent.context_window import read_model_context_limit, resolve_num_ctx
+
+            limit = read_model_context_limit(
+                model, base_url=self.base_url, caller=lambda ep, payload: self._request(ep, payload, 3.0)
+            )
+            value = resolve_num_ctx(model_limit=limit)
+        except Exception:
+            from src.agent.context_window import resolve_num_ctx
+
+            value = resolve_num_ctx()
+        self._num_ctx_cache[model] = value
+        return value
 
     def _supports_thinking(self, model: str) -> bool:
         """Detect via /api/show capabilities (cached per model), falling back to prefix list."""
@@ -202,7 +221,7 @@ class OllamaProviderAdapter(BaseModelProvider):
             "temperature": request.temperature,
             "top_p": request.top_p,
             "num_predict": default_predict,
-            "num_ctx": 4096,
+            "num_ctx": self._num_ctx(model),
             "stop": request.stop_sequences,
         }
         if isinstance(meta.get("options"), dict):

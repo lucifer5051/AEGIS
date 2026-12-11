@@ -2556,6 +2556,27 @@ class Supervisor:
         except Exception:
             return {}
 
+    HISTORY_CHAR_BUDGET = 4000
+
+    @staticmethod
+    def _compact_history(
+        history_lines: List[str], budget: int = HISTORY_CHAR_BUDGET
+    ) -> List[str]:
+        """Keep the newest steps and roll the rest into one deterministic line."""
+        if sum(len(line) + 1 for line in history_lines) <= budget:
+            return list(history_lines)
+        keep: List[str] = []
+        used = 0
+        limit = budget * 2 // 3
+        for line in reversed(history_lines):
+            if line.startswith("[rolled up ") or used + len(line) + 1 > limit:
+                continue
+            keep.append(line)
+            used += len(line) + 1
+        keep.reverse()
+        rolled = len(history_lines) - len(keep)
+        return [f"[rolled up {rolled} earlier step(s); newest steps shown below]"] + keep
+
     def _make_reasoner(self, planner: Any, allowed_tools: Sequence[str]) -> Any:
         """Build the bounded test-time reasoner, or None when effort is "low"."""
         from src.agent.reasoning import reasoner_from_config
@@ -3004,6 +3025,8 @@ class Supervisor:
             raw_obs = step_result.result_summary or ""
             trunc_obs = raw_obs[:800]
             history_lines.append(f"{step_idx + 1}. {tool_name}({json.dumps(args)}) -> {trunc_obs}")
+            # Prompt 28 Phase 4.2: keep the step history inside a fixed char budget.
+            history_lines[:] = self._compact_history(history_lines)
             # Prompt 28 Phase 3.2: one-line CHECK after the step (medium/high effort).
             if reasoner is not None and reasoner.enabled:
                 satisfied = reasoner.check(step_idx, trunc_obs)

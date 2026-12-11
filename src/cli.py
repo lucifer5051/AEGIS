@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -594,6 +595,27 @@ def run_doctor(quick: bool = False, root_dir: Path | None = None, app: object | 
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
         models = payload.get("models", []) if isinstance(payload, dict) else []
         add("ollama_service", "OK" if models else "WARN", f"{len(models)} model(s) on 127.0.0.1:11434")
+
+        # 4b. context window (Phase 4.1): the real limit is read, never assumed
+        try:
+            from src.agent.context_window import context_report
+
+            wanted = os.environ.get("SAGE_MODEL", "").strip()
+            names = [m.get("name", "") for m in models if isinstance(m, dict)]
+            model_name = wanted or (names[0] if names else "")
+            if model_name:
+                rep = context_report(model_name)
+                limit_txt = rep["model_limit"] if rep["model_limit"] is not None else "unknown"
+                add(
+                    "model_context",
+                    "WARN" if rep["warn"] else "OK",
+                    f"{model_name}: model limit {limit_txt}, configured num_ctx {rep['configured']}, "
+                    f"effective {rep['effective']}",
+                )
+                for note in rep["notes"]:
+                    add("context_note", "WARN", note)
+        except Exception as exc:
+            add("model_context", "WARN", f"could not read the model context length ({exc})")
     except Exception as exc:
         add("ollama_service", "WARN", f"unreachable ({exc})")
 
@@ -819,6 +841,28 @@ def handle_integrations_cli(argv: list[str]) -> int:
     return 0
 
 
+def handle_index_cli(argv: list[str]) -> int:
+    """Handle `sage index <folder> [...]` (Prompt 28 Phase 4.2)."""
+    from src.agent.workspace_index import WorkspaceIndex
+
+    paths = [p for p in argv if not p.startswith("-")]
+    if not paths:
+        print("Usage: sage index <folder> [<folder> ...]", file=sys.stderr)
+        print("Builds the local workspace index used by search_workspace and repo_map.", file=sys.stderr)
+        return 2
+    roots = [Path(p).expanduser() for p in paths]
+    missing = [str(r) for r in roots if not r.exists()]
+    if missing:
+        print(f"[SAGE ERROR] no such folder: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    summary = WorkspaceIndex().build(roots)
+    engine = "sqlite fts5" if summary["fts"] else "sqlite plain (no fts5 in this build)"
+    print(f"Indexed {summary['files']} file(s), {summary['chunks']} chunk(s) with {engine}.")
+    print(f"Database: {summary['db']}")
+    print("Ask SAGE to 'search the workspace for ...' to use it.")
+    return 0
+
+
 def handle_level_cli(argv: list[str]) -> int:
     """Handle `sage level [1-4]` (Prompt 28 Phase 3.1)."""
     import argparse as _argparse
@@ -893,6 +937,8 @@ def main(argv: list[str] | None = None) -> int:
         return handle_integrations_cli(raw_args)
     if raw_args and raw_args[0] == "level":
         return handle_level_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "index":
+        return handle_index_cli(raw_args[1:])
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)
