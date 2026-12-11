@@ -782,6 +782,43 @@ def handle_forge_cli(argv: list[str], data_dir: Path | None = None) -> int:
     return 0
 
 
+def handle_integrations_cli(argv: list[str]) -> int:
+    """Handle `sage integrations`, `sage connect <id>`, `sage disconnect <id>`."""
+    from src.integrations.catalog import DEFAULT_CATALOG_PATH, find_integration, format_table, load_catalog
+    from src.integrations.connect import run_connect_flow, run_disconnect
+
+    parser = argparse.ArgumentParser(prog="sage integrations", description="List integrations SAGE can connect to.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    p_connect = argparse.ArgumentParser(prog="sage connect", description="Step-by-step setup for an integration.")
+    p_connect.add_argument("id", help="Integration id from 'sage integrations'.")
+    p_disconnect = argparse.ArgumentParser(prog="sage disconnect", description="Disconnect an integration locally.")
+    p_disconnect.add_argument("id", help="Integration id from 'sage integrations'.")
+
+    if argv and argv[0] == "connect":
+        args = p_connect.parse_args(argv[1:])
+        catalog = load_catalog()
+        item = find_integration(catalog, args.id)
+        if item is None:
+            print(f"Unknown integration '{args.id}'. Run 'sage integrations' for the list.", file=sys.stderr)
+            return 2
+        return run_connect_flow(item, interactive=sys.stdin.isatty())
+    if argv and argv[0] == "disconnect":
+        args = p_disconnect.parse_args(argv[1:])
+        catalog = load_catalog()
+        item = find_integration(catalog, args.id)
+        if item is None:
+            print(f"Unknown integration '{args.id}'. Run 'sage integrations' for the list.", file=sys.stderr)
+            return 2
+        return run_disconnect(item)
+    args = parser.parse_args(argv[1:])
+    catalog = load_catalog()
+    if getattr(args, "as_json", False):
+        print(json.dumps([item.to_row() for item in catalog], indent=2))
+        return 0
+    print(format_table(catalog))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry point. Returns exit code."""
     raw_args = list(sys.argv[1:]) if argv is None else list(argv)
@@ -793,6 +830,8 @@ def main(argv: list[str] | None = None) -> int:
         return handle_doctor_cli(raw_args[1:])
     if raw_args and raw_args[0] == "forge":
         return handle_forge_cli(raw_args[1:])
+    if raw_args and raw_args[0] in ("integrations", "connect", "disconnect"):
+        return handle_integrations_cli(raw_args)
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)

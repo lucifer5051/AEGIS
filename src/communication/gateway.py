@@ -193,7 +193,10 @@ class CommunicationGateway:
                 "• `/confirm <task_id>` - Confirm and execute proposed task\n"
                 "• `/cancel <task_id>` - Cancel an active task\n"
                 "• `/approve <request_id>` - Approve a pending TrustCore action\n"
-                "• `/reject <request_id>` - Reject a pending TrustCore action"
+                "• `/reject <request_id>` - Reject a pending TrustCore action\n"
+                "• `/integrations` - List integrations SAGE can connect to\n"
+                "• `/connect <id>` - Setup steps + safe check for an integration\n"
+                "• `/disconnect <id>` - Disconnect an integration locally"
             )
             return self._send_reply(context, help_text, reply_to_id=message.message_id)
 
@@ -221,12 +224,93 @@ class CommunicationGateway:
         elif command == "/reject":
             return self._cmd_reject(context, args, actor, reply_to_id=message.message_id)
 
+        elif command == "/integrations":
+            return self._cmd_integrations(context, reply_to_id=message.message_id)
+
+        elif command == "/connect":
+            return self._cmd_connect(context, args, interactive=False, reply_to_id=message.message_id)
+
+        elif command == "/disconnect":
+            return self._cmd_disconnect(context, args, reply_to_id=message.message_id)
+
         else:
             return self._send_reply(
                 context,
                 f"Unknown command '{command}'. Send /help to view supported commands.",
                 reply_to_id=message.message_id,
             )
+
+    def _cmd_integrations(
+        self, context: CommunicationContext, reply_to_id: Optional[str] = None
+    ) -> Optional[OutgoingMessage]:
+        """List the integration catalog (id, status, enabled)."""
+        try:
+            from src.integrations.catalog import format_table, load_catalog
+
+            return self._send_reply(context, format_table(load_catalog()), reply_to_id=reply_to_id)
+        except Exception as exc:
+            logger.error("Integrations listing failed: %s", exc)
+            return self._send_reply(
+                context, f"Could not load the integration catalog: {exc}", reply_to_id=reply_to_id
+            )
+
+    def _cmd_connect(
+        self,
+        context: CommunicationContext,
+        integration_id: str,
+        interactive: bool = True,
+        reply_to_id: Optional[str] = None,
+    ) -> Optional[OutgoingMessage]:
+        """Show setup steps for an integration and run its safe verify step.
+
+        Over chat the steps are printed at once (there is no Enter to press);
+        verification only reads environment variable NAMES and runs local
+        self-checks. Secret values are never requested or echoed.
+        """
+        del interactive  # chat channel cannot wait for key presses
+        try:
+            from src.integrations.catalog import find_integration, load_catalog
+            from src.integrations.connect import run_connect_flow
+
+            catalog = load_catalog()
+            item = find_integration(catalog, integration_id or "")
+            if item is None:
+                return self._send_reply(
+                    context,
+                    f"Unknown integration '{integration_id or ''}'. Send /integrations for the list.",
+                    reply_to_id=reply_to_id,
+                )
+            lines: list = []
+            run_connect_flow(
+                item,
+                input_fn=lambda _p: "",
+                output_fn=lines.append,
+                interactive=False,
+            )
+            return self._send_reply(context, "\n".join(lines), reply_to_id=reply_to_id)
+        except Exception as exc:
+            logger.error("Connect flow failed: %s", exc)
+            return self._send_reply(context, f"Connect failed: {exc}", reply_to_id=reply_to_id)
+
+    def _cmd_disconnect(
+        self, context: CommunicationContext, integration_id: str, reply_to_id: Optional[str] = None
+    ) -> Optional[OutgoingMessage]:
+        try:
+            from src.integrations.catalog import find_integration, load_catalog
+            from src.integrations.connect import disconnect_message
+
+            catalog = load_catalog()
+            item = find_integration(catalog, integration_id or "")
+            if item is None:
+                return self._send_reply(
+                    context,
+                    f"Unknown integration '{integration_id or ''}'. Send /integrations for the list.",
+                    reply_to_id=reply_to_id,
+                )
+            return self._send_reply(context, disconnect_message(item), reply_to_id=reply_to_id)
+        except Exception as exc:
+            logger.error("Disconnect failed: %s", exc)
+            return self._send_reply(context, f"Disconnect failed: {exc}", reply_to_id=reply_to_id)
 
     def _cmd_task(
         self, context: CommunicationContext, goal: str, actor: str, reply_to_id: Optional[str] = None
