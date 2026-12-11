@@ -9,7 +9,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.desktop.config import WindowsMCPConfig
 from src.desktop.errors import DesktopSecurityError, ToolManifestValidationError
@@ -28,6 +28,20 @@ DESKTOP_SHORTCUT_DENIED = "DESKTOP_SHORTCUT_DENIED"
 DESKTOP_TYPE_TARGET_DENIED = "DESKTOP_TYPE_TARGET_DENIED"
 DESKTOP_FOCUS_DRIFT = "DESKTOP_FOCUS_DRIFT"
 DESKTOP_FOREGROUND_UNKNOWN = "DESKTOP_FOREGROUND_UNKNOWN"
+
+# Deterministic file-tool reason codes
+DESKTOP_PATH_DENIED = "DESKTOP_PATH_DENIED"
+DESKTOP_EXTENSION_DENIED = "DESKTOP_EXTENSION_DENIED"
+DESKTOP_OVERWRITE_DENIED = "DESKTOP_OVERWRITE_DENIED"
+DESKTOP_EDITOR_DENIED = "DESKTOP_EDITOR_DENIED"
+DESKTOP_SOURCE_MISSING = "DESKTOP_SOURCE_MISSING"
+DESKTOP_SAVE_AS_TIMEOUT = "DESKTOP_SAVE_AS_TIMEOUT"
+DESKTOP_SAVE_VERIFY_FAILED = "DESKTOP_SAVE_VERIFY_FAILED"
+DESKTOP_WINDOW_TIMEOUT = "DESKTOP_WINDOW_TIMEOUT"
+DESKTOP_LAUNCH_FAILED = "DESKTOP_LAUNCH_FAILED"
+
+# File names the deterministic desktop tools may handle
+SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._ -]+$")
 
 # Hard-denied processes for typing even if manually added to allowlist
 HARD_DENIED_TYPE_PROCESSES: Set[str] = {
@@ -212,6 +226,78 @@ class WindowsDesktopToolPolicy:
         self._allowed_shortcuts_norm: Set[str] = {
             self._normalize_shortcut(s) for s in config.allowed_shortcuts if s.strip()
         }
+        self._workspace_roots: List[Path] = [
+            Path(str(root)).expanduser()
+            for root in getattr(config, "workspace_roots", []) or []
+            if str(root).strip()
+        ]
+
+    @property
+    def workspace_roots(self) -> List[str]:
+        return [str(root) for root in self._workspace_roots]
+
+    def validate_workspace_path(
+        self,
+        path: str,
+        *,
+        extensions: Optional[Sequence[str]] = None,
+    ) -> Path:
+        """Confine *path* to the configured workspace roots and allowed extensions.
+
+        Rejects relative paths, traversal segments, characters outside
+        ``[A-Za-z0-9._ -]`` and extensions outside *extensions* (when given).
+        Never echoes the path in the exception message beyond the reason code.
+        """
+        if not isinstance(path, str) or not path.strip():
+            raise DesktopSecurityError(
+                "A file path is required.", reason_code=DESKTOP_PATH_DENIED
+            )
+        raw = path.strip()
+        if "\x00" in raw:
+            raise DesktopSecurityError(
+                "File path contains a null byte.", reason_code=DESKTOP_PATH_DENIED
+            )
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            raise DesktopSecurityError(
+                "File path must be absolute.", reason_code=DESKTOP_PATH_DENIED
+            )
+        if any(part == ".." for part in candidate.parts):
+            raise DesktopSecurityError(
+                "File path must not contain traversal segments.",
+                reason_code=DESKTOP_PATH_DENIED,
+            )
+        if not SAFE_FILENAME_RE.match(candidate.name):
+            raise DesktopSecurityError(
+                "File name may only contain letters, digits, dot, underscore, space and dash.",
+                reason_code=DESKTOP_PATH_DENIED,
+            )
+        if extensions is not None:
+            allowed = {ext.lower() for ext in extensions}
+            if candidate.suffix.lower() not in allowed:
+                raise DesktopSecurityError(
+                    "File extension is not permitted for this tool.",
+                    reason_code=DESKTOP_EXTENSION_DENIED,
+                )
+        resolved = Path(os.path.realpath(str(candidate)))
+        if not self._within_workspace_root(resolved):
+            raise DesktopSecurityError(
+                "File path is outside the configured workspace roots.",
+                reason_code=DESKTOP_PATH_DENIED,
+            )
+        return candidate
+
+    def _within_workspace_root(self, resolved: Path) -> bool:
+        roots = self._workspace_roots or [Path(os.path.realpath(os.getcwd()))]
+        target = os.path.normcase(str(resolved))
+        for root in roots:
+            try:
+                root_str = os.path.normcase(os.path.realpath(str(root)))
+            except OSError:
+                continue
+            if target == root_str or target.startswith(root_str.rstrip("\\/") + os.sep):
+                return True
+        return False
 
     @property
     def allowed_applications(self) -> List[str]:

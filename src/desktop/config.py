@@ -44,6 +44,7 @@ DEFAULT_ALLOWED_APPLICATIONS: List[str] = [
     "notepad.exe",
     "calc.exe",
     "mspaint.exe",
+    "msedge.exe",
     "chrome.exe",
     "spotify.exe",
     "antigravity.exe",
@@ -78,8 +79,15 @@ DEFAULT_APPLICATION_ALIASES: Dict[str, str] = {
     "chrome": "chrome.exe",
     "google chrome": "chrome.exe",
     "edge": "msedge.exe",
+    "edge.exe": "msedge.exe",
     "microsoft edge": "msedge.exe",
-    "brave": "brave.exe",
+    "msedge": "msedge.exe",
+    # The owner-facing default browser. Chrome keeps its alias because
+    # chrome.exe is allowlisted; Brave does not (brave.exe is not).
+    "browser": "msedge.exe",
+    "web browser": "msedge.exe",
+    "default browser": "msedge.exe",
+    "internet": "msedge.exe",
     "file explorer": "explorer.exe",
     "explorer": "explorer.exe",
     "settings": "systemsettings.exe",
@@ -88,6 +96,21 @@ DEFAULT_APPLICATION_ALIASES: Dict[str, str] = {
     "calc": "calc.exe",
     "paint": "mspaint.exe",
 }
+
+
+def _default_workspace_roots() -> List[str]:
+    """Return the default confinement roots for deterministic desktop file tools.
+
+    ``SAGE_WORKSPACE_ROOTS`` (path-separated, absolute) overrides the default,
+    which is a SAGE-owned directory under LocalAppData.
+    """
+    raw = os.environ.get("SAGE_WORKSPACE_ROOTS", "")
+    if raw:
+        entries = [p.strip() for p in raw.split(os.pathsep) if p.strip()]
+        if entries:
+            return [str(Path(p).expanduser()) for p in entries]
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return [str(Path(base) / "SAGE" / "workspace")]
 
 
 class WindowsMCPConfig(BaseModel):
@@ -153,6 +176,13 @@ class WindowsMCPConfig(BaseModel):
         default=True,
         description="Whether to capture visual or accessibility evidence for actions.",
     )
+    workspace_roots: List[str] = Field(
+        default_factory=lambda: list(_default_workspace_roots()),
+        description=(
+            "Absolute directories the deterministic desktop file tools may read or "
+            "write inside. Override with SAGE_WORKSPACE_ROOTS (path-separated)."
+        ),
+    )
 
     @field_validator("executable_path")
     @classmethod
@@ -165,3 +195,16 @@ class WindowsMCPConfig(BaseModel):
                 )
             return str(path_obj)
         return None
+
+    @field_validator("workspace_roots")
+    @classmethod
+    def validate_workspace_roots(cls, v: List[str]) -> List[str]:
+        roots: List[str] = []
+        for raw in v:
+            if not str(raw).strip():
+                continue
+            path_obj = Path(str(raw).strip())
+            if not path_obj.is_absolute():
+                raise ValueError(f"Windows MCP workspace_roots entry must be absolute: '{raw}'")
+            roots.append(str(path_obj))
+        return roots

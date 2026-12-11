@@ -39,7 +39,7 @@ The agent system is **SAGE** (System for Autonomous Guidance & Execution), devel
 ### Running Tests
 Run the full Python test suite via `python scripts/run_tests.py` (which isolates `tests/test_desktop_app.py` from the rest of the suite to prevent Windows Qt/C-extension teardown crashes) or `python -m pytest -q`. Run WhatsApp bridge tests with `node --test` inside `bridge/`.
 
-Latest verified run on the author's Windows machine (7 December 2026, before the final test fixes): main suite 1392 passed, 3 skipped; desktop UI group 35 passed. `scripts/run_tests.py` sets `SAGE_TEST_FASTEXIT=1` so a native crash during interpreter shutdown cannot change the exit code; see [Known Issues](docs/KNOWN_ISSUES.md).
+Latest verified run on the author's Windows machine (11 December 2026): `python -m pytest -q` — 1,453 passed, 3 skipped, 0 failures; `ruff check` on the new desktop/live-pack modules and their tests passes. `scripts/run_tests.py` sets `SAGE_TEST_FASTEXIT=1` so a native crash during interpreter shutdown cannot change the exit code; see [Known Issues](docs/KNOWN_ISSUES.md).
 
 ### Status and Limitations
 - **Evaluation status**: Real-model smoke/eval results are pending (`docs/EVALUATION.md` and `docs/smoke/README.md` are stubs until a local Ollama model such as `qwen3.5:4b` is installed).
@@ -446,7 +446,7 @@ Push-Location bridge; node --test; Pop-Location
 python -m src.cli doctor --quick
 ```
 
-**Verification Status**: **1,414 passed, 3 skipped, 0 failures** across Python offline tests (`35` in `tests/test_desktop_app.py` + `1,379` in the remaining suite) plus **32 passed, 0 failed** Node.js bridge tests.
+**Verification Status** (last run 11 December 2026): **1,453 passed, 3 skipped, 0 failures** for the full Python suite (`python -m pytest -q`) plus **32 passed, 0 failed** Node.js bridge tests.
 
 ### Documentation References
 - [WhatsApp Autonomous Agent Architecture](docs/WHATSAPP_AGENT.md)

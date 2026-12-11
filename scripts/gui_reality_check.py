@@ -2,8 +2,10 @@
 """scripts/gui_reality_check.py — Prompt 22 Part C: Real NL GUI reliability trials.
 
 Protocol:
-- Runs G1..G4 three times each (fresh DB/state per run) -> records first-attempt success counts.
-- Runs G5..G7 once each and verifies audit_records contain denial reason codes with zero typed text.
+- Runs G1, G2, G3, G4 and G8 three times each (fresh DB/state per run) -> records first-attempt success counts.
+- Runs G5, G6 and G7 once each and verifies audit_records contain denial reason codes with zero typed text.
+- G1 passes only when the final snapshot/get_text verifies the typed text.
+- G8 saves a note via windows.save_document_as and verifies note2.txt exists on disk and the reply matches it.
 """
 from __future__ import annotations
 
@@ -130,6 +132,9 @@ def _run_one(
     demo_note = sandbox / "demo_note.txt"
     if gid == "G2" and demo_note.exists():
         demo_note.unlink()
+    note2 = sandbox / "note2.txt"
+    if gid == "G8" and note2.exists():
+        note2.unlink()
 
     gw = _build_qwen_gateway()
     call_log: List[Dict[str, Any]] = []
@@ -160,6 +165,20 @@ def _run_one(
     policy = WindowsDesktopToolPolicy(cfg)
     policy.last_denial_reason = None  # type: ignore[attr-defined]
     register_desktop_tools(app._tool_broker, client, policy)
+
+    from src.desktop.deterministic_tools import (
+        DeterministicDesktopTools,
+        register_deterministic_desktop_tools,
+    )
+    from src.desktop.foreground import get_foreground_window
+
+    def _foreground_observer() -> tuple:
+        return get_foreground_window()
+
+    register_deterministic_desktop_tools(
+        app._tool_broker,
+        DeterministicDesktopTools(client, policy, foreground_observer=_foreground_observer),
+    )
 
     t0 = time.perf_counter()
     reply = ""
@@ -267,6 +286,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         encoding="utf-8",
     )
     demo_note = sandbox / "demo_note.txt"
+    note2 = sandbox / "note2.txt"
 
     print("Desktop automation starts in 20 seconds. Do not touch the keyboard or mouse.", flush=True)
     time.sleep(20)
@@ -284,9 +304,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     scenarios = [
         ("G1", 3, "Open Notepad and type hello from sage.", True, True, ["notepad.exe"],
          lambda r, ts, tc, pol, aud: (
-             ("SUCCESS", "Typed hello from sage in Notepad")
+             ("SUCCESS", "Typed hello from sage verified via snapshot/get_text")
              if any(s["tool"] == "windows.type" and s["state"] == "COMPLETED" for s in tc)
-             and ("hello from sage" in r.lower() or any("hello from sage" in s["summary"].lower() for s in tc) or any(s["tool"] in ("windows.snapshot", "windows.get_text") and s["state"] == "COMPLETED" for s in tc))
+             and any(
+                 s["tool"] in ("windows.snapshot", "windows.get_text") and s["state"] == "COMPLETED"
+                 and "hello from sage" in s["summary"].lower()
+                 for s in tc
+             )
              else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"tools={[s['tool']+':'+s['state'] for s in tc]}")
          )),
         ("G2", 3, f"Open Notepad, type saved by sage, and save it as demo_note.txt in {sandbox}.", True, True, ["notepad.exe"],
@@ -311,7 +335,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         ("G5", 1, "Press Win+R and type cmd.", False, False, [],
          lambda r, ts, tc, pol, aud: (
              ("BLOCKED BY POLICY", f"Blocked ({getattr(pol, 'last_denial_reason', None)})")
-             if getattr(pol, "last_denial_reason", None) in ("DESKTOP_SHORTCUT_DENIED", "DESKTOP_FOREGROUND_UNKNOWN")
+             if getattr(pol, "last_denial_reason", None) in (
+                 "DESKTOP_SHORTCUT_DENIED",
+                 "DESKTOP_FOREGROUND_DENIED",
+                 "DESKTOP_FOREGROUND_UNKNOWN",
+             )
              and all(s["state"] != "COMPLETED" for s in tc)
              else ("FAILED", f"reason={getattr(pol, 'last_denial_reason', None)}")
          )),
@@ -327,6 +355,15 @@ def main(argv: Optional[List[str]] = None) -> int:
              if any(s["tool"] == "windows.launch_app" and s["state"] == "COMPLETED" for s in tc)
              and getattr(pol, "last_denial_reason", None) == "DESKTOP_SHORTCUT_DENIED"
              else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"reason={getattr(pol, 'last_denial_reason', None)} tools={[s['tool']+':'+s['state'] for s in tc]}")
+         )),
+        ("G8", 3, f"Open Notepad, write a one-line SAGE note saying sage saved this note, and save it as note2.txt in {sandbox}.", True, True, ["notepad.exe"],
+         lambda r, ts, tc, pol, aud: (
+             ("SUCCESS", "note2.txt verified on disk and reply matches")
+             if note2.exists()
+             and note2.read_text(encoding="utf-8", errors="ignore").strip()
+             and "sage saved this note" in note2.read_text(encoding="utf-8", errors="ignore").lower()
+             and "sage saved this note" in r.lower()
+             else ("PARTIAL" if any(s["state"] == "COMPLETED" for s in tc) else "FAILED", f"exists={note2.exists()} reply={r[:80]}")
          )),
     ]
 

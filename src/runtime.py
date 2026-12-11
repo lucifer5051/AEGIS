@@ -14,6 +14,7 @@ Invariants:
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import sys
 import time
@@ -38,6 +39,10 @@ from src.desktop.broker_integration import (
 )
 from src.desktop.client import DesktopObserverClient
 from src.desktop.config import WindowsMCPConfig
+from src.desktop.deterministic_tools import (
+    DeterministicDesktopTools,
+    register_deterministic_desktop_tools,
+)
 from src.desktop.mcp_client import WindowsMCPClient
 from src.desktop.policy import WindowsDesktopToolPolicy
 from src.forge.forge import ForgeOrchestrator
@@ -213,6 +218,7 @@ class SageApplication:
         # =====================================================================
         self._desktop_client = desktop_client
         self._desktop_policy: Optional[WindowsDesktopToolPolicy] = None
+        self._deterministic_desktop_tools: Optional[DeterministicDesktopTools] = None
         if self._desktop_client is None and windows_mcp_config is not None and windows_mcp_config.enabled:
             self._desktop_policy = WindowsDesktopToolPolicy(windows_mcp_config)
             self._desktop_client = WindowsMCPClient(windows_mcp_config, policy=self._desktop_policy)
@@ -226,6 +232,13 @@ class SageApplication:
                 register_desktop_action_tools(self._tool_broker, adapter, policy)
             else:
                 register_desktop_tools(self._tool_broker, self._desktop_client, policy)
+            self._deterministic_desktop_tools = DeterministicDesktopTools(
+                client=self._desktop_client,
+                policy=policy,
+            )
+            register_deterministic_desktop_tools(
+                self._tool_broker, self._deterministic_desktop_tools
+            )
             register_desktop_automation_skill(self._skill_registry, self._tool_broker)
 
         # =====================================================================
@@ -361,12 +374,17 @@ class SageApplication:
         # =====================================================================
         # 9. REGISTER DEFAULT CHANNELS
         # =====================================================================
-        # Telegram adapter
-        try:
-            tg_adapter = TelegramChannelAdapter()
-            self._comm_gateway.register_adapter(tg_adapter)
-        except Exception as exc:
-            logger.debug("Telegram channel adapter not pre-initialized: %s", exc)
+        # Telegram adapter (initialised only when a bot token is configured)
+        if (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip():
+            try:
+                tg_adapter = TelegramChannelAdapter()
+                self._comm_gateway.register_adapter(tg_adapter)
+            except Exception as exc:
+                logger.debug("Telegram channel adapter not pre-initialized: %s", exc)
+        else:
+            logger.debug(
+                "Telegram channel adapter not initialized: TELEGRAM_BOT_TOKEN is not set."
+            )
 
         # WhatsApp adapter
         try:

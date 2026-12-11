@@ -32,6 +32,7 @@ from src.decision.routing import (
     RoutingDecision,
 )
 from src.decision.service import FastDecisionService
+from src.desktop.auto_observation import AutoObservationService
 from src.manager.briefing import (
     ConfirmationGate,
     ContextBriefing,
@@ -120,6 +121,7 @@ class Supervisor:
         self._store = state_store
         self._authority = trust_authority
         self._tools = tool_broker
+        self._auto_observation = AutoObservationService(tool_broker)
         self._decision = fast_decision
         self._model_gateway = model_gateway
         self._reasoning_provider = reasoning_provider
@@ -267,6 +269,56 @@ class Supervisor:
     def context_assembler(self) -> ContextAssembler:
         """Return the active ContextAssembler."""
         return self._context_assembler
+
+    def _observe_after_desktop_action(
+        self,
+        *,
+        planned_step: StepPlan,
+        observation: StepObservation,
+        actor: str,
+        project_id: Optional[str],
+        step_id: str,
+    ) -> Optional[str]:
+        """Run the single automatic desktop snapshot after a successful action."""
+        try:
+            return self._auto_observation.observe_step(
+                step_id=step_id,
+                tool_name=planned_step.tool,
+                status=observation.status,
+                actor=actor,
+                project_id=project_id,
+            )
+        except Exception as exc:  # pragma: no cover - observational only
+            logger.debug(
+                "Automatic desktop observation skipped for tool=%r: %s",
+                planned_step.tool,
+                type(exc).__name__,
+            )
+            return None
+
+    def _append_auto_observation(self, context_ir: ContextIR, line: str) -> ContextIR:
+        """Return a ContextIR whose planner prompt carries *line* as an observation."""
+        history = list(context_ir.observation_history)
+        history.append(line)
+        updated = ContextIR(
+            active_goal=context_ir.active_goal,
+            project_id=context_ir.project_id,
+            task_id=context_ir.task_id,
+            relevant_preferences=context_ir.relevant_preferences,
+            relevant_facts=context_ir.relevant_facts,
+            relevant_lessons=context_ir.relevant_lessons,
+            recent_events=list(context_ir.recent_events),
+            constraints=context_ir.constraints,
+            observation_history=history,
+            available_token_budget=context_ir.available_token_budget,
+        )
+        assembler = getattr(self, "_context_assembler", None)
+        if assembler is None:
+            return updated
+        try:
+            return assembler.compact_context(updated)
+        except Exception:  # pragma: no cover - defensive
+            return updated
 
     @property
     def confirmation_gate(self) -> ConfirmationGate:
@@ -1742,6 +1794,18 @@ class Supervisor:
                         "result_summary": obs.output_summary,
                         "step_id": step_record.step_id,
                     })
+                    auto_observation = self._observe_after_desktop_action(
+                        planned_step=planned_step,
+                        observation=obs,
+                        actor=actor,
+                        project_id=project_id,
+                        step_id=step_record.step_id,
+                    )
+                    if auto_observation:
+                        completed_steps[-1]["auto_observation"] = auto_observation
+                        context_ir = self._append_auto_observation(
+                            context_ir, auto_observation
+                        )
                     break  # Step succeeded; advance in execution_queue
 
                 # Retry only idempotent steps, bounded
