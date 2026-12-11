@@ -25,6 +25,7 @@ This module has only stdlib and internal SAGE dependencies.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Sequence
 
 from src.tools.errors import (
@@ -143,6 +144,20 @@ class ToolBroker:
         """Return the names of all registered tools (sorted)."""
         return sorted(self._tools)
 
+    def replace(self, definition, *, inline_handler=None, is_subprocess_tool: bool = False) -> None:
+        """Re-register a tool under the same name (Prompt 28 test/tooling need).
+
+        Trust Core still gates every call; this only swaps the definition and
+        handler, which is what configuration changes and stub servers need.
+        """
+        name = definition.name
+        self._tools.pop(name, None)
+        self._inline_handlers.pop(name, None)
+        self._subprocess_tools.discard(name)
+        self.register(
+            definition, inline_handler=inline_handler, is_subprocess_tool=is_subprocess_tool
+        )
+
     def list_tools(self) -> Dict[str, ToolDefinition]:
         """Return all registered tool definitions keyed by name."""
         return dict(self._tools)
@@ -244,7 +259,11 @@ class ToolBroker:
             try:
                 from src.tools.assistant import preflight_email_args
 
-                refusal = preflight_email_args(validated_args)
+                # Use the tool's registered scope, not the process default, so a
+                # workspace-relative attachment is judged against the same roots.
+                prefixes = getattr(effective_scope, "filesystem_prefixes", None)
+                roots = [Path(p) for p in prefixes] if prefixes else None
+                refusal = preflight_email_args(validated_args, workspace_roots=roots)
             except Exception:
                 refusal = "EMAIL_PREFLIGHT_FAILED: email policy could not be evaluated"
             if refusal:

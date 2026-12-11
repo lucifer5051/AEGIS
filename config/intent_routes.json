@@ -50,6 +50,7 @@
     },
     {
       "id": "research_pdf_email",
+      "prefer": ["web_research", "make_pdf", "email_send"],
       "phrases": [
         "research",
         "make a pdf",

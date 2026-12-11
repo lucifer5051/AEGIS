@@ -189,10 +189,10 @@ def test_web_research_tool_runs_through_the_broker(tmp_path, monkeypatch, stub_w
         tmp_path, monkeypatch, AutonomyTier.FULL_BOUNDED
     )
     # Re-register the research tool against the stub server.
-    from src.tools.assistant import register_assistant_tools
+    from src.tools.assistant import replace_assistant_tools
 
     config = WebResearchConfig(allowed_domains=("127.0.0.1",), wikipedia_base=base)
-    register_assistant_tools(
+    replace_assistant_tools(
         broker, workspace_roots=[_workspace], researcher=WebResearcher(config)
     )
     # FULL_BOUNDED auto-allows HIGH, so the research call runs inline.
@@ -212,9 +212,10 @@ def test_pdf_structure_and_escaping():
     assert b"/Type /Catalog" in data
     assert b"/BaseFont /Helvetica" in data
     assert b"Report \\(draft\\) \\\\ final" in data
-    # non-Latin-1 characters are replaced, never emitted raw
+    # non-Latin-1 characters are replaced, never emitted raw, and parentheses in
+    # the body stay escaped (an unescaped ')' would terminate the PDF string).
     assert b"\xe4\xb8\x96" not in data
-    assert b"(h\xe9llo ? ??body)" in data or b"h\xe9llo ? ?" in data
+    assert b"(h\xe9llo ?? \\(body\\))" in data
     assert escape_pdf_text("a(b)c\\d") == "a\\(b\\)c\\\\d"
 
 

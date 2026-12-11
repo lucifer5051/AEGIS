@@ -297,6 +297,45 @@ def register_assistant_tools(
     return [TOOL_WEB_RESEARCH, TOOL_MAKE_PDF, TOOL_EMAIL_SEND]
 
 
+def replace_assistant_tools(
+    broker: Any,
+    *,
+    workspace_roots: Optional[Sequence[Path]] = None,
+    researcher: Optional[WebResearcher] = None,
+    sender: Optional[EmailSender] = None,
+) -> List[str]:
+    """Swap the assistant tools for new handlers (stub servers, config reloads)."""
+    roots = list(workspace_roots) if workspace_roots else workspace_roots_default()
+    research = researcher or WebResearcher(WebResearchConfig.from_env())
+    email_sender = sender or build_email_sender(workspace_roots=roots)
+    root_prefixes = frozenset(str(Path(root).expanduser().resolve()) for root in roots)
+    replace_fn = getattr(broker, "replace", None)
+    if replace_fn is None:  # pragma: no cover - older brokers
+        raise AttributeError("broker does not support replacing tools")
+    replace_fn(
+        replace(
+            WEB_RESEARCH_TOOL,
+            scope=ResourceScope(allowed_network_hosts=frozenset(research.config.allowed_domains)),
+        ),
+        inline_handler=_WebResearchHandler(research),
+    )
+    replace_fn(
+        replace(MAKE_PDF_TOOL, scope=ResourceScope(filesystem_prefixes=root_prefixes)),
+        inline_handler=_MakePdfHandler(roots),
+    )
+    replace_fn(
+        replace(
+            EMAIL_SEND_TOOL,
+            scope=ResourceScope(
+                filesystem_prefixes=root_prefixes,
+                allowed_network_hosts=frozenset({email_sender.smtp.host}),
+            ),
+        ),
+        inline_handler=_EmailSendHandler(email_sender),
+    )
+    return [TOOL_WEB_RESEARCH, TOOL_MAKE_PDF, TOOL_EMAIL_SEND]
+
+
 def describe_assistant_preview(tool_name: str, args: Dict[str, Any]) -> str:
     """Approval previews for the assistant tools (no secrets, no full body)."""
     if tool_name == TOOL_EMAIL_SEND:
