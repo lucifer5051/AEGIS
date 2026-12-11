@@ -97,6 +97,37 @@ An honest map of what exists today. "Implemented" means code and offline tests e
 | Controlling the laptop from WhatsApp | **Not wired.** Owner messages accept only the draft commands (`#approve`, `#redo`, ...) | Planned |
 | Gmail, Google Workspace, Notion, calendar, drive, Blender, an agent-desktop backend | **Planned, not implemented** (no connector code) | Future connectors through the MCP mechanism |
 | Telegram | Stubbed, not active | See section 16 |
+| Permission levels L1-L4 (one owner-facing number over the Trust Core tiers) | Implemented and tested; L4 needs the level name typed | [PERMISSION_LEVELS](docs/PERMISSION_LEVELS.md), `tests/test_prompt28_permissions.py` |
+| Bounded test-time reasoning (`reasoning_effort`: plan, check after each step, verify before the answer) | Implemented; deterministic tests with a scripted model; runs on the real model when effort is `medium`/`high` | [PERMISSION_LEVELS](docs/PERMISSION_LEVELS.md), `tests/test_prompt28_reasoning.py` |
+| Real context length from Ollama `/api/show`, clamped `num_ctx`, doctor line | Implemented and tested; live `qwen3.5:4b` reports 262144 | `sage doctor`, `tests/test_prompt28_context.py` |
+| Workspace index + `search_workspace` / `repo_map` tools with hard output caps | Implemented and tested; 315 files / 2438 chunks indexed locally | `sage index <folder>`, `tests/test_prompt28_context.py` |
+| `sage forge-from-task "<task>"` (need, inputs, output, example -> validated pure skill) | Implemented; verified live end to end on `qwen3.5:4b` (pure=True, 3 tests passed, ends in `needs_approval`) | [SELF_EXTENSION](docs/SELF_EXTENSION.md) |
+| `propose_change` tool and `sage proposals` (list/show/approve/reject) | Implemented and tested; approving records the decision and prints the steps, it never claims a change is live | [SELF_EXTENSION](docs/SELF_EXTENSION.md), `tests/test_prompt28_self_extension.py` |
+| Desktop Setup, Capabilities and Proposals screens with a level badge | Implemented; offscreen tests plus rendered screenshots | `tests/test_prompt28_ui.py`, `docs/smoke/prompt28_*.png` |
+
+### How this compares with OpenClaw
+
+OpenClaw is general by construction: it hands the model a shell, a browser and the
+machine's own credentials, and the model decides what to do with them. SAGE aims at
+the same breadth of everyday tasks but keeps a deterministic gate in front of every
+side effect: the model proposes one action, Trust Core evaluates it against a fixed
+policy, CRITICAL actions (email, deletes, code execution) always ask, and the
+permission level decides how much runs unattended. The practical consequences are
+honest ones: SAGE is slower per step, it refuses work it has no tool for instead of
+improvising one, and it tells you what is missing and how to connect it. In exchange,
+a prompt injection cannot turn it into an arbitrary shell, and every tool call is
+auditable. Where OpenClaw is more capable today is exactly where generality needs
+unbounded tools - arbitrary shell commands, unattended multi-app workflows, and any
+service without a connector.
+
+### Why the limits are stated, not hidden
+
+SAGE says "I cannot do this yet" in the answer, names the capability that is missing,
+and offers the setup path (`sage connect <id>`, the Capabilities screen, or a forged
+skill suggestion). That is a deliberate design choice: on a 4B local model, a
+confident wrong answer costs more than an honest gap. Every claim in this table is
+backed by a test or a dated live run, and anything that has only been unit-tested
+says so.
 
 ---
 

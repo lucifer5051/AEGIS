@@ -2812,6 +2812,9 @@ class Supervisor:
             reasoner.plan(goal_text)
             plan_block = reasoner.plan_text()
             if plan_block:
+                # Keep the plan inside a fixed budget: a 4B model gets the shape of
+                # the plan, not an essay (the step prompt is bounded on purpose).
+                plan_block = plan_block[:600]
                 self._emit_step_progress(
                     task.task_id, 0, "plan", f"PLAN: {len(reasoner.state.subgoals)} subgoal(s)"
                 )
