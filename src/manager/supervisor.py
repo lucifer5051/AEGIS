@@ -71,6 +71,7 @@ from src.manager.synthesis import (
 )
 from src.manager.verifier import StepVerifier, VerificationOutcome
 from src.reasoning.base import LocalReasoningProvider
+from src.agent.reasoning import MAX_REPLANS
 from src.tools.broker import ToolBroker
 from src.tools.models import ToolResultStatus
 from src.trust.authority import TrustAuthority
@@ -1527,13 +1528,24 @@ class Supervisor:
                                 for s in sorted(skills_list, key=lambda x: x.manifest.skill_id)
                             )
                     self.last_capability_gap = gap
-                    gap_reply = (
-                        f"I do not have a matching tool for that request yet. "
-                        f"Here is what I can do today — tools: {tool_desc}{skill_desc}. "
-                        f"If you would like, we can reframe this using one of those capabilities or discuss it in plain chat."
+                    # Prompt 28 Phase 1.1: structured honest gap reply with
+                    # catalog-matched integration guidance.
+                    from src.integrations.catalog import load_catalog
+                    from src.integrations.gap_reply import build_gap_reply
+
+                    catalog_items: List[Any] = []
+                    try:
+                        catalog_items = load_catalog()
+                    except Exception as cat_exc:
+                        logger.warning("Integration catalog unavailable for gap reply: %s", cat_exc)
+                    gap_reply = build_gap_reply(
+                        goal_text,
+                        sorted(catalog.keys()),
+                        reason="no_matching_tool",
+                        integrations=catalog_items,
+                        tool_summaries=f"tools: {tool_desc}{skill_desc}" if tool_desc or skill_desc else "",
+                        forge_available=bool(getattr(self, "_forge_enabled", True)),
                     )
-                    if getattr(self, "_forge_enabled", True):
-                        gap_reply += "\nI can try to build a small tool for this. Build it? [y/N]"
                     return GoalExecutionResult(
                         goal_text=goal_text,
                         success=False,
@@ -2529,6 +2541,71 @@ class Supervisor:
                         pass
                     break
 
+    def _reasoning_config(self) -> Dict[str, Any]:
+        """Read reasoning_effort / reasoning_max_model_calls from effective config."""
+        try:
+            if self._config_manager is None:
+                return {}
+            resolved = self._config_manager.get_effective_config()
+            profile = getattr(resolved, "autonomy_profile", None)
+            metadata = getattr(profile, "metadata", None) or {}
+            return {
+                "reasoning_effort": str(metadata.get("reasoning_effort", "low")).lower(),
+                "reasoning_max_model_calls": metadata.get("reasoning_max_model_calls", 24),
+            }
+        except Exception:
+            return {}
+
+    HISTORY_CHAR_BUDGET = 4000
+
+    @staticmethod
+    def _compact_history(
+        history_lines: List[str], budget: int = HISTORY_CHAR_BUDGET
+    ) -> List[str]:
+        """Keep the newest steps and roll the rest into one deterministic line."""
+        if sum(len(line) + 1 for line in history_lines) <= budget:
+            return list(history_lines)
+        keep: List[str] = []
+        used = 0
+        limit = budget * 2 // 3
+        for line in reversed(history_lines):
+            if line.startswith("[rolled up ") or used + len(line) + 1 > limit:
+                continue
+            keep.append(line)
+            used += len(line) + 1
+        keep.reverse()
+        rolled = len(history_lines) - len(keep)
+        return [f"[rolled up {rolled} earlier step(s); newest steps shown below]"] + keep
+
+    def _make_reasoner(self, planner: Any, allowed_tools: Sequence[str]) -> Any:
+        """Build the bounded test-time reasoner, or None when effort is "low"."""
+        from src.agent.reasoning import reasoner_from_config
+        from src.reasoning.models import ReasoningRequest
+
+        cfg = self._reasoning_config()
+        if str(cfg.get("reasoning_effort", "low")).lower() == "low":
+            return None
+        if planner is None or getattr(planner, "provider", None) is None:
+            return None
+
+        provider = planner.provider
+
+        def complete(prompt: str, max_tokens: int = 200, thinking: bool = False) -> Optional[str]:
+            try:
+                resp = provider.reason(
+                    ReasoningRequest(
+                        prompt=prompt,
+                        system_prompt="You are SAGE's reasoning helper. Answer in one short plain-text sentence or JSON.",
+                        temperature=0.0,
+                        max_tokens=max_tokens,
+                    )
+                )
+                return getattr(resp, "content", None)
+            except Exception:
+                return None
+
+        return reasoner_from_config(complete, cfg, list(allowed_tools))
+
     @staticmethod
     def _parse_incremental_action(
         raw_text: str,
@@ -2728,9 +2805,24 @@ class Supervisor:
         last_evidence_step: Optional[int] = None
         final_checked = False
 
+        # Prompt 28 Phase 3.2: bounded test-time reasoning (low effort = off).
+        reasoner = self._make_reasoner(planner, allowed_tools)
+        plan_block = ""
+        if reasoner is not None and reasoner.enabled:
+            reasoner.plan(goal_text)
+            plan_block = reasoner.plan_text()
+            if plan_block:
+                # Keep the plan inside a fixed budget: a 4B model gets the shape of
+                # the plan, not an essay (the step prompt is bounded on purpose).
+                plan_block = plan_block[:600]
+                self._emit_step_progress(
+                    task.task_id, 0, "plan", f"PLAN: {len(reasoner.state.subgoals)} subgoal(s)"
+                )
+
         for step_idx in range(start_step_idx, step_limit):
             history_block = "\n".join(history_lines) if history_lines else "(none)"
-            prompt = f"Goal: {goal_text}\nHistory:\n{history_block}"
+            plan_section = f"\nPlan (subgoals):\n{plan_block}\n" if plan_block else ""
+            prompt = f"Goal: {goal_text}\n{plan_section}History:\n{history_block}"
             req = ReasoningRequest(
                 prompt=prompt,
                 system_prompt=system_prompt,
@@ -2803,6 +2895,18 @@ class Supervisor:
                         )
                         continue
                 answer = action["final"]
+                if reasoner is not None and reasoner.enabled:
+                    obs_text = "\n".join(
+                        str(getattr(o, "raw_output", None) or getattr(o, "output_summary", ""))
+                        for o in all_observations
+                    )
+                    rewritten = reasoner.verify(goal_text, answer=answer, observations=obs_text)
+                    if rewritten:
+                        self._emit_step_progress(
+                            task.task_id, step_idx, "verify", "VERIFY: answer rewritten after re-reading evidence"
+                        )
+                        answer = rewritten
+                        action["final"] = rewritten
                 self._emit_step_progress(
                     task.task_id,
                     step_idx,
@@ -2924,6 +3028,35 @@ class Supervisor:
             raw_obs = step_result.result_summary or ""
             trunc_obs = raw_obs[:800]
             history_lines.append(f"{step_idx + 1}. {tool_name}({json.dumps(args)}) -> {trunc_obs}")
+            # Prompt 28 Phase 4.2: keep the step history inside a fixed char budget.
+            history_lines[:] = self._compact_history(history_lines)
+            # Prompt 28 Phase 3.2: one-line CHECK after the step (medium/high effort).
+            if reasoner is not None and reasoner.enabled:
+                satisfied = reasoner.check(step_idx, trunc_obs)
+                if satisfied is not None:
+                    self._emit_step_progress(
+                        task.task_id,
+                        step_idx,
+                        "check",
+                        f"subgoal satisfied={satisfied}"
+                        + (f" (replan {reasoner.state.replans}/{MAX_REPLANS})" if satisfied is False else ""),
+                        tool_name=tool_name,
+                        elapsed_s=step_dt,
+                    )
+                if satisfied is False:
+                    history_lines.append(
+                        "CHECK: the previous action did not satisfy its subgoal. "
+                        "Reconsider the next step (bounded replan)."
+                    )
+                    self._store.create_checkpoint(
+                        task_id=task.task_id,
+                        checkpoint_seq=len(self._store.list_checkpoints(task.task_id)) + 1,
+                        snapshot={
+                            "event": "CHECK_REPLAN",
+                            "step_index": step_idx,
+                            "replans": reasoner.state.replans,
+                        },
+                    )
             all_observations.append(
                 StepObservation(
                     step_number=step_idx + 1,

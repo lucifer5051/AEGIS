@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -594,6 +595,27 @@ def run_doctor(quick: bool = False, root_dir: Path | None = None, app: object | 
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
         models = payload.get("models", []) if isinstance(payload, dict) else []
         add("ollama_service", "OK" if models else "WARN", f"{len(models)} model(s) on 127.0.0.1:11434")
+
+        # 4b. context window (Phase 4.1): the real limit is read, never assumed
+        try:
+            from src.agent.context_window import context_report
+
+            wanted = os.environ.get("SAGE_MODEL", "").strip()
+            names = [m.get("name", "") for m in models if isinstance(m, dict)]
+            model_name = wanted or (names[0] if names else "")
+            if model_name:
+                rep = context_report(model_name)
+                limit_txt = rep["model_limit"] if rep["model_limit"] is not None else "unknown"
+                add(
+                    "model_context",
+                    "WARN" if rep["warn"] else "OK",
+                    f"{model_name}: model limit {limit_txt}, configured num_ctx {rep['configured']}, "
+                    f"effective {rep['effective']}",
+                )
+                for note in rep["notes"]:
+                    add("context_note", "WARN", note)
+        except Exception as exc:
+            add("model_context", "WARN", f"could not read the model context length ({exc})")
     except Exception as exc:
         add("ollama_service", "WARN", f"unreachable ({exc})")
 
@@ -782,6 +804,249 @@ def handle_forge_cli(argv: list[str], data_dir: Path | None = None) -> int:
     return 0
 
 
+def handle_integrations_cli(argv: list[str]) -> int:
+    """Handle `sage integrations`, `sage connect <id>`, `sage disconnect <id>`."""
+    from src.integrations.catalog import DEFAULT_CATALOG_PATH, find_integration, format_table, load_catalog
+    from src.integrations.connect import run_connect_flow, run_disconnect
+
+    parser = argparse.ArgumentParser(prog="sage integrations", description="List integrations SAGE can connect to.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    p_connect = argparse.ArgumentParser(prog="sage connect", description="Step-by-step setup for an integration.")
+    p_connect.add_argument("id", help="Integration id from 'sage integrations'.")
+    p_disconnect = argparse.ArgumentParser(prog="sage disconnect", description="Disconnect an integration locally.")
+    p_disconnect.add_argument("id", help="Integration id from 'sage integrations'.")
+
+    if argv and argv[0] == "connect":
+        args = p_connect.parse_args(argv[1:])
+        catalog = load_catalog()
+        item = find_integration(catalog, args.id)
+        if item is None:
+            print(f"Unknown integration '{args.id}'. Run 'sage integrations' for the list.", file=sys.stderr)
+            return 2
+        return run_connect_flow(item, interactive=sys.stdin.isatty())
+    if argv and argv[0] == "disconnect":
+        args = p_disconnect.parse_args(argv[1:])
+        catalog = load_catalog()
+        item = find_integration(catalog, args.id)
+        if item is None:
+            print(f"Unknown integration '{args.id}'. Run 'sage integrations' for the list.", file=sys.stderr)
+            return 2
+        return run_disconnect(item)
+    args = parser.parse_args(argv[1:])
+    catalog = load_catalog()
+    if getattr(args, "as_json", False):
+        print(json.dumps([item.to_row() for item in catalog], indent=2))
+        return 0
+    print(format_table(catalog))
+    return 0
+
+
+def handle_index_cli(argv: list[str]) -> int:
+    """Handle `sage index <folder> [...]` (Prompt 28 Phase 4.2)."""
+    from src.agent.workspace_index import WorkspaceIndex
+
+    paths = [p for p in argv if not p.startswith("-")]
+    if not paths:
+        print("Usage: sage index <folder> [<folder> ...]", file=sys.stderr)
+        print("Builds the local workspace index used by search_workspace and repo_map.", file=sys.stderr)
+        return 2
+    roots = [Path(p).expanduser() for p in paths]
+    missing = [str(r) for r in roots if not r.exists()]
+    if missing:
+        print(f"[SAGE ERROR] no such folder: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    summary = WorkspaceIndex().build(roots)
+    engine = "sqlite fts5" if summary["fts"] else "sqlite plain (no fts5 in this build)"
+    print(f"Indexed {summary['files']} file(s), {summary['chunks']} chunk(s) with {engine}.")
+    print(f"Database: {summary['db']}")
+    print("Ask SAGE to 'search the workspace for ...' to use it.")
+    return 0
+
+
+def handle_level_cli(argv: list[str]) -> int:
+    """Handle `sage level [1-4]` (Prompt 28 Phase 3.1)."""
+    import argparse as _argparse
+
+    from src.agent.permissions import (
+        MAX_LEVEL,
+        PermissionLevelError,
+        format_levels_table,
+        get_level,
+        level_badge,
+        load_level,
+        require_typed_confirmation,
+        save_level,
+    )
+
+    parser = _argparse.ArgumentParser(prog="sage level", description="Show or set SAGE's permission level (1-4).")
+    parser.add_argument("number", nargs="?", type=int, help="New level 1-4. Omit to show the current level.")
+    parser.add_argument("--yes", action="store_true", help="Skip the typed confirmation required for L4.")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 2
+
+    if args.number is None:
+        current = load_level()
+        print(f"Current: {level_badge(current.number)}")
+        print(format_levels_table())
+        print("Set with: sage level <1-4>   (L4 needs typing FULL_AUTOMATION or --yes)")
+        return 0
+
+    try:
+        target = get_level(args.number)
+    except PermissionLevelError as exc:
+        print(f"[SAGE ERROR] {exc}", file=sys.stderr)
+        return 2
+
+    if target.number > MAX_LEVEL:  # defensive: get_level already bounds 1-4
+        print(f"[SAGE ERROR] level must be 1-{MAX_LEVEL}", file=sys.stderr)
+        return 2
+
+    if target.number == 4 and not args.yes:
+        print("L4 FULL_AUTOMATION runs MEDIUM and HIGH actions without asking.")
+        print("CRITICAL actions (email_send, file delete, code execution) still ask.")
+        answer = ""
+        if sys.stdin.isatty():
+            try:
+                answer = input(f"Type {target.name.upper().replace(' ', '_')} to confirm: ")
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+        if not require_typed_confirmation(4, answer):
+            print("Not confirmed; level unchanged.")
+            return 1
+
+    saved = save_level(target.number)
+    print(f"Permission level set to {level_badge(saved.number)}.")
+    print("Takes effect for the next SAGE start; Trust Core still gates CRITICAL actions.")
+    return 0
+
+
+def handle_proposals_cli(argv: list[str]) -> int:
+    """Handle `sage proposals list|show|approve|reject` (Prompt 28 Phase 5.2)."""
+    import argparse as _argparse
+
+    from src.agent.proposals import ProposalError, ProposalStore
+
+    parser = _argparse.ArgumentParser(prog="sage proposals", description="Review SAGE's own proposed changes.")
+    sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("list", help="List pending proposals.")
+    p_show = sub.add_parser("show", help="Show one proposal.")
+    p_show.add_argument("id")
+    p_appr = sub.add_parser("approve", help="Approve a proposal.")
+    p_appr.add_argument("id")
+    p_rej = sub.add_parser("reject", help="Reject a proposal.")
+    p_rej.add_argument("id")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 2
+
+    store = ProposalStore()
+    try:
+        if args.cmd in (None, "list"):
+            pending = store.list(status="pending")
+            if not pending:
+                print("No pending proposals.")
+                return 0
+            for prop in pending:
+                print(f"{prop.id}  [{prop.kind}] {prop.title}  ({prop.created_at})")
+            print("\nShow: sage proposals show <id>   Approve: sage proposals approve <id>")
+            return 0
+        if args.cmd == "show":
+            print(store.render_markdown(store.get(args.id)))
+            return 0
+        if args.cmd == "approve":
+            result = store.approve(args.id)
+            prop = result["proposal"]
+            print(f"Approved {prop.id}: {prop.title}")
+            for step in result["steps"]:
+                print(step)
+            return 0
+        if args.cmd == "reject":
+            prop = store.reject(args.id)
+            print(f"Rejected {prop.id}: {prop.title}. Nothing changed.")
+            return 0
+    except ProposalError as exc:
+        print(f"[SAGE ERROR] {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def handle_forge_from_task_cli(argv: list[str]) -> int:
+    """Handle `sage forge-from-task "<task>"` (Prompt 28 Phase 5.1).
+
+    Collects the missing bits (inputs / output / an example), runs Skill Forge and
+    leaves the generated skill in a needs_approval task - never auto-activated.
+    """
+    import argparse as _argparse
+
+    parser = _argparse.ArgumentParser(
+        prog="sage forge-from-task", description="Ask SAGE to build a new pure-function skill for a task."
+    )
+    parser.add_argument("task", help="What the skill should do.")
+    parser.add_argument("--db-path", default=None)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 2
+
+    task_text = args.task.strip()
+    if sys.stdin.isatty():
+        print("Skill Forge needs four things: the need, the inputs, the output, and an example.")
+        for label, key in (
+            ("Inputs (comma separated, or blank)", "inputs"),
+            ("Output (one line)", "output"),
+            ("One example input -> output (or blank)", "example"),
+        ):
+            try:
+                answer = input(f"{label}: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            if answer:
+                task_text += f"\n{key}: {answer}"
+
+    try:
+        from src.runtime import SageApplication
+
+        db_path = Path(args.db_path) if args.db_path else _get_runtime_db_path()
+        app = SageApplication(db_path=db_path, migrations_dir=_get_migrations_dir())
+        app.start()
+    except Exception as exc:
+        print(f"[SAGE ERROR] Failed to initialize SAGE runtime: {exc}", file=sys.stderr)
+        return 1
+
+    def _progress(stage: str, info: dict) -> None:
+        print(f"  [forge] {stage}: {info}")
+
+    try:
+        result = app.start_forge_install(task_text, actor="cli_user", progress_cb=_progress)
+    except Exception as exc:
+        print(f"[SAGE ERROR] Skill Forge failed: {exc}", file=sys.stderr)
+        return 1
+
+    outcome = result.get("outcome")
+    summary = getattr(outcome, "summary", "")
+    if summary:
+        print(summary)
+    approval = result.get("approval_request")
+    if approval is None:
+        print("No approval request was created; nothing was installed.")
+        return 1
+
+    spec = getattr(outcome, "spec", None)
+    if spec is not None:
+        print(f"\nGenerated skill: {spec.name}")
+        print(f"  description: {spec.description}")
+        print(f"  pure: {getattr(getattr(outcome, 'validation', None), 'pure', 'unknown')}")
+        print("  code preview:")
+        print("  " + spec.code.strip().replace("\n", "\n  ")[:1200])
+    request_id = getattr(approval, "request_id", None) or getattr(approval, "id", "?")
+    print(f"\nStatus: needs_approval (request {request_id}). Nothing is active yet.")
+    print("Approve it with your normal approval command, then: sage forge list")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry point. Returns exit code."""
     raw_args = list(sys.argv[1:]) if argv is None else list(argv)
@@ -793,6 +1058,16 @@ def main(argv: list[str] | None = None) -> int:
         return handle_doctor_cli(raw_args[1:])
     if raw_args and raw_args[0] == "forge":
         return handle_forge_cli(raw_args[1:])
+    if raw_args and raw_args[0] in ("integrations", "connect", "disconnect"):
+        return handle_integrations_cli(raw_args)
+    if raw_args and raw_args[0] == "level":
+        return handle_level_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "index":
+        return handle_index_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "proposals":
+        return handle_proposals_cli(raw_args[1:])
+    if raw_args and raw_args[0] == "forge-from-task":
+        return handle_forge_from_task_cli(raw_args[1:])
 
     parser = build_argument_parser()
     args = parser.parse_args(argv)

@@ -74,7 +74,11 @@ class ForgeOrchestrator:
                 "You are SAGE Skill Forge. Output ONLY a single JSON object with keys: "
                 "name (^[a-z][a-z0-9_]{2,40}$), description, input_schema, code, test_cases. "
                 "The code must define a single pure function def run(args: dict) -> dict with NO file, "
-                "network, OS, or process access."
+                "network, OS, or process access. The code value must be one JSON string with \\n "
+                "escaped newlines and \\\" escaped quotes - no raw line breaks inside any string. "
+                "test_cases must be objects shaped like "
+                '{"args": {"<input name>": <value>}, "expected": {"<return key>": <value>}} '
+                "because run(args) returns a dict; every test needs both keys."
             ),
             task_category="CODING",
             model_alias="local",

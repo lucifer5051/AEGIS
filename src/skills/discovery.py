@@ -116,7 +116,11 @@ class IntentRouter:
                 phrases = rule.get("phrases") or []
                 if not any(isinstance(p, str) and _phrase_in(p, text) for p in phrases):
                     continue
-                for name in rule.get("include") or []:
+                # "prefer" and "include" are the same field (Prompt 27/28 naming).
+                preferred = rule.get("prefer")
+                if preferred is None:
+                    preferred = rule.get("include")
+                for name in preferred or []:
                     if isinstance(name, str) and name not in include:
                         include.append(name)
                 for name in rule.get("exclude") or []:

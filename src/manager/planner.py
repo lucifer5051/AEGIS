@@ -491,23 +491,20 @@ class StructuredPlanner:
         observation_summary: str,
         completed_step_summaries: List[Dict[str, Any]],
     ) -> str:
-        tools_summary = []
-        for name, tool_def in broker.list_tools().items():
-            param_docs = []
-            for p in tool_def.parameters:
-                req_str = "required" if p.required else "optional"
-                param_docs.append(
-                    f"    - {p.name} ({p.param_type.value}, {req_str}): {p.description}"
-                )
-            params_str = "\n".join(param_docs) if param_docs else "    (no parameters)"
-            tools_summary.append(
-                f"- Tool: {name}\n"
-                f"  Description: {tool_def.description}\n"
-                f"  Risk: {tool_def.risk.value}\n"
-                f"  Parameters:\n{params_str}"
+        tool_defs = broker.list_tools()
+        # Bounded catalog: as the tool suite grows, full per-parameter docs would
+        # blow the replan prompt budget. Keep one line per tool while the list is
+        # small; above the budget fall back to names + risk only (signatures are
+        # unchanged from the initial plan, which carries the full catalog).
+        tools_catalog = "\n".join(
+            f"- {name} ({tool_def.risk.value}): {tool_def.description}"
+            for name, tool_def in tool_defs.items()
+        )
+        if len(tools_catalog) > 1500:
+            tools_catalog = (
+                "Tool names and risk only (full parameter docs were in the initial plan):\n"
+                + ", ".join(f"{name} ({td.risk.value})" for name, td in tool_defs.items())
             )
-
-        tools_catalog = "\n".join(tools_summary)
 
         completed_section = "None"
         if completed_step_summaries:

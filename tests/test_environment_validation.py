@@ -197,6 +197,10 @@ def test_13_no_unexpected_application_source():
         "voice",
         "mcp",
         "forge",
+        # Prompt 28: permission levels, reasoning loop, context window, index, proposals.
+        "agent",
+        # Prompt 28 Phase 1: integration catalog and connect flow.
+        "integrations",
         "__pycache__",
     }
     for child in src_dir.iterdir():
