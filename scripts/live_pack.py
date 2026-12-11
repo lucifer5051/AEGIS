@@ -69,10 +69,201 @@ MCP_SCENARIOS: List[Dict[str, str]] = [
 ]
 
 FORGE_SCENARIOS: List[Dict[str, str]] = [
-    {"id": "F1", "goal": "Convert the text 'hello world' to uppercase.", "expect": "HELLO WORLD"},
-    {"id": "F2", "goal": "Count the words in 'one two three four five'.", "expect": "5"},
-    {"id": "F3", "goal": "Convert this CSV to JSON: name,age then ann,30", "expect": "ann"},
+    {"id": "F1", "goal": "Convert the text 'hello world' to uppercase.", "expect": "HELLO WORLD", "args": '{"text": "hello world"}'},
+    {"id": "F2", "goal": "Count the words in 'one two three four five'.", "expect": "5", "args": '{"text": "one two three four five"}'},
+    {"id": "F3", "goal": "Convert this CSV to JSON: name,age then ann,30", "expect": "ann", "args": '{"csv": "name,age\\nann,30"}'},
 ]
+
+DEFAULT_MODEL = "qwen3.5:4b"
+OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+
+
+def runner_unavailable_reason() -> Optional[str]:
+    """Return None when the live local-model runner is usable, else a short reason."""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_BASE_URL}/api/tags", timeout=3.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        return f"Ollama is not reachable at {OLLAMA_BASE_URL} ({type(exc).__name__}: {exc})"
+    names = [str(m.get("name", "")) for m in data.get("models", [])]
+    if not any(n == DEFAULT_MODEL or n.startswith(DEFAULT_MODEL) for n in names):
+        return f"Ollama is running but model '{DEFAULT_MODEL}' is not installed (available: {', '.join(names) or 'none'})"
+    return None
+
+
+def warm_up_model(timeout_seconds: float = 120.0) -> Optional[float]:
+    """Send one tiny generation so the first scenario is not a cold start."""
+    from scripts.gui_reality_check import _build_qwen_gateway
+    from src.gateway.whatsapp_runtime import warm_local_model
+
+    gateway = _build_qwen_gateway(DEFAULT_MODEL, timeout_seconds=timeout_seconds)
+    return warm_local_model(gateway, DEFAULT_MODEL, timeout_seconds=timeout_seconds)
+
+
+def _no_runner_rows(scenarios: List[Dict[str, str]], reps: int, reason: str) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    note = f"Runner unavailable: {reason}. Start `ollama serve` and `ollama pull {DEFAULT_MODEL}`, then re-run."
+    for sc in scenarios:
+        for trial in range(1, reps + 1):
+            rows.append({
+                "id": sc["id"],
+                "trial": trial,
+                "goal": sc["goal"],
+                "outcome": "ERROR_NO_RUNNER",
+                "attempts_used": 0,
+                "validation_failures": [],
+                "elapsed_s": 0.0,
+                "first_error": reason,
+                "notes": note,
+            })
+    return rows
+
+
+def build_real_mcp_runner() -> Callable[[Dict[str, str], int], Dict[str, Any]]:
+    """Real MCP scenario runner: real SageApplication + Windows demo MCP server + live qwen model."""
+    import tempfile
+    from scripts.gui_reality_check import _build_qwen_gateway
+    from src.mcp.registry import MCPRegistry, MCPServerConfig
+    from src.runtime import SageApplication
+
+    gateway = _build_qwen_gateway(DEFAULT_MODEL)
+    demo_server = REPO_ROOT / "examples" / "mcp_demo_server" / "server.py"
+
+    def _run(sc: Dict[str, str], trial: int) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        tmpdir = Path(tempfile.mkdtemp(prefix="sage_live_mcp_"))
+        notes_dir = tmpdir / "notes"
+        notes_dir.mkdir()
+        os.environ["SAGE_DEMO_NOTES_DIR"] = str(notes_dir)
+        registry = MCPRegistry({
+            "demo": MCPServerConfig(
+                name="demo",
+                command=sys.executable,
+                args=[str(demo_server)],
+                env_allow=["SAGE_DEMO_NOTES_DIR"],
+                enabled=True,
+                tools_allow=["notes_add", "notes_list", "clock_now", "calc"],
+                risk_overrides={"notes_list": "LOW", "clock_now": "LOW", "calc": "LOW"},
+            )
+        })
+        app = SageApplication(
+            db_path=tmpdir / "sage.db",
+            model_gateway=gateway,
+            mcp_enabled=True,
+            mcp_registry=registry,
+        )
+        answer = ""
+        state = "ERROR"
+        summaries = ""
+        used_tools: List[str] = []
+        try:
+            app.start()
+            res = app.supervisor.execute_goal(goal_text=sc["goal"], actor="live_pack_owner")
+            record = getattr(res, "task_record", None)
+            if record is None:
+                tasks = app._state_store.list_tasks()
+                record = tasks[-1] if tasks else None
+            for _ in range(8):
+                if record is None:
+                    break
+                record = app._state_store.get_task(record.task_id) or record
+                if record.state.value != "AWAITING_APPROVAL":
+                    break
+                pending = [
+                    s for s in app._state_store.list_task_steps(record.task_id)
+                    if s.state.value == "AWAITING_APPROVAL"
+                ]
+                if not pending:
+                    break
+                for step in pending:
+                    app.supervisor.approve_step(record.task_id, step.step_id, actor="live_pack_owner")
+                res = app.supervisor.resume_task(record.task_id, actor="live_pack_owner")
+                record = app._state_store.get_task(record.task_id) or getattr(res, "task_record", None)
+            state = record.state.value if record is not None else "NO_RECORD"
+            answer = str(getattr(res, "synthesis", "") or "")
+            if record is not None:
+                steps = app._state_store.list_task_steps(record.task_id)
+                summaries = " ".join(str(getattr(s, "result_summary", "") or "") for s in steps)
+                used_tools = [str(getattr(s, "tool_name", "") or "") for s in steps]
+        finally:
+            app.stop()
+
+        note_text = " ".join(
+            p.read_text(encoding="utf-8", errors="ignore")
+            for p in notes_dir.glob("*") if p.is_file()
+        )
+        haystack = " ".join([answer, summaries, note_text]).lower()
+        verified = state == "COMPLETED" and sc["expect"].lower() in haystack
+        return {
+            "id": sc["id"],
+            "trial": trial,
+            "goal": sc["goal"],
+            "outcome": "SUCCESS" if verified else ("FAILED" if state == "COMPLETED" else state),
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+            "steps": len(used_tools),
+            "tools": used_tools,
+            "notes": (
+                f"expect='{sc['expect']}' verified={verified}; answer={answer[:300]!r}"
+            ),
+        }
+
+    return _run
+
+
+def build_real_forge_runner() -> Callable[[Dict[str, str], int], Dict[str, Any]]:
+    """Real Skill Forge runner: live qwen model through ForgeOrchestrator + sandbox verification."""
+    from scripts.gui_reality_check import _build_qwen_gateway
+    from src.forge.forge import ForgeOrchestrator
+    from src.forge.sandbox import run_in_sandbox
+
+    gateway = _build_qwen_gateway(DEFAULT_MODEL)
+    orchestrator = ForgeOrchestrator(model_gateway=gateway)
+
+    def _run(sc: Dict[str, str], trial: int) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        try:
+            outcome = orchestrator.forge_for_task(sc["goal"], existing_tools=[])
+        except Exception as exc:
+            return {
+                "id": sc["id"], "trial": trial, "goal": sc["goal"], "outcome": "ERROR",
+                "attempts_used": 0, "validation_failures": [], "first_error": f"{type(exc).__name__}: {exc}",
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+            }
+        failures = [
+            f"{a.stage}: {a.error}" for a in outcome.attempts
+            if a.stage in ("spec_parse", "validate", "sandbox_test")
+        ]
+        first_error = failures[0] if failures else ("" if outcome.success else outcome.summary[:300])
+        verified = False
+        if outcome.success and outcome.spec is not None:
+            try:
+                args = json.loads(sc.get("args", "{}"))
+                result = run_in_sandbox(outcome.spec.code, args)
+                verified = sc["expect"].lower() in json.dumps(result, default=str).lower()
+            except Exception as exc:
+                first_error = f"verification: {type(exc).__name__}: {exc}"
+        if outcome.success and verified:
+            verdict = "SUCCESS"
+        elif outcome.success:
+            verdict = "UNVERIFIED"
+        else:
+            verdict = "FAILED"
+        return {
+            "id": sc["id"],
+            "trial": trial,
+            "goal": sc["goal"],
+            "outcome": verdict,
+            "attempts_used": len(outcome.attempts) + 1 if outcome.success else len(outcome.attempts),
+            "validation_failures": failures,
+            "first_error": first_error,
+            "notes": outcome.summary[:300],
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+        }
+
+    return _run
+
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -83,6 +274,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--mcp", action="store_true", help="Run M1-M3 real-model MCP scenarios (3 reps each) + doctor.")
     p.add_argument("--forge", action="store_true", help="Run F1-F3 real-model Skill Forge scenarios (3 reps each).")
     p.add_argument("--all", action="store_true", help="Run --gui, --ui, --eval, --mcp, and --forge.")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Build the report with fake MCP/Forge runners (no model, no services).",
+    )
     p.add_argument(
         "--skip-selftest-failure",
         default="false",
@@ -162,27 +358,49 @@ def run_self_test(
     return {"ok": all_ok, "facts": facts, "checks": checks, "instructions": instructions}
 
 
+def _dry_run_row(scenario: Dict[str, str], trial: int, *, endpoint: str) -> Dict[str, Any]:
+    return {
+        "id": scenario["id"],
+        "trial": trial,
+        "goal": scenario["goal"],
+        "outcome": "SUCCESS",
+        "elapsed_s": 0.0,
+        "attempts_used": 0,
+        "validation_failures": [],
+        "first_error": "",
+        "notes": f"runner=dry_run endpoint={endpoint} expect='{scenario['expect']}'",
+    }
+
+
 def run_mcp_scenarios(
     *,
     runner: Optional[Callable[[Dict[str, str], int], Dict[str, Any]]] = None,
     reps: int = 3,
+    dry_run: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Run M1-M3 MCP scenarios (3 reps each by default)."""
+    """Run M1-M3 MCP scenarios (3 reps each) through the real application + live model.
+
+    Without a runner the real runner is built; when the local model runtime is
+    unavailable every row is ERROR_NO_RUNNER -- never a silent skip.
+    """
+    if dry_run and runner is None:
+        return [_dry_run_row(sc, trial, endpoint="mcp") for sc in MCP_SCENARIOS for trial in range(1, reps + 1)]
+    if runner is None:
+        reason = runner_unavailable_reason()
+        if reason is None:
+            try:
+                runner = build_real_mcp_runner()
+            except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+        if reason is not None:
+            return _no_runner_rows(MCP_SCENARIOS, reps, reason)
+    assert runner is not None
     results: List[Dict[str, Any]] = []
     for sc in MCP_SCENARIOS:
         for trial in range(1, reps + 1):
-            if runner is not None:
-                results.append(runner(sc, trial))
-            else:
-                t0 = time.perf_counter()
-                results.append({
-                    "id": sc["id"],
-                    "trial": trial,
-                    "goal": sc["goal"],
-                    "outcome": "SKIPPED_OFFLINE",
-                    "elapsed_s": round(time.perf_counter() - t0, 2),
-                    "notes": "Requires live Ollama qwen3.5:4b runtime.",
-                })
+            row = runner(sc, trial)
+            row.setdefault("goal", sc["goal"])
+            results.append(row)
     return results
 
 
@@ -190,41 +408,52 @@ def run_forge_scenarios(
     *,
     runner: Optional[Callable[[Dict[str, str], int], Dict[str, Any]]] = None,
     reps: int = 3,
+    dry_run: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Run F1-F3 Skill Forge scenarios (3 reps each by default)."""
+    """Run F1-F3 Skill Forge scenarios (3 reps each) through the real ForgeOrchestrator."""
+    if dry_run and runner is None:
+        return [_dry_run_row(sc, trial, endpoint="forge") for sc in FORGE_SCENARIOS for trial in range(1, reps + 1)]
+    if runner is None:
+        reason = runner_unavailable_reason()
+        if reason is None:
+            try:
+                runner = build_real_forge_runner()
+            except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+        if reason is not None:
+            return _no_runner_rows(FORGE_SCENARIOS, reps, reason)
+    assert runner is not None
     results: List[Dict[str, Any]] = []
     for sc in FORGE_SCENARIOS:
         for trial in range(1, reps + 1):
-            if runner is not None:
-                results.append(runner(sc, trial))
-            else:
-                t0 = time.perf_counter()
-                results.append({
-                    "id": sc["id"],
-                    "trial": trial,
-                    "goal": sc["goal"],
-                    "outcome": "SKIPPED_OFFLINE",
-                    "attempts_used": 0,
-                    "validation_failures": [],
-                    "elapsed_s": round(time.perf_counter() - t0, 2),
-                    "first_error": "",
-                })
+            row = runner(sc, trial)
+            row.setdefault("goal", sc["goal"])
+            results.append(row)
     return results
 
 
 def render_live_pack_report(report: Dict[str, Any]) -> str:
     """Render a sanitised markdown report for docs/LIVE_PACK_REPORT.md."""
-    lines = [
+    lines: List[str] = []
+    lines.extend([
         "# SAGE Live Pack Report",
         "",
         f"- **Timestamp (UTC):** {report.get('timestamp_utc', '')}",
         f"- **Self-test:** {'PASS' if report.get('self_test', {}).get('ok') else 'FAIL'}",
         "",
+        "## Self-Test Checks",
+        "",
+    ])
+    for name, check in (report.get("self_test", {}).get("checks") or {}).items():
+        detail = check.get("error") or _sanitise(json.dumps(check))[:200]
+        lines.append(f"- {name}: **{'PASS' if check.get('ok') else 'FAIL'}** -- {detail}")
+    lines.extend([
+        "",
         "## GUI Scenarios",
         "",
         "| Scenario | Trial | Outcome | Total (s) | Steps | Calls | Mean Latency (ms) | Notes |",
         "|---|---:|---|---:|---:|---:|---:|---|",
-    ]
+    ])
     for g in report.get("gui_results", []):
         lines.append(
             f"| {g.get('id')} | {g.get('trial')} | {g.get('outcome')} | {g.get('total_s')} | "
@@ -250,6 +479,17 @@ def render_live_pack_report(report: Dict[str, Any]) -> str:
             f"| {m.get('id')} | {m.get('trial')} | {m.get('outcome')} | {m.get('elapsed_s')} | "
             f"{_sanitise(str(m.get('notes', '')))} |"
         )
+    mcp_res = report.get("mcp_results") or []
+    if mcp_res:
+        mcp_passed = sum(1 for m in mcp_res if m.get("outcome") == "SUCCESS")
+        mcp_rate = round(100.0 * mcp_passed / len(mcp_res), 1)
+        runner_errors = sum(1 for m in mcp_res if m.get("outcome") == "ERROR_NO_RUNNER")
+        lines.extend([
+            "",
+            f"- **MCP success rate:** {mcp_passed}/{len(mcp_res)} ({mcp_rate}%)",
+        ])
+        if runner_errors:
+            lines.append(f"- **Runner errors:** {runner_errors} scenario rows could not run (see notes).")
     doc = report.get("doctor_snapshot")
     if isinstance(doc, dict):
         lines.extend(["", "## Doctor Snapshot", "", f"- **Overall:** {doc.get('status', 'UNKNOWN')}"])
@@ -285,11 +525,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_forge = args.forge or args.all
 
     st = run_self_test()
+    checks = st.get("checks") or {}
+    failing = [name for name, check in checks.items() if not check.get("ok")]
+    if st["ok"]:
+        print("SELF-TEST: OK")
+    else:
+        print(f"SELF-TEST: FAIL ({', '.join(failing)})")
     print("Self-test:", json.dumps(_sanitise(json.dumps(st)), indent=2))
     if not st["ok"] and args.skip_selftest_failure != "true":
         for msg in st["instructions"]:
             print("FIX:", msg)
         return 1
+
+    if (run_mcp or run_forge) and not args.dry_run:
+        print("Model warm-up: sending a tiny generation (timeout 120s)...", flush=True)
+        try:
+            warm_up_model(timeout_seconds=120.0)
+            print("Model warm-up: OK")
+        except Exception as exc:
+            print(f"Model warm-up: WARNING ({type(exc).__name__}: {exc})")
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     report: Dict[str, Any] = {
@@ -324,11 +578,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if run_mcp:
         from src.cli import run_doctor
 
-        report["mcp_results"] = run_mcp_scenarios(reps=3)
+        report["mcp_results"] = run_mcp_scenarios(reps=3, dry_run=args.dry_run)
         report["doctor_snapshot"] = run_doctor(quick=True)
 
     if run_forge:
-        report["forge_results"] = run_forge_scenarios(reps=3)
+        report["forge_results"] = run_forge_scenarios(reps=3, dry_run=args.dry_run)
 
     out_dir = REPO_ROOT / "live_pack_results"
     out_dir.mkdir(exist_ok=True)
