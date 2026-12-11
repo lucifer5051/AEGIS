@@ -242,8 +242,10 @@ def execute_guarded_desktop_tool(
 
             if target_tool == "windows.shortcut":
                 policy.validate_shortcut(str(args.get("keys", "")))
+                policy.validate_document_safety(fg_proc, fg_title, keys=str(args.get("keys", "")))
             elif target_tool == "windows.type":
                 policy.validate_type_action(str(args.get("text", "")), fg_proc, fg_title)
+                policy.validate_document_safety(fg_proc, fg_title)
         elif target_tool in ("windows.snapshot", "windows.screenshot", "windows.get_text"):
             fg_proc, fg_title = _query_foreground(
                 client, policy, foreground_observer=foreground_observer, hwnd_resolver=hwnd_resolver
@@ -286,6 +288,7 @@ def register_desktop_tools(
     client: WindowsMCPClient,
     policy: WindowsDesktopToolPolicy,
     foreground_observer: Optional[Callable[[], tuple[str, str]]] = None,
+    new_document_callback: Optional[Callable[[], Any]] = None,
 ) -> List[ToolDefinition]:
     """Register authorized Windows desktop automation tools into the SAGE ToolBroker.
 
@@ -347,6 +350,16 @@ def register_desktop_tools(
                     auditor=auditor,
                     foreground_observer=foreground_observer,
                 )
+                if (
+                    target_tool == "windows.launch_app"
+                    and new_document_callback is not None
+                    and policy.launches_notepad(args.get("app_name"))
+                ):
+                    # A restored Notepad session may show a user's document.
+                    try:
+                        new_document_callback()
+                    except Exception:  # pragma: no cover - defensive
+                        logger.debug("new_document after launch failed", exc_info=True)
                 return policy.format_compact_desktop_observation(
                     res, foreground_process=fg_proc, window_title=fg_title
                 )

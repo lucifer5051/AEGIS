@@ -122,6 +122,9 @@ class Supervisor:
         self._authority = trust_authority
         self._tools = tool_broker
         self._auto_observation = AutoObservationService(tool_broker)
+        #: Called at the start of every goal so per-task desktop scopes (e.g. the
+        #: set of documents SAGE created) are reset.
+        self.on_goal_start: Optional[Callable[[], None]] = None
         self._decision = fast_decision
         self._model_gateway = model_gateway
         self._reasoning_provider = reasoning_provider
@@ -295,6 +298,16 @@ class Supervisor:
                 type(exc).__name__,
             )
             return None
+
+    def _begin_goal_scope(self) -> None:
+        """Reset per-goal desktop scopes (e.g. documents SAGE created)."""
+        hook = getattr(self, "on_goal_start", None)
+        if hook is None:
+            return
+        try:
+            hook()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("Goal-start hook failed: %s", type(exc).__name__)
 
     def _append_auto_observation(self, context_ir: ContextIR, line: str) -> ContextIR:
         """Return a ContextIR whose planner prompt carries *line* as an observation."""
@@ -1174,7 +1187,6 @@ class Supervisor:
         USER GOAL → CONTEXT (ContextIR) → LOCAL REASONING → VALIDATED PLAN
             → SUPERVISOR → TRUST CORE → TOOL BROKER → OBSERVATION
             → VERIFICATION → BOUNDED REPLAN / RETRY → SYNTHESIS → USER RESULT
-
         Args:
             goal_text:    Natural language user goal.
             actor:        Responsible identity for capability issuance.
@@ -1209,6 +1221,7 @@ class Supervisor:
                 )
 
         t_start = time.perf_counter()
+        self._begin_goal_scope()
 
         # Resolve effective configuration & apply profile bounds
         effective_cfg = None

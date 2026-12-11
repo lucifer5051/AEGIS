@@ -412,9 +412,11 @@ class ToolBroker:
         try:
             raw_output = handler(validated_args, scope)
         except Exception as exc:
-            raise ToolExecutionError(
-                f"Inline handler for '{defn.name}' raised {type(exc).__name__}."
-            ) from exc
+            hint = getattr(exc, "policy_hint", None)
+            message = f"Inline handler for '{defn.name}' raised {type(exc).__name__}."
+            if isinstance(hint, str) and hint.strip():
+                message = f"{message} {hint.strip()}"
+            raise ToolExecutionError(message) from exc
 
         sanitized = sanitize_output(str(raw_output))
         return ToolResult.success(tool_name=defn.name, output=sanitized)

@@ -230,12 +230,17 @@ class SageApplication:
             if isinstance(self._desktop_client, DesktopObserverClient):
                 adapter = DesktopActionAdapter(client=self._desktop_client, policy=policy)
                 register_desktop_action_tools(self._tool_broker, adapter, policy)
-            else:
-                register_desktop_tools(self._tool_broker, self._desktop_client, policy)
             self._deterministic_desktop_tools = DeterministicDesktopTools(
                 client=self._desktop_client,
                 policy=policy,
             )
+            if not isinstance(self._desktop_client, DesktopObserverClient):
+                register_desktop_tools(
+                    self._tool_broker,
+                    self._desktop_client,
+                    policy,
+                    new_document_callback=self._deterministic_desktop_tools.new_document,
+                )
             register_deterministic_desktop_tools(
                 self._tool_broker, self._deterministic_desktop_tools
             )
@@ -294,6 +299,8 @@ class SageApplication:
         else:
             self._forge_enabled = True
         self._supervisor._forge_enabled = self._forge_enabled
+        if self._desktop_policy is not None:
+            self._supervisor.on_goal_start = self._desktop_policy.begin_task
         self._forge_startup_report: Dict[str, Any] = {"loaded": [], "skipped": []}
 
         def _local_research(q: str) -> str:

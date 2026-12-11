@@ -32,12 +32,15 @@ from src.desktop.policy import (
     DESKTOP_EDITOR_DENIED,
     DESKTOP_EXTENSION_DENIED,
     DESKTOP_LAUNCH_FAILED,
+    DESKTOP_NEW_DOCUMENT_FAILED,
+    DESKTOP_NOT_NOTEPAD,
     DESKTOP_OVERWRITE_DENIED,
     DESKTOP_SAVE_AS_TIMEOUT,
     DESKTOP_SAVE_VERIFY_FAILED,
     DESKTOP_SOURCE_MISSING,
     DESKTOP_WINDOW_TIMEOUT,
     WindowsDesktopToolPolicy,
+    is_untitled_document_title,
 )
 from src.tools.models import ParamType, ToolDefinition, ToolParameterSchema
 from src.trust.capability import ActionRisk, ResourceScope
@@ -46,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 SAVE_DOCUMENT_AS_TOOL = "windows.save_document_as"
 OPEN_LOCAL_FILE_TOOL = "windows.open_local_file"
+NEW_DOCUMENT_TOOL = "windows.new_document"
 
 SAVE_EXTENSIONS: Tuple[str, ...] = (".txt", ".md", ".csv", ".json", ".log")
 OPEN_EXTENSIONS: Tuple[str, ...] = (".html", ".htm", ".txt", ".md", ".pdf", ".png", ".jpg")
@@ -63,6 +67,8 @@ SAVE_VERIFY_TIMEOUT_SECONDS = 3.0
 OVERWRITE_DIALOG_TIMEOUT_SECONDS = 1.5
 OPEN_WINDOW_TIMEOUT_SECONDS = 8.0
 POLL_INTERVAL_SECONDS = 0.2
+NEW_DOCUMENT_ATTEMPTS = 2
+NEW_DOCUMENT_VERIFY_TIMEOUT_SECONDS = 2.5
 
 _SAVE_AS_TITLES = ("save as", "save as...")
 _OVERWRITE_TITLES = ("confirm save as", "overwrite file", "file already exists")
@@ -181,8 +187,50 @@ class DeterministicDesktopTools:
                 )
             self._sleep(POLL_INTERVAL_SECONDS)
 
-    # -- windows.save_document_as ---------------------------------------
+    # -- windows.new_document -------------------------------------------
 
+    def new_document(self) -> Dict[str, Any]:
+        """Open a new unsaved Notepad document (Ctrl+N) without closing anything.
+
+        Windows 11 Notepad restores the previous session, so a freshly launched
+        window can show a *user* document.  This macro is the only way SAGE gets
+        a writable buffer, and it verifies the title through the OS foreground
+        observer before returning.
+        """
+        proc, title = self._foreground()
+        self._policy.validate_foreground(proc)
+        if (proc or "").strip().lower() not in EDITOR_PROCESSES:
+            raise DesktopSecurityError(
+                "A new document can only be created in an allowlisted editor window.",
+                reason_code=DESKTOP_NOT_NOTEPAD,
+            )
+        if is_untitled_document_title(title):
+            return {"new_document": True, "title": title, "process": proc}
+
+        for _attempt in range(NEW_DOCUMENT_ATTEMPTS):
+            self._call("windows.shortcut", {"keys": "ctrl+n"})
+            if self._wait_for_untitled(NEW_DOCUMENT_VERIFY_TIMEOUT_SECONDS):
+                proc, title = self._foreground()
+                return {"new_document": True, "title": title, "process": proc}
+
+        raise DesktopSecurityError(
+            "The editor did not show a new unsaved document after Ctrl+N. Do not "
+            "type into the existing window; ask the owner to close the document or "
+            "start Notepad with a new session.",
+            reason_code=DESKTOP_NEW_DOCUMENT_FAILED,
+        )
+
+    def _wait_for_untitled(self, timeout: float) -> bool:
+        deadline = self._clock() + timeout
+        while True:
+            _proc, title = self._foreground()
+            if is_untitled_document_title(title):
+                return True
+            if self._clock() >= deadline:
+                return False
+            self._sleep(POLL_INTERVAL_SECONDS)
+
+    # -- windows.save_document_as ---------------------------------------
     def save_document_as(self, path: str, *, overwrite: bool = False) -> Dict[str, Any]:
         target = self._policy.validate_workspace_path(path, extensions=SAVE_EXTENSIONS)
 
@@ -214,6 +262,8 @@ class DeterministicDesktopTools:
         self._confirm_or_refuse_overwrite(overwrite)
 
         size = self._wait_for_file(target)
+        # From now on this document belongs to SAGE in this task and may be typed into.
+        self._policy.mark_sage_document(target.name)
         return {"saved": True, "path": str(target), "bytes": size}
 
     def _confirm_or_refuse_overwrite(self, overwrite: bool) -> None:
@@ -323,6 +373,13 @@ def describe_open_preview(arguments: Dict[str, Any]) -> str:
     return f"Open local file: {path} using {app} ({executable})"
 
 
+def describe_new_document_preview(arguments: Dict[str, Any]) -> str:
+    return (
+        "Open a new unsaved document in the foreground editor with Ctrl+N and "
+        "verify its title is 'Untitled'. Nothing is closed or saved."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Tool definitions and registration
 # ---------------------------------------------------------------------------
@@ -393,7 +450,22 @@ def build_tool_definitions(
         timeout_seconds=30.0,
     )
 
-    return [save_def, open_def]
+    new_document_def = ToolDefinition(
+        name=NEW_DOCUMENT_TOOL,
+        action_name="desktop.interact",
+        risk=ActionRisk.MEDIUM,
+        description=(
+            "Open a new unsaved document in the foreground Notepad window with "
+            "Ctrl+N and verify that the window title starts with 'Untitled'. Use "
+            "this before windows.type when Notepad shows a named document SAGE "
+            "did not create; it never closes or saves anything."
+        ),
+        parameters=[],
+        scope=scope,
+        timeout_seconds=20.0,
+    )
+
+    return [save_def, open_def, new_document_def]
 
 
 def register_deterministic_desktop_tools(
@@ -420,6 +492,12 @@ def register_deterministic_desktop_tools(
                 return json.dumps(result, sort_keys=True)
 
             handler = save_handler
+        elif definition.name == NEW_DOCUMENT_TOOL:
+
+            def new_document_handler(_args: Dict[str, Any], _scope: ResourceScope) -> str:
+                return json.dumps(tools.new_document(), sort_keys=True)
+
+            handler = new_document_handler
         else:
 
             def open_handler(args: Dict[str, Any], _scope: ResourceScope) -> str:
@@ -439,11 +517,13 @@ def register_deterministic_desktop_tools(
 
 __all__ = [
     "DeterministicDesktopTools",
+    "NEW_DOCUMENT_TOOL",
     "OPEN_EXTENSIONS",
     "OPEN_LOCAL_FILE_TOOL",
     "SAVE_DOCUMENT_AS_TOOL",
     "SAVE_EXTENSIONS",
     "build_tool_definitions",
+    "describe_new_document_preview",
     "describe_open_preview",
     "describe_save_preview",
     "register_deterministic_desktop_tools",

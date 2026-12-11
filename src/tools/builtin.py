@@ -251,6 +251,10 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
         from src.desktop.deterministic_tools import describe_open_preview
 
         return describe_open_preview(args)
+    if tname == "windows.new_document":
+        from src.desktop.deterministic_tools import describe_new_document_preview
+
+        return describe_new_document_preview(args)
     if tname == "forge_install":
         sname = _sanitize_preview_text(str(args.get("name", "")), 50)
         desc = _sanitize_preview_text(str(args.get("description", "")), 160)

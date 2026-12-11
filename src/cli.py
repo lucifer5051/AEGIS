@@ -632,6 +632,14 @@ def run_doctor(quick: bool = False, root_dir: Path | None = None, app: object | 
     wmcp = shutil.which("windows-mcp")
     add("windows_mcp", "OK" if wmcp else "WARN", wmcp or "windows-mcp not on PATH")
 
+    # 8b. notepad_session_hint (text hint only; SAGE never reads Notepad settings)
+    add(
+        "notepad_session_hint",
+        "WARN",
+        'Set Notepad to "Start a new session and discard unsaved changes" so a '
+        "launched window never restores one of your documents.",
+    )
+
     # 9. mcp_registry
     try:
         if app is not None and hasattr(app, "mcp_status"):
