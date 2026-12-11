@@ -29,6 +29,29 @@ def _tokenize(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9_]+", text.lower()))
 
 
+#: Natural-language phrases a tool is known by. Owner-tunable, deterministic:
+#: each matching phrase adds a fixed bonus so the intended tool outranks
+#: generic neighbours (``file_write``, ``windows.type``) for the same wording.
+TOOL_INTENT_HINTS: Mapping[str, Tuple[str, ...]] = {
+    "windows.save_document_as": (
+        "save it as",
+        "save the file",
+        "save as",
+        "save that as",
+        "save the document",
+    ),
+    "windows.open_local_file": (
+        "open the file in the browser",
+        "open in the browser",
+        "open page",
+        "open the page",
+        "open the file",
+    ),
+}
+
+_INTENT_HINT_BONUS = 40.0
+
+
 class ToolDiscoveryService:
     """Deterministic tool discovery and context reduction service."""
 
@@ -134,6 +157,11 @@ class ToolDiscoveryService:
             score += 100.0
         elif tool_name_lower in intent_lower:
             score += 50.0
+
+        # Declared natural-language phrases ("save it as", "open page.html", ...)
+        for phrase in TOOL_INTENT_HINTS.get(tool_name_lower, ()):
+            if phrase in intent_lower:
+                score += _INTENT_HINT_BONUS
 
         # Action name match
         if tool.action_name and tool.action_name.lower() in intent_lower:

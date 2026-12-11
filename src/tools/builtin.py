@@ -243,6 +243,14 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
     if tname == "windows.launch_app":
         app = str(args.get("app_name") or args.get("application") or "")
         return f"windows.launch_app app={_sanitize_preview_text(app, 120)}"
+    if tname == "windows.save_document_as":
+        from src.desktop.deterministic_tools import describe_save_preview
+
+        return describe_save_preview(args)
+    if tname == "windows.open_local_file":
+        from src.desktop.deterministic_tools import describe_open_preview
+
+        return describe_open_preview(args)
     if tname == "forge_install":
         sname = _sanitize_preview_text(str(args.get("name", "")), 50)
         desc = _sanitize_preview_text(str(args.get("description", "")), 160)

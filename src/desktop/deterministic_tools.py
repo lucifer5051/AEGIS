@@ -1,0 +1,450 @@
+"""SAGE Windows Desktop Automation -- Deterministic File Tools.
+
+Two narrow, guard-backed desktop tools that replace free-form keystroke
+planning with a fixed macro:
+
+* ``windows.save_document_as(path)`` -- save the active Notepad document to an
+  absolute path inside the configured workspace roots.
+* ``windows.open_local_file(path, app="browser")`` -- open a local file with an
+  allowlisted executable (Microsoft Edge by default) without a shell.
+
+Both tools reuse the existing guarded desktop client
+(``execute_guarded_desktop_tool``), the desktop allowlists and the ToolBroker's
+registration / approval machinery.  Nothing here bypasses the guards.
+
+Invariant: typed text (the save path) and file contents are never logged.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from src.desktop.broker_integration import execute_guarded_desktop_tool
+from src.desktop.errors import DesktopSecurityError
+from src.desktop.policy import (
+    DESKTOP_EDITOR_DENIED,
+    DESKTOP_EXTENSION_DENIED,
+    DESKTOP_LAUNCH_FAILED,
+    DESKTOP_OVERWRITE_DENIED,
+    DESKTOP_SAVE_AS_TIMEOUT,
+    DESKTOP_SAVE_VERIFY_FAILED,
+    DESKTOP_SOURCE_MISSING,
+    DESKTOP_WINDOW_TIMEOUT,
+    WindowsDesktopToolPolicy,
+)
+from src.tools.models import ParamType, ToolDefinition, ToolParameterSchema
+from src.trust.capability import ActionRisk, ResourceScope
+
+logger = logging.getLogger(__name__)
+
+SAVE_DOCUMENT_AS_TOOL = "windows.save_document_as"
+OPEN_LOCAL_FILE_TOOL = "windows.open_local_file"
+
+SAVE_EXTENSIONS: Tuple[str, ...] = (".txt", ".md", ".csv", ".json", ".log")
+OPEN_EXTENSIONS: Tuple[str, ...] = (".html", ".htm", ".txt", ".md", ".pdf", ".png", ".jpg")
+
+# Only these foreground processes may be driven by the save macro.
+EDITOR_PROCESSES: frozenset = frozenset({"notepad.exe"})
+
+OPEN_APP_EXECUTABLES: Dict[str, str] = {
+    "browser": "msedge.exe",
+    "notepad": "notepad.exe",
+}
+
+SAVE_AS_DIALOG_TIMEOUT_SECONDS = 5.0
+SAVE_VERIFY_TIMEOUT_SECONDS = 3.0
+OVERWRITE_DIALOG_TIMEOUT_SECONDS = 1.5
+OPEN_WINDOW_TIMEOUT_SECONDS = 8.0
+POLL_INTERVAL_SECONDS = 0.2
+
+_SAVE_AS_TITLES = ("save as", "save as...")
+_OVERWRITE_TITLES = ("confirm save as", "overwrite file", "file already exists")
+
+
+# ---------------------------------------------------------------------------
+# Executable resolution (no shell, allowlisted names only)
+# ---------------------------------------------------------------------------
+
+
+def _default_executable_resolver(executable: str) -> Optional[str]:
+    """Resolve an allowlisted executable name to a concrete path, or None."""
+    found = shutil.which(executable)
+    if found:
+        return found
+    candidates = [
+        Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Microsoft" / "Edge" / "Application",
+        Path(os.environ.get("PROGRAMFILES", "")) / "Microsoft" / "Edge" / "Application",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "Application",
+    ]
+    for directory in candidates:
+        if not str(directory):
+            continue
+        candidate = directory / executable
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _default_launcher(executable_path: str, path: str) -> None:
+    """Start an allowlisted executable with one file argument, no shell."""
+    subprocess.Popen(  # noqa: S603 - fixed argv, shell disabled, allowlisted exe
+        [executable_path, path],
+        shell=False,
+        close_fds=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _read_foreground(
+    client: Any,
+    policy: WindowsDesktopToolPolicy,
+    foreground_observer: Optional[Callable[[], Tuple[str, str]]],
+) -> Tuple[str, str]:
+    """Return (process, window_title) for the current foreground window."""
+    if foreground_observer is not None:
+        return foreground_observer()
+    getter = getattr(client, "get_foreground_window", None)
+    if callable(getter):
+        try:
+            return policy.extract_foreground_from_snapshot(getter())
+        except Exception:  # pragma: no cover - defensive
+            return "unknown", ""
+    return "unknown", ""
+
+
+class DeterministicDesktopTools:
+    """Fixed-order desktop macros enforced by the guarded desktop client."""
+
+    def __init__(
+        self,
+        client: Any,
+        policy: WindowsDesktopToolPolicy,
+        *,
+        foreground_observer: Optional[Callable[[], Tuple[str, str]]] = None,
+        launcher: Optional[Callable[[str, str], None]] = None,
+        executable_resolver: Optional[Callable[[str], Optional[str]]] = None,
+        clock: Optional[Callable[[], float]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
+        auditor: Optional[Any] = None,
+    ) -> None:
+        self._client = client
+        self._policy = policy
+        self._foreground_observer = foreground_observer
+        self._launcher = launcher or _default_launcher
+        self._executable_resolver = executable_resolver or _default_executable_resolver
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
+        self._auditor = auditor
+
+    # -- helpers ---------------------------------------------------------
+
+    def _call(self, tool: str, args: Dict[str, Any]) -> Any:
+        result, _proc, _title = execute_guarded_desktop_tool(
+            self._client,
+            self._policy,
+            tool,
+            args,
+            auditor=self._auditor,
+            foreground_observer=self._foreground_observer,
+        )
+        return result
+
+    def _foreground(self) -> Tuple[str, str]:
+        return _read_foreground(self._client, self._policy, self._foreground_observer)
+
+    def _wait_for_title(
+        self,
+        titles: Tuple[str, ...],
+        timeout: float,
+        *,
+        timeout_code: str,
+    ) -> Tuple[str, str]:
+        """Poll the foreground window until its title contains one of *titles*."""
+        deadline = self._clock() + timeout
+        while True:
+            proc, title = self._foreground()
+            lowered = (title or "").strip().lower()
+            if any(marker in lowered for marker in titles):
+                return proc, title
+            if self._clock() >= deadline:
+                raise DesktopSecurityError(
+                    "Timed out waiting for the expected window.",
+                    reason_code=timeout_code,
+                )
+            self._sleep(POLL_INTERVAL_SECONDS)
+
+    # -- windows.save_document_as ---------------------------------------
+
+    def save_document_as(self, path: str, *, overwrite: bool = False) -> Dict[str, Any]:
+        target = self._policy.validate_workspace_path(path, extensions=SAVE_EXTENSIONS)
+
+        foreground_proc, _title = self._foreground()
+        self._policy.validate_foreground(foreground_proc)
+        if (foreground_proc or "").strip().lower() not in EDITOR_PROCESSES:
+            raise DesktopSecurityError(
+                "Save As is only allowed from an allowlisted editor window.",
+                reason_code=DESKTOP_EDITOR_DENIED,
+            )
+
+        already_exists = target.exists()
+        if already_exists and not overwrite:
+            raise DesktopSecurityError(
+                "Target file already exists and overwrite was not approved.",
+                reason_code=DESKTOP_OVERWRITE_DENIED,
+            )
+
+        self._call("windows.shortcut", {"keys": "ctrl+shift+s"})
+        self._wait_for_title(
+            _SAVE_AS_TITLES,
+            SAVE_AS_DIALOG_TIMEOUT_SECONDS,
+            timeout_code=DESKTOP_SAVE_AS_TIMEOUT,
+        )
+
+        self._call("windows.type", {"text": str(target)})
+        self._call("windows.shortcut", {"keys": "enter"})
+
+        self._confirm_or_refuse_overwrite(overwrite)
+
+        size = self._wait_for_file(target)
+        return {"saved": True, "path": str(target), "bytes": size}
+
+    def _confirm_or_refuse_overwrite(self, overwrite: bool) -> None:
+        """Handle a possible "Confirm Save As" overwrite dialog."""
+        deadline = self._clock() + OVERWRITE_DIALOG_TIMEOUT_SECONDS
+        while True:
+            _proc, title = self._foreground()
+            lowered = (title or "").strip().lower()
+            if any(marker in lowered for marker in _OVERWRITE_TITLES):
+                if not overwrite:
+                    self._call("windows.shortcut", {"keys": "escape"})
+                    raise DesktopSecurityError(
+                        "Overwrite confirmation was shown but overwrite was not approved.",
+                        reason_code=DESKTOP_OVERWRITE_DENIED,
+                    )
+                self._call("windows.shortcut", {"keys": "enter"})
+                return
+            if self._clock() >= deadline:
+                return
+            self._sleep(POLL_INTERVAL_SECONDS)
+
+    def _wait_for_file(self, target: Path) -> int:
+        deadline = self._clock() + SAVE_VERIFY_TIMEOUT_SECONDS
+        while True:
+            try:
+                size = target.stat().st_size
+            except OSError:
+                size = 0
+            if size > 0:
+                return size
+            if self._clock() >= deadline:
+                raise DesktopSecurityError(
+                    "Saved file was not found or is empty.",
+                    reason_code=DESKTOP_SAVE_VERIFY_FAILED,
+                )
+            self._sleep(POLL_INTERVAL_SECONDS)
+
+    # -- windows.open_local_file ----------------------------------------
+
+    def open_local_file(self, path: str, app: str = "browser") -> Dict[str, Any]:
+        target = self._policy.validate_workspace_path(path, extensions=OPEN_EXTENSIONS)
+        if not target.is_file():
+            raise DesktopSecurityError(
+                "Local file does not exist.", reason_code=DESKTOP_SOURCE_MISSING
+            )
+
+        app_key = (app or "browser").strip().lower()
+        executable = OPEN_APP_EXECUTABLES.get(app_key)
+        if executable is None:
+            raise DesktopSecurityError(
+                "Unsupported application for opening local files.",
+                reason_code=DESKTOP_EXTENSION_DENIED,
+            )
+        # Fail closed unless the executable is on the desktop allowlist.
+        executable = self._policy.validate_application_launch(executable)
+
+        resolved = self._executable_resolver(executable)
+        if not resolved:
+            raise DesktopSecurityError(
+                "Allowlisted executable could not be located.",
+                reason_code=DESKTOP_LAUNCH_FAILED,
+            )
+
+        try:
+            self._launcher(resolved, str(target))
+        except OSError as exc:
+            raise DesktopSecurityError(
+                "Launching the application failed.",
+                reason_code=DESKTOP_LAUNCH_FAILED,
+            ) from exc
+
+        process, title = self._wait_for_launched_window(executable)
+        return {"title": title, "process": process}
+
+    def _wait_for_launched_window(self, executable: str) -> Tuple[str, str]:
+        expected = (executable or "").strip().lower()
+        deadline = self._clock() + OPEN_WINDOW_TIMEOUT_SECONDS
+        while True:
+            proc, title = self._foreground()
+            proc_name = (proc or "").strip().lower()
+            if title.strip() and (proc_name == expected or expected in proc_name):
+                return proc, title
+            if self._clock() >= deadline:
+                raise DesktopSecurityError(
+                    "Timed out waiting for the launched window.",
+                    reason_code=DESKTOP_WINDOW_TIMEOUT,
+                )
+            self._sleep(POLL_INTERVAL_SECONDS)
+
+
+# ---------------------------------------------------------------------------
+# Approval previews
+# ---------------------------------------------------------------------------
+
+
+def describe_save_preview(arguments: Dict[str, Any]) -> str:
+    path = str(arguments.get("path", "")).strip() or "<missing path>"
+    overwrite = bool(arguments.get("overwrite", False))
+    suffix = " (overwrites existing file)" if overwrite else ""
+    return f"Save the active Notepad document as: {path}{suffix}"
+
+
+def describe_open_preview(arguments: Dict[str, Any]) -> str:
+    path = str(arguments.get("path", "")).strip() or "<missing path>"
+    app = str(arguments.get("app", "browser") or "browser").strip().lower()
+    executable = OPEN_APP_EXECUTABLES.get(app, "unsupported application")
+    return f"Open local file: {path} using {app} ({executable})"
+
+
+# ---------------------------------------------------------------------------
+# Tool definitions and registration
+# ---------------------------------------------------------------------------
+
+
+def build_tool_definitions(
+    policy: WindowsDesktopToolPolicy,
+) -> List[ToolDefinition]:
+    roots = frozenset(os.path.realpath(str(root)) for root in policy.workspace_roots)
+    scope = ResourceScope(filesystem_prefixes=roots)
+
+    save_def = ToolDefinition(
+        name=SAVE_DOCUMENT_AS_TOOL,
+        action_name="filesystem.write",
+        risk=ActionRisk.MEDIUM,
+        description=(
+            "Save the current document or file as a new file in the workspace. "
+            "Use this to save it as a named file, for example to save the file "
+            "as note2.txt after writing text in Notepad. The macro presses "
+            "Ctrl+Shift+S, waits for the Save As dialog, types the absolute "
+            "path and verifies the written file is non-empty."
+        ),
+        parameters=[
+            ToolParameterSchema(
+                name="path",
+                param_type=ParamType.PATH,
+                required=True,
+                description="Absolute target path inside a configured workspace root.",
+            ),
+            ToolParameterSchema(
+                name="overwrite",
+                param_type=ParamType.BOOLEAN,
+                required=False,
+                description="Allow replacing an existing file (only with owner approval).",
+            ),
+        ],
+        scope=scope,
+        timeout_seconds=30.0,
+    )
+
+    open_def = ToolDefinition(
+        name=OPEN_LOCAL_FILE_TOOL,
+        action_name="desktop.launch",
+        risk=ActionRisk.HIGH,
+        description=(
+            "Open a local file inside the workspace roots. Use this to open the "
+            "file in the browser (Microsoft Edge by default) or in Notepad, for "
+            "example to open page.html in the browser or open the file in the "
+            "browser to view a page. Arguments are built internally and no shell "
+            "is used."
+        ),
+        parameters=[
+            ToolParameterSchema(
+                name="path",
+                param_type=ParamType.PATH,
+                required=True,
+                description="Absolute path of an existing file inside a workspace root.",
+            ),
+            ToolParameterSchema(
+                name="app",
+                param_type=ParamType.STRING,
+                required=False,
+                description="Application to open the file with.",
+                allowed_values=frozenset(OPEN_APP_EXECUTABLES),
+            ),
+        ],
+        scope=scope,
+        timeout_seconds=30.0,
+    )
+
+    return [save_def, open_def]
+
+
+def register_deterministic_desktop_tools(
+    broker: Any,
+    tools: DeterministicDesktopTools,
+) -> List[ToolDefinition]:
+    """Register the deterministic file tools with the existing ToolBroker."""
+    policy = tools._policy  # noqa: SLF001 - shared guard instance
+    auditor = getattr(getattr(broker, "_authority", None), "_auditor", None)
+    if auditor is not None:
+        tools._auditor = auditor  # noqa: SLF001
+
+    registered: List[ToolDefinition] = []
+    for definition in build_tool_definitions(policy):
+        if definition.name in getattr(broker, "_tools", {}):
+            continue
+
+        if definition.name == SAVE_DOCUMENT_AS_TOOL:
+
+            def save_handler(args: Dict[str, Any], _scope: ResourceScope) -> str:
+                result = tools.save_document_as(
+                    str(args["path"]), overwrite=bool(args.get("overwrite", False))
+                )
+                return json.dumps(result, sort_keys=True)
+
+            handler = save_handler
+        else:
+
+            def open_handler(args: Dict[str, Any], _scope: ResourceScope) -> str:
+                result = tools.open_local_file(
+                    str(args["path"]), str(args.get("app") or "browser")
+                )
+                return json.dumps(result, sort_keys=True)
+
+            handler = open_handler
+
+        broker.register(definition, inline_handler=handler)
+        registered.append(definition)
+        logger.info("Registered deterministic desktop tool '%s'", definition.name)
+
+    return registered
+
+
+__all__ = [
+    "DeterministicDesktopTools",
+    "OPEN_EXTENSIONS",
+    "OPEN_LOCAL_FILE_TOOL",
+    "SAVE_DOCUMENT_AS_TOOL",
+    "SAVE_EXTENSIONS",
+    "build_tool_definitions",
+    "describe_open_preview",
+    "describe_save_preview",
+    "register_deterministic_desktop_tools",
+]

@@ -1,0 +1,243 @@
+"""Tests for Prompt 25 Part A2: deterministic save/open desktop tools and path guards.
+
+Fake desktop backend, fake launcher -- no real windows are driven.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+from src.desktop.config import WindowsMCPConfig
+from src.desktop.deterministic_tools import (
+    DeterministicDesktopTools,
+    describe_open_preview,
+    describe_save_preview,
+    register_deterministic_desktop_tools,
+)
+from src.desktop.errors import DesktopSecurityError
+from src.desktop.policy import (
+    DESKTOP_EDITOR_DENIED,
+    DESKTOP_EXTENSION_DENIED,
+    DESKTOP_FOREGROUND_DENIED,
+    DESKTOP_OVERWRITE_DENIED,
+    DESKTOP_PATH_DENIED,
+    DESKTOP_SOURCE_MISSING,
+    WindowsDesktopToolPolicy,
+)
+from src.tools.broker import ToolBroker
+from src.trust import build_trust_authority
+
+_CANONICAL = {"windows.shortcut": "Shortcut", "windows.type": "Type"}
+
+
+class _FakeNotepad:
+    """Stateful fake desktop: Save As dialog appears, typing the path saves it."""
+
+    def __init__(self, *, process: str = "notepad.exe", title: str = "Untitled - Notepad") -> None:
+        self.process = process
+        self.title = title
+        self.calls: List[Tuple[str, Dict[str, Any]]] = []
+        self.typed: List[str] = []
+        self._pending_path: Optional[str] = None
+        self.authorized_tools = {
+            "Snapshot": {"name": "Snapshot", "description": "Snapshot"},
+            "Type": {"name": "Type", "description": "Type"},
+            "Shortcut": {"name": "Shortcut", "description": "Shortcut"},
+            "Click": {"name": "Click", "description": "Click"},
+        }
+
+    def call_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        if tool_name == "Snapshot":
+            return {"foreground_process": self.process, "window_title": self.title}
+        canonical = _CANONICAL.get(tool_name, tool_name)
+        self.calls.append((canonical, dict(args)))
+        if canonical == "Type":
+            text = str(args.get("text", ""))
+            self.typed.append(text)
+            self._pending_path = text
+        elif canonical == "Shortcut":
+            keys = str(args.get("keys", "")).strip().lower()
+            if "ctrl+shift+s" in keys:
+                self.title = "Save As"
+            elif keys == "enter" and self.title.lower().startswith("save as"):
+                if self._pending_path:
+                    target = Path(self._pending_path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("sage saved this note\n", encoding="utf-8")
+                self.title = "Untitled - Notepad"
+        return {"ok": True, "tool": tool_name}
+
+
+def _make_tools(
+    tmp_path: Path,
+    backend: Any,
+    *,
+    allowed_apps: Optional[List[str]] = None,
+    launcher=None,
+    resolver=None,
+    observer=None,
+) -> Tuple[DeterministicDesktopTools, WindowsDesktopToolPolicy]:
+    cfg = WindowsMCPConfig(
+        enabled=True,
+        executable_path=r"C:\Windows\notepad.exe",
+        allowed_applications=allowed_apps or ["notepad.exe", "msedge.exe"],
+        workspace_roots=[str(tmp_path)],
+    )
+    policy = WindowsDesktopToolPolicy(cfg)
+
+    # Virtual clock so wait loops finish instantly without sleeping.
+    now = [0.0]
+
+    def _clock() -> float:
+        return now[0]
+
+    def _sleep(seconds: float) -> None:
+        now[0] += max(seconds, 0.0) + 0.1
+
+    tools = DeterministicDesktopTools(
+        backend,
+        policy,
+        foreground_observer=observer or (lambda: (backend.process, backend.title)),
+        launcher=launcher,
+        executable_resolver=resolver,
+        clock=_clock,
+        sleep=_sleep,
+    )
+    return tools, policy
+
+
+def test_save_macro_success_writes_file(tmp_path: Path):
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(tmp_path, backend)
+    target = tmp_path / "note2.txt"
+
+    result = tools.save_document_as(str(target))
+
+    assert result["saved"] is True
+    assert result["path"] == str(target)
+    assert result["bytes"] > 0
+    assert target.read_text(encoding="utf-8").strip() == "sage saved this note"
+    # Fixed macro order: Ctrl+Shift+S -> type absolute path -> Enter.
+    assert [c[0] for c in backend.calls] == ["Shortcut", "Type", "Shortcut"]
+    assert "ctrl+shift+s" in str(backend.calls[0][1]["keys"]).lower()
+    assert backend.typed == [str(target)]
+    assert backend.calls[-1][1]["keys"] == "enter"
+
+
+def test_save_macro_wrong_foreground_denied(tmp_path: Path):
+    # Allowlisted but not an editor: refused with the dedicated editor code.
+    editor_backend = _FakeNotepad(process="msedge.exe", title="New tab")
+    tools, _ = _make_tools(tmp_path, editor_backend)
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.save_document_as(str(tmp_path / "a.txt"))
+    assert exc.value.reason_code == DESKTOP_EDITOR_DENIED
+    assert editor_backend.calls == []  # refused before typing anything
+
+    # Not allowlisted at all: hard foreground denial.
+    hostile = _FakeNotepad(process="cmd.exe", title="Administrator: C:\\Windows\\system32\\cmd.exe")
+    tools2, _ = _make_tools(tmp_path, hostile)
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools2.save_document_as(str(tmp_path / "a.txt"))
+    assert exc.value.reason_code == DESKTOP_FOREGROUND_DENIED
+    assert hostile.calls == []
+
+
+def test_workspace_path_and_extension_denied(tmp_path: Path):
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(tmp_path, backend)
+
+    outside = tmp_path.parent / "escape.txt"
+    for bad in (
+        "note2.txt",                       # relative
+        str(outside),                      # outside workspace root
+        str(tmp_path / ".." / "up.txt"),   # traversal
+        str(tmp_path / "bad|name.txt"),    # unsafe characters
+    ):
+        with pytest.raises(DesktopSecurityError) as exc:
+            tools.save_document_as(bad)
+        assert exc.value.reason_code == DESKTOP_PATH_DENIED
+
+    # Extension outside the allowlist is refused with the extension code.
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.save_document_as(str(tmp_path / "evil.exe"))
+    assert exc.value.reason_code == DESKTOP_EXTENSION_DENIED
+    assert backend.calls == []
+
+
+def test_overwrite_requires_explicit_approval(tmp_path: Path):
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(tmp_path, backend)
+    target = tmp_path / "existing.txt"
+    target.write_text("old", encoding="utf-8")
+
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.save_document_as(str(target))
+    assert exc.value.reason_code == DESKTOP_OVERWRITE_DENIED
+    assert backend.calls == []
+    # Nothing was typed, so the original content is intact.
+    assert target.read_text(encoding="utf-8") == "old"
+
+
+def test_open_local_file_refuses_missing_and_unknown_app(tmp_path: Path):
+    backend = _FakeNotepad()
+    launched: List[Tuple[str, str]] = []
+    tools, _ = _make_tools(
+        tmp_path, backend, launcher=lambda exe, p: launched.append((exe, p)),
+        resolver=lambda exe: r"C:\fake\msedge.exe",
+    )
+
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.open_local_file(str(tmp_path / "page.html"))
+    assert exc.value.reason_code == DESKTOP_SOURCE_MISSING
+
+    page = tmp_path / "page.html"
+    page.write_text("<html></html>", encoding="utf-8")
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.open_local_file(str(page), app="powershell")
+    assert exc.value.reason_code == DESKTOP_EXTENSION_DENIED
+    assert launched == []
+
+
+def test_open_local_file_defaults_to_edge_browser(tmp_path: Path):
+    backend = _FakeNotepad()
+    launched: List[Tuple[str, str]] = []
+
+    def _launcher(exe: str, path: str) -> None:
+        launched.append((exe, path))
+        backend.process = "msedge.exe"
+        backend.title = "page.html - Microsoft Edge"
+
+    tools, _ = _make_tools(
+        tmp_path, backend, launcher=_launcher, resolver=lambda exe: f"C:\\fake\\{exe}"
+    )
+    page = tmp_path / "page.html"
+    page.write_text("<html><title>ok</title></html>", encoding="utf-8")
+
+    result = tools.open_local_file(str(page))
+    assert launched == [(r"C:\fake\msedge.exe", str(page))]
+    assert result["process"] == "msedge.exe"
+
+
+def test_tools_register_with_broker_and_previews_are_explicit(tmp_path: Path):
+    conn = sqlite3.connect(":memory:")
+    ta = build_trust_authority(conn)
+    broker = ToolBroker(ta)
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(tmp_path, backend)
+
+    registered = register_deterministic_desktop_tools(broker, tools)
+    names = {d.name for d in registered}
+    assert names == {"windows.save_document_as", "windows.open_local_file"}
+    assert broker.get_definition("windows.save_document_as").risk.value.lower() == "medium"
+    assert broker.get_definition("windows.open_local_file").risk.value.lower() == "high"
+
+    assert "note2.txt" in describe_save_preview({"path": str(tmp_path / "note2.txt")})
+    assert "overwrites existing file" in describe_save_preview(
+        {"path": str(tmp_path / "note2.txt"), "overwrite": True}
+    )
+    assert "msedge.exe" in describe_open_preview({"path": str(tmp_path / "page.html")})
+    conn.close()
