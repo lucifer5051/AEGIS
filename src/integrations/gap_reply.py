@@ -40,7 +40,7 @@ def build_gap_reply(
         asked = asked[:157] + "..."
     lines.append(f"You asked: {asked or '(no goal text recorded)'}")
     why = {
-        "no_matching_tool": "I can't do this yet because no registered tool matches this request.",
+        "no_matching_tool": "I can't do this yet because I do not have a matching tool for that request yet.",
         "missing_credential": "I can't do this yet because the integration it needs is not connected (missing credential).",
         "missing_connector": "I can't do this yet because the connector for this kind of task is not set up.",
     }.get(reason, f"I can't do this yet because: {reason}.")

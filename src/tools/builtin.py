@@ -265,6 +265,14 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
             f"forge_install name={sname} desc={desc} | validation={val} | tests={tests}\n"
             f"--- code (first 800 chars) ---\n{code_preview}"
         )
+    if tname in ("email_send", "make_pdf", "web_research"):
+        from src.tools.assistant import describe_assistant_preview
+
+        return describe_assistant_preview(tname, args)
+    if tname in ("make_docx", "make_xlsx", "make_markdown", "make_csv", "read_document", "web_fetch_text"):
+        from src.tools.general_tools import describe_general_preview
+
+        return describe_general_preview(tname, args)
     if tname.startswith("mcp."):
         parts = tname.split(".", 2)
         server = parts[1] if len(parts) > 1 else "unknown"
@@ -711,6 +719,16 @@ def register_builtin_tools(
     broker.register(research_tool, inline_handler=research_query_handler)
     broker.register(delete_tool, inline_handler=file_delete_handler)
     broker.register(restore_tool, inline_handler=file_restore_handler)
+
+    # Assistant suite: web_research, make_pdf, email_send (Prompt 27 Phase A).
+    from src.tools.assistant import register_assistant_tools
+
+    register_assistant_tools(broker, workspace_roots=allowed_roots)
+
+    # General document/web tools (Prompt 28 Phase 2).
+    from src.tools.general_tools import register_general_tools
+
+    register_general_tools(broker, workspace_roots=allowed_roots)
 
     if forge_store is not None:
         def _forge_install_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
