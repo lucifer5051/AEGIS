@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "_comment": "Deterministic intent routing for tool shortlisting. No model calls: a goal that names a desktop application, or uses one of the phrases below, always sees the matching desktop tools first and never sees direct file writers for an app goal.",
+  "apps": {
+    "notepad": ["notepad", "note pad"],
+    "wordpad": ["wordpad"],
+    "edge": ["edge", "microsoft edge"],
+    "chrome": ["chrome", "google chrome"],
+    "brave": ["brave", "brave browser"],
+    "explorer": ["explorer", "file explorer"],
+    "paint": ["paint", "ms paint"],
+    "calculator": ["calculator"],
+    "settings": ["settings", "system settings"]
+  },
+  "routes": [
+    {
+      "id": "save_document_as",
+      "phrases": [
+        "save as",
+        "save it as",
+        "save that as",
+        "save the document",
+        "save the file",
+        "save a copy"
+      ],
+      "include": ["windows.save_document_as", "windows.new_document"],
+      "exclude": ["windows.open_local_file", "file_write"]
+    },
+    {
+      "id": "open_local_file",
+      "phrases": [
+        "open the file",
+        "open page",
+        "open the page",
+        "in the browser",
+        "open it in the browser"
+      ],
+      "include": ["windows.open_local_file"],
+      "exclude": []
+    }
+  ],
+  "app_rule": {
+    "prefer_prefix": "windows.",
+    "exclude": ["file_write", "file_delete", "python_eval", "dev_runner"]
+  }
+}

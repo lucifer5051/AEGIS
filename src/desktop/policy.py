@@ -40,6 +40,62 @@ DESKTOP_SAVE_VERIFY_FAILED = "DESKTOP_SAVE_VERIFY_FAILED"
 DESKTOP_WINDOW_TIMEOUT = "DESKTOP_WINDOW_TIMEOUT"
 DESKTOP_LAUNCH_FAILED = "DESKTOP_LAUNCH_FAILED"
 
+# New-document (protected user document) reason codes
+DESKTOP_DOCUMENT_PROTECTED = "DESKTOP_DOCUMENT_PROTECTED"
+DESKTOP_NEW_DOCUMENT_FAILED = "DESKTOP_NEW_DOCUMENT_FAILED"
+DESKTOP_NOT_NOTEPAD = "DESKTOP_NOT_NOTEPAD"
+
+# Browser real-profile reason codes (Phase 2)
+DESKTOP_BROWSER_REAL_PROFILE = "DESKTOP_BROWSER_REAL_PROFILE"
+DESKTOP_URL_DENIED = "DESKTOP_URL_DENIED"
+
+#: Editors whose window titles identify a document the user owns.
+PROTECTED_DOCUMENT_PROCESSES: Set[str] = {"notepad.exe", "wordpad.exe"}
+
+#: Shortcuts that change document content when sent to a document window.
+DOCUMENT_MODIFYING_SHORTCUTS: Set[str] = {
+    "ctrl+a",
+    "ctrl+x",
+    "ctrl+v",
+    "ctrl+z",
+    "ctrl+y",
+    "ctrl+s",
+}
+
+#: Window titles of Notepad's own dialogs (not a document the user owns).
+_NON_DOCUMENT_WINDOW_TITLES: Set[str] = {
+    "save as",
+    "save as...",
+    "open",
+    "confirm save as",
+    "notepad",
+}
+
+PROTECTED_DOCUMENT_PLACEHOLDER = "[content hidden: protected document]"
+
+
+def is_untitled_document_title(window_title: str) -> bool:
+    """True when *window_title* is an unsaved new document ("Untitled ...")."""
+    text = (window_title or "").strip().lstrip("*").strip().lower()
+    return text.startswith("untitled")
+
+
+def is_document_window_title(window_title: str) -> bool:
+    """True when *window_title* names a document (Notepad's "<name> - Notepad")."""
+    text = (window_title or "").strip().lower()
+    if not text or text in _NON_DOCUMENT_WINDOW_TITLES:
+        return False
+    return text.endswith(" - notepad") or text.endswith(" - wordpad")
+
+
+def document_name_from_title(window_title: str) -> str:
+    """Return the bare file name carried by a "<name> - Notepad" title."""
+    text = (window_title or "").strip().lstrip("*").strip()
+    for suffix in (" - Notepad", " - WordPad"):
+        if text.lower().endswith(suffix.lower()):
+            return text[: -len(suffix)].strip()
+    return text
+
 # File names the deterministic desktop tools may handle
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._ -]+$")
 
@@ -231,6 +287,79 @@ class WindowsDesktopToolPolicy:
             for root in getattr(config, "workspace_roots", []) or []
             if str(root).strip()
         ]
+        #: Names of documents SAGE created (saved) within the current task.
+        self._sage_documents: Set[str] = set()
+
+    # -- new-document rule (protected user documents) --------------------
+
+    def begin_task(self) -> None:
+        """Start a new task scope: documents SAGE saved earlier stop being writable."""
+        self._sage_documents.clear()
+
+    def mark_sage_document(self, name: str) -> None:
+        """Record a document name that SAGE created/saved in this task."""
+        text = str(name or "").strip()
+        if not text:
+            return
+        self._sage_documents.add(Path(text).name.lower())
+        self._sage_documents.add(text.lstrip("*").strip().lower())
+
+    def is_sage_document(self, window_title: str) -> bool:
+        """True when *window_title* names a document SAGE saved in this task."""
+        if not self._sage_documents:
+            return False
+        name = document_name_from_title(window_title).lower()
+        if not name:
+            return False
+        return name in self._sage_documents or Path(name).name in self._sage_documents
+
+    def launches_notepad(self, app_path_or_name: Any) -> bool:
+        """True when *app_path_or_name* resolves to notepad.exe."""
+        try:
+            resolved = self.validate_application_launch(str(app_path_or_name or ""))
+        except DesktopSecurityError:
+            return False
+        return Path(str(resolved)).name.lower() == "notepad.exe"
+
+    def is_protected_document(self, process: Optional[str], window_title: str) -> bool:
+        """True when the foreground window shows a user document SAGE must not read."""
+        proc = Path(str(process or "").strip().lower()).name
+        if proc not in PROTECTED_DOCUMENT_PROCESSES:
+            return False
+        if is_untitled_document_title(window_title):
+            return False
+        if self.is_sage_document(window_title):
+            return False
+        return is_document_window_title(window_title)
+
+    def validate_document_safety(
+        self,
+        process: Optional[str],
+        window_title: str,
+        *,
+        keys: Optional[str] = None,
+    ) -> None:
+        """Enforce the new-document rule for content changes in an editor window."""
+        proc = Path(str(process or "").strip().lower()).name
+        if proc not in PROTECTED_DOCUMENT_PROCESSES:
+            return
+        if keys is not None and self._normalize_shortcut(keys) not in DOCUMENT_MODIFYING_SHORTCUTS:
+            return
+        if is_untitled_document_title(window_title) or self.is_sage_document(window_title):
+            return
+        if not is_document_window_title(window_title):
+            return
+        error = DesktopSecurityError(
+            "The foreground window holds a named document SAGE did not create in this "
+            "task. Call windows.new_document to open a new blank document, then type "
+            "there.",
+            reason_code=DESKTOP_DOCUMENT_PROTECTED,
+        )
+        error.policy_hint = (
+            "Next step: call windows.new_document, then windows.type into the new "
+            "document."
+        )
+        raise error
 
     @property
     def workspace_roots(self) -> List[str]:
@@ -538,6 +667,16 @@ class WindowsDesktopToolPolicy:
     ) -> str:
         """Format a compact (<=1200 char) untrusted desktop observation for the planner."""
         fg_line = f"Foreground: {window_title or 'unknown'} ({foreground_process or 'unknown'})"
+
+        # A user document SAGE did not create in this task is never read back.
+        if self.is_protected_document(foreground_process, window_title):
+            body = "\n".join([fg_line, PROTECTED_DOCUMENT_PLACEHOLDER])
+            sanitized = self.sanitize_untrusted_output(body)["content"]
+            return (
+                "--- BEGIN UNTRUSTED SCREEN CONTENT ---\n"
+                f"{sanitized}\n"
+                "--- END UNTRUSTED SCREEN CONTENT ---"
+            )[:1200]
 
         # Extract raw text from dict or string
         if isinstance(raw_result, dict):

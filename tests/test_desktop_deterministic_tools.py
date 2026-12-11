@@ -231,7 +231,11 @@ def test_tools_register_with_broker_and_previews_are_explicit(tmp_path: Path):
 
     registered = register_deterministic_desktop_tools(broker, tools)
     names = {d.name for d in registered}
-    assert names == {"windows.save_document_as", "windows.open_local_file"}
+    assert names == {
+        "windows.save_document_as",
+        "windows.open_local_file",
+        "windows.new_document",
+    }
     assert broker.get_definition("windows.save_document_as").risk.value.lower() == "medium"
     assert broker.get_definition("windows.open_local_file").risk.value.lower() == "high"
 

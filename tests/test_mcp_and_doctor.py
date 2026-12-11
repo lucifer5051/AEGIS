@@ -374,7 +374,8 @@ def test_doctor_cli_quick_json_and_fail_handling(tmp_path, capsys):
     from src.cli import handle_doctor_cli, run_doctor
 
     report = run_doctor(quick=True)
-    assert len(report["checks"]) == 14
+    # 14 original checks + the Prompt 26 Notepad new-session hint (WARN only).
+    assert len(report["checks"]) == 15
     by_name = {c["name"]: c for c in report["checks"]}
     assert by_name["interactive_desktop"]["status"] != "FAIL"
     assert report["exit_code"] in (0, 1)
@@ -388,4 +389,4 @@ def test_doctor_cli_quick_json_and_fail_handling(tmp_path, capsys):
     assert rc == 0
     captured = json.loads(capsys.readouterr().out)
     assert captured["exit_code"] == 0
-    assert len(captured["checks"]) == 14
+    assert len(captured["checks"]) == 15

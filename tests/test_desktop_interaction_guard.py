@@ -116,7 +116,7 @@ def test_unknown_and_non_allowlisted_foreground_denied(tmp_path):
 
 
 def test_allowlisted_foreground_and_control_chars_and_length(tmp_path):
-    backend = _FakeDesktopBackend([{"foreground_process": "notepad.exe", "window_title": "a.txt - Notepad"}])
+    backend = _FakeDesktopBackend([{"foreground_process": "notepad.exe", "window_title": "Untitled - Notepad"}])
     _, _, broker, policy = _make_broker(tmp_path, backend)
 
     # Allowed with newline and tab
@@ -137,7 +137,7 @@ def test_allowlisted_foreground_and_control_chars_and_length(tmp_path):
 def test_focus_drift_stops_task_and_audits_without_typed_canary(tmp_path, caplog):
     canary = "CANARY_SECRET_TYPED_9911"
     backend = _FakeDesktopBackend([
-        {"foreground_process": "notepad.exe", "window_title": "Notepad"},
+        {"foreground_process": "notepad.exe", "window_title": "Untitled - Notepad"},
         {"foreground_process": "cmd.exe", "window_title": "Command Prompt"},
     ])
     conn, ta, broker, policy = _make_broker(tmp_path, backend)

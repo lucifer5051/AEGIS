@@ -33,6 +33,7 @@ INTERACTION_TOOLS: FrozenSet[str] = frozenset(
         "windows.launch_app",
         "windows.save_document_as",
         "windows.open_local_file",
+        "windows.new_document",
     }
 )
 
@@ -107,10 +108,36 @@ class AutoObservationService:
         if used >= self._max_per_step:
             return None
 
+        output = self._run_snapshot(actor=actor, project_id=project_id)
+        if output is None:
+            return None
+        self._step_counts[key] = used + 1
+        return f"Automatic observation after {tool_name}: {output}"
+
+    def snapshot_final_check(
+        self,
+        *,
+        actor: str,
+        project_id: Optional[str] = None,
+        step_key: str = "final",
+    ) -> Optional[str]:
+        """One extra snapshot before a 'final' answer, so it rests on evidence.
+
+        Runs at most once per step key and never throws.
+        """
+        key = f"final-check:{step_key}"
+        if self._step_counts.get(key, 0) >= 1:
+            return None
+        output = self._run_snapshot(actor=actor, project_id=project_id)
+        if output is None:
+            return None
+        self._step_counts[key] = 1
+        return f"Final check observation: {output}"
+
+    def _run_snapshot(self, *, actor: str, project_id: Optional[str]) -> Optional[str]:
+        """Invoke one snapshot through the broker; return compact text or None."""
         if not self.snapshot_available():
             return None
-
-        self._step_counts[key] = used + 1
 
         try:
             result = self._broker.invoke(
@@ -133,7 +160,7 @@ class AutoObservationService:
 
         if len(output) > self._max_chars:
             output = output[: self._max_chars].rstrip() + "…"
-        return f"Automatic observation after {tool_name}: {output}"
+        return output
 
     def observe_step(
         self,
