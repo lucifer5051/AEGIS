@@ -1369,6 +1369,53 @@ table.data tr:hover td {
   flex-wrap: wrap;
 }
 
+.approval-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--s-3);
+  margin: 0;
+  font-size: var(--fs-sm);
+  align-items: baseline;
+}
+
+.approval-facts dt {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.approval-facts dd {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.approval-label {
+  display: block;
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.approval-args {
+  border-top: 1px solid color-mix(in srgb, var(--warn) 30%, var(--border));
+  padding-top: var(--s-2);
+}
+
+.approval-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.approval-warn {
+  color: var(--danger);
+}
+
 /* ------------------------------------------------------------- responsive -- */
 
 .mobile-only {

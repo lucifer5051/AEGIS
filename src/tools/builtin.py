@@ -298,6 +298,172 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
     return f"{tname} {_sanitize_preview_text(json.dumps(args, default=str), 300)}"
 
 
+_SECRET_ARG_TOKENS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "api_key",
+    "auth",
+    "cookie",
+    "credential",
+    "session",
+)
+
+
+def redact_arguments(args: Optional[Dict[str, Any]], max_value_len: int = 300) -> Dict[str, Any]:
+    """Return the arguments with secret-looking values replaced and long text clipped."""
+    from src.models.errors import redact_secrets_from_text
+
+    safe: Dict[str, Any] = {}
+    for key, value in (args or {}).items():
+        name = str(key)
+        if any(tok in name.lower() for tok in _SECRET_ARG_TOKENS):
+            safe[name] = "[REDACTED]"
+        elif isinstance(value, str):
+            text = redact_secrets_from_text(value)
+            safe[name] = text if len(text) <= max_value_len else text[:max_value_len] + "…"
+        else:
+            safe[name] = value
+    return safe
+
+
+def _approval_semantics(
+    tool: str, args: Dict[str, Any]
+) -> tuple[str, Optional[str], bool, str]:
+    """Plain-English action, exact target, reversibility and how to undo it."""
+    if tool == "windows.launch_app":
+        app = str(args.get("app_name") or args.get("application") or args.get("name") or "").strip()
+        return (
+            f"Open the application “{app or 'unknown'}” on this computer",
+            app or None,
+            True,
+            "Undo by closing the application.",
+        )
+    if tool == "windows.open_local_file":
+        target = str(args.get("path") or args.get("file_path") or "").strip()
+        return (f"Open the file “{target}” in its default application", target or None, True,
+                "Opening a file changes nothing on disk.")
+    if tool == "windows.save_document_as":
+        target = str(args.get("save_path") or args.get("path") or args.get("filename") or "").strip()
+        return (f"Save the open document as “{target}”", target or None, True,
+                "Undo by deleting the saved copy.")
+    if tool == "windows.new_document":
+        target = str(args.get("title") or args.get("name") or "").strip()
+        return (f"Create a new document called “{target or 'untitled'}”", target or None, True,
+                "Undo by closing the document without saving.")
+    if tool == "file_write":
+        target = str(args.get("path", "")).strip()
+        exists = bool(target) and Path(target).exists()
+        action = (
+            f"Overwrite the existing file “{target}”"
+            if exists
+            else f"Write a new file at “{target}”"
+        )
+        undo = (
+            "Overwriting replaces the current content, and SAGE does not keep a copy."
+            if exists
+            else "Undo by deleting the new file."
+        )
+        return (action, target or None, not exists, undo)
+    if tool == "file_delete":
+        target = str(args.get("path", "")).strip()
+        return (f"Move “{target}” to the SAGE trash", target or None, True,
+                "Undo with file_restore while the item is still in the trash.")
+    if tool == "file_restore":
+        target = str(args.get("trash_id") or args.get("path") or "").strip()
+        return (f"Restore “{target}” from the SAGE trash", target or None, True,
+                "Undo by deleting it again.")
+    if tool == "file_read":
+        target = str(args.get("path", "")).strip()
+        return (f"Read “{target}”", target or None, True, "Reading changes nothing.")
+    if tool == "email_send":
+        to = str(args.get("to") or args.get("recipient") or "").strip()
+        subject = str(args.get("subject") or "").strip()
+        detail = f"Send an email to “{to}”" + (f" with subject “{subject}”" if subject else "")
+        return (detail, to or None, False, "An email that has been sent cannot be recalled.")
+    if tool in ("web_research", "web_fetch_text"):
+        url = str(args.get("url") or args.get("query") or "").strip()
+        return (f"Fetch “{url}” from the web", url or None, True, "Fetching changes nothing on this computer.")
+    if tool == "python_eval":
+        return ("Run a Python snippet on this computer", "local Python process", False,
+                "Arbitrary code can change files or settings; SAGE cannot undo it.")
+    if tool == "dev_runner":
+        target = str(args.get("target") or ".").strip()
+        return (f"Run the linter or test command on “{target}”", target, True,
+                "Running checks changes no source files.")
+    if tool == "forge_install":
+        name = str(args.get("name") or "").strip()
+        return (f"Install the generated tool “{name}” into SAGE", name or None, True,
+                "Undo by removing the installed tool.")
+    if tool == "propose_change":
+        target = str(args.get("path") or args.get("target") or "").strip()
+        return (f"Propose a code change to “{target}”", target or None, True,
+                "A proposal is not applied until you accept it.")
+    if tool.startswith("mcp."):
+        parts = tool.split(".", 2)
+        server = parts[1] if len(parts) > 1 else "unknown"
+        return (f"Call the external tool “{tool}” through the MCP server “{server}”",
+                server, False, "An external tool's effects cannot be undone by SAGE.")
+    if tool in ("make_pdf", "make_docx", "make_xlsx", "make_markdown", "make_csv"):
+        target = str(args.get("path") or args.get("output_path") or args.get("filename") or "").strip()
+        return (f"Create the document “{target}”", target or None, True,
+                "Undo by deleting the created document.")
+    return (f"Run the tool “{tool}” with the arguments shown", None, False,
+            "SAGE cannot undo this action automatically.")
+
+
+def build_approval_details(
+    tool_name: Optional[str],
+    args: Optional[Dict[str, Any]],
+    risk_level: Optional[str] = None,
+    *,
+    step_id: Optional[str] = None,
+    binding_sha256: Optional[str] = None,
+    fallback_action: Optional[str] = None,
+    fallback_summary: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Structured approval description built from the validated tool call.
+
+    ``fallback_action``/``fallback_summary`` are used only when the originating
+    step is no longer available; the result then says so instead of inventing
+    arguments.
+    """
+    safe_args = redact_arguments(args)
+    risk = str(risk_level or "UNKNOWN").upper()
+
+    if tool_name:
+        action, target, reversible, undo = _approval_semantics(tool_name, dict(args or {}))
+        return {
+            "tool": tool_name,
+            "action": action,
+            "target": target,
+            "arguments": safe_args,
+            "risk": risk,
+            "reversible": reversible,
+            "undo": undo,
+            "step_id": step_id,
+            "binding": binding_sha256[:16] if binding_sha256 else None,
+            "available": True,
+            "summary": fallback_summary or build_approval_preview(tool_name, dict(args or {})),
+        }
+
+    return {
+        "tool": None,
+        "action": fallback_action or "A restricted action is waiting",
+        "target": None,
+        "arguments": safe_args,
+        "risk": risk,
+        "reversible": False,
+        "undo": "The original step details are no longer stored, so SAGE cannot say what this will change.",
+        "step_id": step_id,
+        "binding": binding_sha256[:16] if binding_sha256 else None,
+        "available": False,
+        "summary": fallback_summary,
+    }
+
+
 def python_eval_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
     """Execute arbitrary Python code in an isolated subprocess (-I, scrubbed env); requires approval."""
     code = str(args["code"])

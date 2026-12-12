@@ -12,7 +12,9 @@ from src.tools.broker import ToolBroker
 from src.tools.builtin import (
     DEV_RUNNER_TOOL,
     PYTHON_EVAL_TOOL,
+    build_approval_details,
     build_approval_preview,
+    redact_arguments,
     register_builtin_tools,
 )
 from src.tools.models import ToolResultStatus
@@ -140,3 +142,96 @@ def test_approval_previews_stored_truncated_and_redacted(tmp_path, monkeypatch):
     assert "\u202e" not in fw_prev
     assert "\x07" not in fw_prev
     assert len(fw_prev) <= 460
+
+
+def test_approval_details_describe_the_validated_step(tmp_path, monkeypatch):
+    """BUG 2 regression: the approval screen reads the step that will run, with secrets redacted."""
+    from src.manager.supervisor import StepState
+
+    _, ta, _, store, sup, workspace = _setup(tmp_path, monkeypatch, AutonomyTier.SUPERVISED)
+    target = workspace / "plan.md"
+
+    task = sup.submit_goal("Run a script")
+    sup.plan_task(
+        task.task_id,
+        [
+            StepPlan(
+                action_name="code.execute",
+                tool_name="python_eval",
+                arguments={"code": "print('hello')"},
+            )
+        ],
+    )
+    paused = sup.execute_task(task.task_id)
+    assert paused.state == TaskState.AWAITING_APPROVAL
+    request = ta._approval_store.list_pending()[0]
+
+    described = sup.describe_approval_request(task.task_id, request.request_id)
+    assert described is not None
+    assert described["tool_name"] == "python_eval"
+    assert described["arguments"] == {"code": "print('hello')"}
+    assert described["binding_sha256"]
+    step = store.get_step(described["step_id"])
+    assert getattr(step.state, "value", step.state) == StepState.AWAITING_APPROVAL.value
+
+    details = build_approval_details(
+        described["tool_name"],
+        described["arguments"],
+        request.action_risk_level,
+        step_id=described["step_id"],
+        binding_sha256=described["binding_sha256"],
+    )
+    assert details["action"].startswith("Run a Python snippet")
+    assert details["target"] == "local Python process"
+    assert details["arguments"] == {"code": "print('hello')"}
+    assert details["risk"] == str(request.action_risk_level).upper()
+    assert details["reversible"] is False
+    assert details["binding"] == described["binding_sha256"][:16]
+    assert details["available"] is True
+
+
+def test_approval_details_redact_secrets_and_mark_irreversible_actions(tmp_path):
+    details = build_approval_details(
+        "python_eval", {"code": "print(1)", "api_key": "sk-live-123"}, "HIGH"
+    )
+    assert details["arguments"]["api_key"] == "[REDACTED]"
+    assert "sk-live-123" not in str(details["arguments"])
+    assert details["reversible"] is False
+
+    mail = build_approval_details("email_send", {"to": "a@example.com", "subject": "Hi"}, "HIGH")
+    assert mail["target"] == "a@example.com"
+    assert mail["reversible"] is False
+
+    existing = tmp_path / "keep.txt"
+    existing.write_text("old", encoding="utf-8")
+    overwrite = build_approval_details("file_write", {"path": str(existing), "content": "new"}, "MEDIUM")
+    assert overwrite["action"].startswith("Overwrite the existing file")
+    assert overwrite["reversible"] is False
+
+    assert redact_arguments({"password": "hunter2"}) == {"password": "[REDACTED]"}
+
+
+def test_rejecting_an_approval_runs_nothing(tmp_path, monkeypatch):
+    _, ta, _, store, sup, workspace = _setup(tmp_path, monkeypatch, AutonomyTier.SUPERVISED)
+    marker = workspace / "should-not-exist.txt"
+
+    task = sup.submit_goal("Run a script")
+    sup.plan_task(
+        task.task_id,
+        [StepPlan(action_name="code.execute", tool_name="python_eval",
+                  arguments={"code": f"open(r'{marker}', 'w').write('ran')"})],
+    )
+    paused = sup.execute_task(task.task_id)
+    assert paused.state == TaskState.AWAITING_APPROVAL
+    request = ta._approval_store.list_pending()[0]
+    described = sup.describe_approval_request(task.task_id, request.request_id)
+    assert described is not None
+
+    sup.reject_step(paused.task_id, described["step_id"], reason="test rejection")
+
+    assert not marker.exists()
+    steps = store.list_task_steps(paused.task_id)
+    assert getattr(steps[0].state, "value", steps[0].state) == "FAILED"
+    assert "test rejection" in (steps[0].result_summary or "")
+    assert store.get_task(paused.task_id).state == TaskState.FAILED
+    assert ta._approval_store.list_pending() == []

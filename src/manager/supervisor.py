@@ -1056,6 +1056,32 @@ class Supervisor:
                 pending = None
         return pending
 
+    def describe_approval_request(
+        self,
+        task_id: str,
+        approval_request_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Return the validated step and binding behind a pending approval request.
+
+        This is the same step record and binding hash that execution re-checks, so
+        what the approval screen shows is exactly what will run on approval.
+        """
+        if not task_id or not approval_request_id:
+            return None
+        for step in self._store.list_task_steps(task_id):
+            state = getattr(step.state, "value", str(step.state))
+            if state != StepState.AWAITING_APPROVAL.value or not step.tool_name:
+                continue
+            snapshot = self._get_pending_approval_checkpoint(task_id, step.step_id)
+            if snapshot and snapshot.get("approval_request_id") == approval_request_id:
+                return {
+                    "step_id": step.step_id,
+                    "tool_name": step.tool_name,
+                    "arguments": dict(step.arguments or {}),
+                    "binding_sha256": snapshot.get("binding_sha256"),
+                }
+        return None
+
     def approve_step(
         self,
         task_id: str,

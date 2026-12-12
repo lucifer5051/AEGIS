@@ -146,12 +146,19 @@ export interface Approval {
   request_id: string;
   task_id?: string | null;
   step_id?: string | null;
-  tool_name?: string;
+  action_name?: string;
+  target_resource?: string;
+  parameters_summary?: string;
+  expires_at?: string;
+  /** Structured detail built from the validated tool call. */
+  tool_name?: string | null;
   action?: string;
+  target?: string | null;
   risk_level?: string;
-  rationale?: string;
-  requested_permissions?: string[];
-  created_at?: string;
+  reversible?: boolean;
+  undo?: string;
+  binding?: string | null;
+  details_available?: boolean;
   parameters?: Record<string, unknown>;
   status?: string;
 }

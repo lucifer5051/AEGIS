@@ -20,6 +20,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -101,6 +102,72 @@ def test_bare_root_bootstraps_to_the_tokenized_ui(app_and_client):
     page = client.get(f"/?token={TOKEN}")
     assert page.status_code == 200
     assert TOKEN in page.text
+
+
+def test_approval_detail_is_built_from_the_validated_step(app_and_client, monkeypatch):
+    """Regression for BUG 2: the approval card gets action, tool, target, redacted args, risk, undo."""
+    app, client, _, _ = app_and_client
+    record = SimpleNamespace(
+        request_id="req-1",
+        task_id="task-1",
+        action_name="filesystem.write",
+        action_risk_level="MEDIUM",
+        target_resource="*",
+        parameters_summary="file_write path: C:/work/plan.md",
+        expires_at="2026-12-13T10:00:00",
+        created_at="2026-12-12T10:00:00",
+    )
+    monkeypatch.setattr(app.approval_store, "list_pending", lambda: [record])
+    monkeypatch.setattr(
+        app.supervisor,
+        "describe_approval_request",
+        lambda task_id, request_id: {
+            "step_id": "step-1",
+            "tool_name": "file_write",
+            "arguments": {"path": "C:/work/plan.md", "content": "token=abc", "api_key": "sk-live-123"},
+            "binding_sha256": "b" * 64,
+        },
+    )
+
+    response = client.get("/api/approvals", headers=HEADERS)
+    assert response.status_code == 200
+    approval = response.json()["approvals"][0]
+
+    assert approval["tool_name"] == "file_write"
+    assert "C:/work/plan.md" in approval["action"]
+    assert approval["target"] == "C:/work/plan.md"
+    assert approval["risk_level"] == "MEDIUM"
+    assert approval["details_available"] is True
+    assert approval["parameters"]["path"] == "C:/work/plan.md"
+    assert approval["parameters"]["api_key"] == "[REDACTED]"
+    assert "sk-live-123" not in json.dumps(approval["parameters"])
+    assert isinstance(approval["reversible"], bool)
+    assert approval["undo"]
+    assert approval["binding"] == "b" * 16
+    # The summary is kept for audit, but the detail is what is rendered.
+    assert approval["parameters_summary"] == "file_write path: C:/work/plan.md"
+
+
+def test_approval_detail_says_so_when_the_step_is_gone(app_and_client, monkeypatch):
+    app, client, _, _ = app_and_client
+    record = SimpleNamespace(
+        request_id="req-2",
+        task_id="task-2",
+        action_name="restricted.step",
+        action_risk_level="HIGH",
+        target_resource="*",
+        parameters_summary="restricted.step",
+        expires_at=None,
+        created_at=None,
+    )
+    monkeypatch.setattr(app.approval_store, "list_pending", lambda: [record])
+    monkeypatch.setattr(app.supervisor, "describe_approval_request", lambda *_: None)
+
+    approval = client.get("/api/approvals", headers=HEADERS).json()["approvals"][0]
+    assert approval["details_available"] is False
+    assert approval["tool_name"] is None
+    assert approval["reversible"] is False
+    assert "no longer stored" in approval["undo"]
 
 
 def test_foreign_origin_is_rejected(app_and_client):

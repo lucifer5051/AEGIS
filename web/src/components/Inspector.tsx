@@ -1,7 +1,6 @@
-import { Check, ShieldQuestion, X } from "lucide-react";
-import { useState } from "react";
+import { X } from "lucide-react";
 import { useApp } from "../store/appStore";
-import { api } from "../lib/api";
+import { ApprovalCard } from "./ApprovalCard";
 import { formatClock } from "../lib/useResource";
 
 /** Contextual task inspector: live activity and pending approvals only. */
@@ -11,18 +10,6 @@ export function Inspector() {
   const refreshApprovals = useApp((s) => s.refreshApprovals);
   const toggleInspector = useApp((s) => s.toggleInspector);
   const streaming = useApp((s) => s.streaming);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  const decide = async (id: string, approve: boolean) => {
-    setBusy(id);
-    try {
-      if (approve) await api.approve(id);
-      else await api.reject(id, "Rejected from the inspector");
-    } finally {
-      setBusy(null);
-      await refreshApprovals();
-    }
-  };
 
   return (
     <aside className="inspector" aria-label="Activity inspector">
@@ -41,31 +28,12 @@ export function Inspector() {
         ) : null}
 
         {approvals.map((approval) => (
-          <div className="approval" key={approval.request_id}>
-            <h3>
-              <ShieldQuestion size={14} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
-              {approval.tool_name || approval.action || "Approval needed"}
-            </h3>
-            <p style={{ fontSize: "var(--fs-sm)" }}>{approval.rationale || "Permission-gated step."}</p>
-            <div className="approval-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={busy === approval.request_id}
-                onClick={() => void decide(approval.request_id, true)}
-              >
-                <Check size={12} aria-hidden="true" /> Approve
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={busy === approval.request_id}
-                onClick={() => void decide(approval.request_id, false)}
-              >
-                Reject
-              </button>
-            </div>
-          </div>
+          <ApprovalCard
+            key={approval.request_id}
+            approval={approval}
+            rejectionNote="Rejected from the inspector"
+            onDecided={() => void refreshApprovals()}
+          />
         ))}
 
         {activity.length === 0 && (approvals.length > 0 || streaming) ? (

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ShieldQuestion, Wrench, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { AlertTriangle, CheckCircle2, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
+import { ApprovalCard } from "../components/ApprovalCard";
 import { useResource, formatClock } from "../lib/useResource";
 import { api } from "../lib/api";
 import { Markdown } from "../components/Markdown";
@@ -36,43 +37,21 @@ function ToolTrail() {
 function PendingApproval() {
   const approvals = useApp((s) => s.approvals);
   const refreshApprovals = useApp((s) => s.refreshApprovals);
-  const [busy, setBusy] = useState(false);
   const first = approvals[0];
   if (!first) return null;
 
-  const act = async (approve: boolean) => {
-    setBusy(true);
-    try {
-      if (approve) await api.approve(first.request_id);
-      else await api.reject(first.request_id, "Rejected from the conversation view");
-    } finally {
-      setBusy(false);
-      await refreshApprovals();
-    }
-  };
-
   return (
-    <div className="approval" role="alert">
-      <h3>
-        <ShieldQuestion size={15} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
-        Approval required — {first.tool_name || first.action || "restricted action"}
-      </h3>
-      <p style={{ fontSize: "var(--fs-sm)" }}>{first.rationale || "SAGE wants to run a permission-gated step."}</p>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <span className="chip" data-tone="warn">
-          risk {first.risk_level || "unknown"}
-        </span>
-        {first.task_id ? <span className="chip">task {first.task_id}</span> : null}
-        {approvals.length > 1 ? <span className="chip">+{approvals.length - 1} more</span> : null}
-      </div>
-      <div className="approval-actions">
-        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void act(true)}>
-          Approve
-        </button>
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void act(false)}>
-          Reject
-        </button>
-      </div>
+    <div role="alert">
+      <ApprovalCard
+        approval={first}
+        rejectionNote="Rejected from the conversation view"
+        onDecided={() => void refreshApprovals()}
+      />
+      {approvals.length > 1 ? (
+        <p style={{ fontSize: "var(--fs-sm)", marginTop: 6 }}>
+          +{approvals.length - 1} more waiting in Proposals.
+        </p>
+      ) : null}
     </div>
   );
 }

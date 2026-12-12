@@ -417,24 +417,62 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     # Approvals — always validated through ApprovalStore (TrustCore backend)
     # -----------------------------------------------------------------------
 
+    def _approval_payload(a):
+        """Describe a pending approval from the validated step, never from model text."""
+        from src.tools.builtin import build_approval_details
+
+        step_info = None
+        supervisor = getattr(_sage_app, "_supervisor", None) or getattr(_sage_app, "supervisor", None)
+        if supervisor is not None and a.task_id:
+            try:
+                step_info = supervisor.describe_approval_request(a.task_id, a.request_id)
+            except Exception:
+                logger.debug("Could not describe approval %s from its step", a.request_id, exc_info=True)
+
+        if step_info:
+            details = build_approval_details(
+                step_info["tool_name"],
+                step_info["arguments"],
+                a.action_risk_level,
+                step_id=step_info["step_id"],
+                binding_sha256=step_info.get("binding_sha256"),
+                fallback_summary=a.parameters_summary,
+            )
+        else:
+            details = build_approval_details(
+                None,
+                {},
+                a.action_risk_level,
+                fallback_action=a.action_name,
+                fallback_summary=a.parameters_summary,
+            )
+
+        return {
+            "request_id": a.request_id,
+            "task_id": a.task_id,
+            "step_id": details["step_id"],
+            "created_at": getattr(a, "created_at", None),
+            "expires_at": a.expires_at,
+            "action_name": a.action_name,
+            "target_resource": a.target_resource,
+            "parameters_summary": a.parameters_summary,
+            # Structured detail rendered by the approval card.
+            "tool_name": details["tool"],
+            "action": details["action"],
+            "target": details["target"],
+            "risk_level": details["risk"],
+            "reversible": details["reversible"],
+            "undo": details["undo"],
+            "binding": details["binding"],
+            "details_available": details["available"],
+            "parameters": details["arguments"],
+        }
+
     @app.get("/api/approvals")
     async def list_approvals(request: Request):
         _check_auth(request)
         pending = _sage_app.approval_store.list_pending()
-        return {
-            "approvals": [
-                {
-                    "request_id": a.request_id,
-                    "task_id": a.task_id,
-                    "action_name": a.action_name,
-                    "action_risk_level": a.action_risk_level,
-                    "target_resource": a.target_resource,
-                    "parameters_summary": a.parameters_summary,
-                    "expires_at": a.expires_at,
-                }
-                for a in pending
-            ]
-        }
+        return {"approvals": [_approval_payload(a) for a in pending]}
 
     @app.post("/api/approval/{request_id}/approve")
     async def approve(request_id: str, body: ApprovalDecision, request: Request):
