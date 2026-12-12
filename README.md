@@ -211,6 +211,14 @@ python -m pip install --upgrade pip
 python -m pip install -e .
 ```
 
+`pip install -e .` declares every runtime dependency in `pyproject.toml`
+(FastAPI, Uvicorn, Pydantic, PyYAML, httpx, psutil, cryptography and the
+SQLCipher wheel). Two optional extras cover parts you may not need:
+`pip install -e ".[gui]"` for the PySide6 GUI and `pip install -e ".[local-llm]"`
+for llama-cpp and torch. The desktop UI needs nothing beyond the core install;
+the WhatsApp bridge additionally needs Node.js 22+ and `npm install` inside
+`bridge/`.
+
 If PowerShell blocks virtual-environment activation, use the Python executable directly:
 
 ```powershell
@@ -418,7 +426,7 @@ AI coding and documentation assistants may be used during development. They are 
 - **Repository name:** AEGIS
 - **Repository:** https://github.com/lucifer5051/AEGIS
 - **Citation metadata:** [CITATION.cff](CITATION.cff)
-- **License:** See [LICENSE](LICENSE) and the repository's licensing pull request for the current licensing terms. Do not assume a proposed license change is effective until it is merged.
+- **License:** MIT — see [LICENSE](LICENSE).
 
 ---
 
