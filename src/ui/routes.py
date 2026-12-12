@@ -33,6 +33,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.communication.identity import SAGE_IDENTITY
+
 logger = logging.getLogger("sage.ui.routes")
 
 ACTIONABLE_INTENTS = {"actionable_task", "multi_agent_delegation", "escalation"}
@@ -683,10 +685,12 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             display_name="Web User",
             permissions=[ChannelPermissionLevel.ADMIN],
         )
-        system_prompt = ""
+        system_prompt = SAGE_IDENTITY
         if handler is not None:
             try:
-                system_prompt = handler._build_system_prompt(ctx)
+                built = handler._build_system_prompt(ctx)
+                if built and built.strip():
+                    system_prompt = built
             except Exception:
                 logger.debug("System prompt build failed", exc_info=True)
         aliases = {"fast", "balanced", "reasoning", "coding", "local"}

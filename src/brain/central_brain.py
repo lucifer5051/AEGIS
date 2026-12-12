@@ -12,6 +12,7 @@ import re
 from uuid import uuid4
 
 from src.brain.delegation import DelegationEngine, DelegationSecurityError
+from src.communication.identity import SAGE_IDENTITY
 from src.brain.models import (
     AgentProfile,
     BrainIntent,
@@ -327,7 +328,8 @@ class CentralBrain:
         req = ModelRequest(
             prompt=text,
             system_prompt=(
-                f"You are the Central Brain answering an escalated request from {sender_id}. "
+                SAGE_IDENTITY
+                + f"\n\nYou are the Central Brain answering an escalated request from {sender_id}. "
                 "Provide a structured, accurate, and authoritative technical response."
             ),
             task_category=TaskCategory.REASONING if classification.requires_reasoning_model else TaskCategory.GENERAL_CHAT,
