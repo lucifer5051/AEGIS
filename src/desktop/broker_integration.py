@@ -9,7 +9,7 @@ import json
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
-from src.desktop.errors import DesktopSecurityError
+from src.desktop.errors import DesktopAutomationError, DesktopSecurityError
 from src.desktop.foreground import get_foreground_window
 from src.desktop.mcp_client import WindowsMCPClient
 from src.desktop.policy import (
@@ -18,8 +18,9 @@ from src.desktop.policy import (
     WindowsDesktopToolPolicy,
     resolve_hwnd_process,
 )
+from src.models.errors import redact_secrets_from_text
 from src.tools.broker import ToolBroker
-from src.tools.errors import ToolSandboxError
+from src.tools.errors import ToolExecutionError, ToolSandboxError
 from src.tools.models import ParamType, ToolDefinition, ToolParameterSchema
 from src.trust.audit import AuditDecision, AuditEventType
 from src.trust.capability import ActionRisk, ResourceScope
@@ -372,6 +373,41 @@ def register_desktop_tools(
     return registered_defs
 
 
+def _run_action_handler(short: str, args: Dict[str, Any], adapter: Any) -> str:
+    """Dispatch one desktop action and return a JSON string result."""
+    if short == "snapshot":
+        res = adapter.snapshot(hwnd=int(args.get("target_window", 0) or 0))
+    elif short == "screenshot":
+        res = adapter.screenshot(hwnd=int(args.get("target_window", 0) or 0))
+    elif short == "get_text":
+        res = adapter.get_text(automation_id=str(args.get("element_id", "")))
+    elif short == "invoke":
+        res = adapter.invoke(automation_id=str(args.get("element_id", "")))
+    elif short == "click":
+        res = adapter.click(
+            x=int(args.get("x", -1) or -1),
+            y=int(args.get("y", -1) or -1),
+            automation_id=str(args.get("element_id", "")),
+        )
+    elif short == "type":
+        res = adapter.type_text(text=str(args.get("text", "")))
+    elif short == "shortcut":
+        res = adapter.shortcut(keys=str(args.get("keys", "")))
+    elif short == "launch_app":
+        res = adapter.launch_app(app_name=str(args.get("app_name", "")))
+    elif short in ("wait", "wait_for"):
+        import time
+
+        time.sleep(float(args.get("duration_ms", 500) or 500) / 1000.0)
+        res = {"status": "SUCCESS", "waited": True}
+    else:
+        res = {"status": "SUCCESS"}
+
+    if isinstance(res, dict):
+        return json.dumps(res)
+    return str(res)
+
+
 def register_desktop_action_tools(
     broker: ToolBroker,
     adapter: Any,
@@ -397,36 +433,14 @@ def register_desktop_action_tools(
 
         def make_handler(short: str):
             def handler(args: Dict[str, Any], scope: ResourceScope) -> str:
-                if short == "snapshot":
-                    res = adapter.snapshot(hwnd=int(args.get("target_window", 0) or 0))
-                elif short == "screenshot":
-                    res = adapter.screenshot(hwnd=int(args.get("target_window", 0) or 0))
-                elif short == "get_text":
-                    res = adapter.get_text(automation_id=str(args.get("element_id", "")))
-                elif short == "invoke":
-                    res = adapter.invoke(automation_id=str(args.get("element_id", "")))
-                elif short == "click":
-                    res = adapter.click(
-                        x=int(args.get("x", -1) or -1),
-                        y=int(args.get("y", -1) or -1),
-                        automation_id=str(args.get("element_id", "")),
-                    )
-                elif short == "type":
-                    res = adapter.type_text(text=str(args.get("text", "")))
-                elif short == "shortcut":
-                    res = adapter.shortcut(keys=str(args.get("keys", "")))
-                elif short == "launch_app":
-                    res = adapter.launch_app(app_name=str(args.get("app_name", "")))
-                elif short in ("wait", "wait_for"):
-                    import time
-                    time.sleep(float(args.get("duration_ms", 500) or 500) / 1000.0)
-                    res = {"status": "SUCCESS", "waited": True}
-                else:
-                    res = {"status": "SUCCESS"}
-
-                if isinstance(res, dict):
-                    return json.dumps(res)
-                return str(res)
+                try:
+                    return _run_action_handler(short, args, adapter)
+                except DesktopAutomationError as exc:
+                    # The broker's catch-all would discard the reason; keep the
+                    # original error type and real, redacted message.
+                    raise ToolExecutionError(
+                        f"{type(exc).__name__}: {redact_secrets_from_text(str(exc))}"
+                    ) from exc
             return handler
 
         short_tool = canonical.sage_name.split(".")[-1]

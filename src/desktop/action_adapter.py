@@ -6,6 +6,11 @@ Translates authorized SAGE tool invocations into concrete UI Automation actions.
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from src.desktop.client import DesktopObserverClient
@@ -14,6 +19,69 @@ from src.desktop.errors import DesktopProcessError, DesktopSecurityError
 from src.desktop.policy import WindowsDesktopToolPolicy
 
 logger = logging.getLogger(__name__)
+
+#: Install roots searched (two levels deep) for an allowlisted executable that
+#: is not on PATH, e.g. Edge under Program Files (x86) or a per-user Spotify.
+_INSTALL_ROOTS = (
+    "%ProgramFiles%",
+    "%ProgramFiles(x86)%",
+    "%LOCALAPPDATA%\\Programs",
+    "%APPDATA%",
+    "%SystemRoot%",
+    "%SystemRoot%\\System32",
+)
+
+
+@lru_cache(maxsize=None)
+def resolve_allowlisted_executable(name: str) -> Optional[str]:
+    """Locate an already-allowlisted executable and return its absolute path.
+
+    The caller has validated *name* against the application allowlist; this
+    only finds where it is installed so it can be launched by full path when it
+    is missing from PATH. The returned file must share the validated basename,
+    so a match can never swap in a different binary.
+    """
+    wanted = Path(name).name.lower()
+    found = shutil.which(name)
+    if found and Path(found).name.lower() == wanted:
+        return str(Path(found).resolve())
+
+    if os.name == "nt":
+        try:
+            import winreg
+
+            for root, flag in (
+                (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_64KEY),
+                (winreg.HKEY_CURRENT_USER, winreg.KEY_READ),
+            ):
+                try:
+                    with winreg.OpenKey(
+                        root,
+                        rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}",
+                        0,
+                        flag,
+                    ) as key:
+                        value, _ = winreg.QueryValueEx(key, "")
+                except OSError:
+                    continue
+                candidate = Path(str(value))
+                if candidate.name.lower() == wanted and candidate.is_file():
+                    return str(candidate)
+        except ImportError:  # pragma: no cover - winreg is Windows-only
+            pass
+
+    for root in _INSTALL_ROOTS:
+        base = os.path.expandvars(root)
+        if not base or base == root or not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            depth = Path(dirpath).relative_to(base).parts
+            if len(depth) >= 3:
+                dirnames[:] = []
+            for filename in filenames:
+                if filename.lower() == wanted:
+                    return str(Path(dirpath, filename))
+    return None
 
 
 class DesktopActionAdapter:
@@ -100,7 +168,17 @@ class DesktopActionAdapter:
     def launch_app(self, app_name: str) -> Dict[str, Any]:
         """Launch an allowlisted application."""
         validated_app = self._policy.validate_application_launch(app_name)
-        # Execute allowlisted application
-        import subprocess
-        proc = subprocess.Popen([validated_app])
-        return {"status": "SUCCESS", "launched": validated_app, "pid": proc.pid}
+        executable = resolve_allowlisted_executable(validated_app)
+        if executable is None:
+            raise DesktopProcessError(
+                f"'{validated_app}' is allowlisted but not installed on this PC; "
+                "it was not found on PATH, in the Windows App Paths registry, or "
+                "in the standard install folders."
+            )
+        try:
+            proc = subprocess.Popen([executable])
+        except OSError as exc:
+            raise DesktopProcessError(
+                f"Could not start '{executable}': {exc.strerror or exc}"
+            ) from exc
+        return {"status": "SUCCESS", "launched": executable, "pid": proc.pid}

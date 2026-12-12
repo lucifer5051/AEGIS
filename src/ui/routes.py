@@ -78,7 +78,56 @@ def _dump(obj: Any) -> Any:
         return obj.value
     if hasattr(obj, "__dict__"):
         return {k: _dump(v) for k, v in vars(obj).items() if not k.startswith("_")}
+    slots = getattr(type(obj), "__slots__", ())
+    if isinstance(slots, str):
+        slots = (slots,)
+    if slots:
+        return {k: _dump(getattr(obj, k, None)) for k in slots if not k.startswith("_")}
     return str(obj)
+
+
+def _redact(text: Any) -> str:
+    """Strip secrets from an error or summary before it reaches the UI."""
+    from src.models.errors import redact_secrets_from_text
+
+    return redact_secrets_from_text(str(text or ""))
+
+
+def _goal_detail(result: Any) -> Dict[str, Any]:
+    """Flatten a supervisor GoalExecutionResult for the chat API.
+
+    GoalExecutionResult uses __slots__, so _dump would degrade it to repr()
+    and the failure reason would never reach the chat; read its fields directly.
+    """
+    task = getattr(result, "task_record", None)
+    synthesis = getattr(result, "synthesis", "") or ""
+    error = getattr(task, "error_summary", None) or synthesis
+    state = getattr(task, "state", None)
+    return {
+        "ok": bool(getattr(result, "success", False)),
+        "synthesis": _redact(synthesis),
+        "error": _redact(error),
+        "task_id": getattr(task, "task_id", None),
+        "state": getattr(state, "value", state),
+    }
+
+
+def format_task_summary(detail: Dict[str, Any]) -> str:
+    """Turn a task detail dict into a chat sentence that names the real reason."""
+    synthesis = str(detail.get("synthesis") or "").strip()
+    if not detail.get("ok"):
+        reason = str(detail.get("error") or "").strip() or synthesis
+        if reason:
+            return f"Task could not complete: {reason}"
+        return (
+            "Task could not complete: the supervisor reported a failure "
+            "without a reason."
+        )
+    if synthesis:
+        return synthesis
+    if detail.get("task_id"):
+        return f"Task {detail.get('task_id')} finished with state {detail.get('state', 'COMPLETED')}."
+    return "Task finished."
 
 
 def _sse(event: str, data: Any) -> str:
@@ -666,22 +715,14 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 logger.debug("Could not mirror the chat session for the supervisor", exc_info=True)
         try:
             result = supervisor.execute_goal(text, actor="web-user", session_id=session_id)
-            return {"ok": bool(getattr(result, "success", False)), "result": _dump(result)}
         except Exception as exc:
             logger.exception("Goal execution failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _redact(str(exc) or type(exc).__name__)}
+
+        return _goal_detail(result)
 
     def _summarize_task(detail: Dict[str, Any]) -> str:
-        if not detail.get("ok"):
-            return f"Task could not complete: {detail.get('error', 'unknown error')}"
-        data = detail.get("result") or {}
-        for key in ("final_answer", "summary", "answer", "output"):
-            value = data.get(key) if isinstance(data, dict) else None
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        if isinstance(data, dict) and data.get("task_id"):
-            return f"Task {data.get('task_id')} finished with state {data.get('state', 'COMPLETED')}."
-        return "Task finished."
+        return format_task_summary(detail)
 
     @router.post("/api/chat/stream")
     async def chat_stream(body: ChatBody, request: Request):

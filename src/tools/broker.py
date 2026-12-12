@@ -32,6 +32,7 @@ from src.tools.errors import (
     DuplicateToolError,
     OutputSanitizationError,
     ToolArgumentError,
+    ToolBrokerError,
     ToolExecutionError,
     ToolNotFoundError,
     ToolSandboxError,
@@ -446,6 +447,10 @@ class ToolBroker:
         handler = self._inline_handlers[defn.name]
         try:
             raw_output = handler(validated_args, scope)
+        except ToolBrokerError as exc:
+            # Our own fail-closed errors carry deliberate, redacted messages;
+            # forward the reason unchanged so the UI can show it.
+            raise ToolExecutionError(str(exc)) from exc
         except Exception as exc:
             hint = getattr(exc, "policy_hint", None)
             message = f"Inline handler for '{defn.name}' raised {type(exc).__name__}."
