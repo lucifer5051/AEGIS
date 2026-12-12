@@ -12,6 +12,7 @@ const TITLES: Record<ViewId, string> = {
   schedules: "Schedules",
   memory: "Memory",
   capabilities: "Capabilities",
+  connections: "Connections",
   proposals: "Proposals",
   setup: "Setup",
   settings: "Settings",

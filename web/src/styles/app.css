@@ -1550,3 +1550,35 @@ table.data tr:hover td {
     transform: rotate(360deg);
   }
 }
+
+/* Connections: pairing QR and bridge log stay monospace and scroll, never widen the page */
+.qr,
+.log {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  border-radius: 8px;
+  padding: 12px;
+  overflow: auto;
+  max-width: 100%;
+}
+
+.qr {
+  line-height: 1;
+  font-size: 12px;
+  color: #fff;
+  background: #fff;
+}
+
+.qr::selection {
+  background: #fff;
+}
+
+.log {
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 320px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+

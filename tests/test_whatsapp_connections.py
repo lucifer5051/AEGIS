@@ -1,0 +1,114 @@
+"""BUG 5 regressions: the Connections page reports real WhatsApp state.
+
+No bridge process is started here; these cover the honesty rules — never
+"connected" without a saved session, simulation clearly labelled, contacts
+capped and masked, and a failed start showing the real error.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from src.storage.database import initialize_runtime_database
+from src.ui.whatsapp_connections import MAX_WHATSAPP_CONTACTS, WhatsAppConnectionManager
+
+
+def _manager(tmp_path: Path) -> WhatsAppConnectionManager:
+    db = initialize_runtime_database(
+        tmp_path / "connections.db", migrations_dir=Path(__file__).parent.parent / "migrations"
+    )
+    db.close()
+    auth_dir = tmp_path / "session"
+    auth_dir.mkdir(exist_ok=True)
+    return WhatsAppConnectionManager(
+        project_root=Path(__file__).parent.parent,
+        database_path=tmp_path / "connections.db",
+        auth_dir=auth_dir,
+    )
+
+
+def test_missing_session_is_never_reported_connected(tmp_path):
+    manager = _manager(tmp_path)
+    status = manager.status()
+    assert status["state"] == "not_connected"
+    assert status["paired"] is False
+    assert status["process_running"] is False
+
+
+def test_saved_session_reports_connected(tmp_path):
+    manager = _manager(tmp_path)
+    (manager._auth_dir / "creds.json").write_text("{}", encoding="utf-8")
+    status = manager.status()
+    assert status["state"] == "connected"
+    assert status["paired"] is True
+
+
+def test_simulation_is_persisted_and_labelled(tmp_path):
+    manager = _manager(tmp_path)
+    on = manager.set_simulation(True)
+    assert on["simulation"] is True
+    assert on["state"] == "simulation"
+    assert "simulated" in on["detail"].lower()
+
+    again = _manager(tmp_path).status()
+    assert again["simulation"] is True
+
+    off = manager.set_simulation(False)
+    assert off["simulation"] is False
+    assert off["state"] != "simulation"
+
+
+def test_contacts_are_capped_and_masked(tmp_path):
+    manager = _manager(tmp_path)
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    with manager._db() as conn:
+        for index in range(20):
+            conn.execute(
+                "INSERT INTO whatsapp_contact_settings (contact_jid, label, style_mode, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (f"91987654{index:04d}@s.whatsapp.net", f"Contact {index}", "normal", now),
+            )
+    contacts = manager.contacts()
+    assert len(contacts) == MAX_WHATSAPP_CONTACTS
+    assert all("****" in contact["jid"] for contact in contacts)
+
+
+def test_connect_failure_shows_the_real_reason(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(
+        "src.ui.whatsapp_connections.shutil.which", lambda name: None, raising=False
+    )
+    status = manager.connect()
+    assert status["state"] == "error"
+    assert "Node.js" in status["detail"]
+
+
+def test_connection_endpoints_serve_real_state(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.ui import routes as routes_mod
+    from src.ui.whatsapp_connections import WhatsAppConnectionManager
+
+    manager = _manager(tmp_path)
+
+    app_obj = FastAPI()
+    app_obj._whatsapp_connection_manager = manager
+    app_obj.include_router(routes_mod.build_router(lambda: app_obj, lambda request: None))
+    client = TestClient(app_obj)
+
+    status = client.get("/api/connections/whatsapp").json()
+    assert status["state"] == "not_connected"
+    assert status["contacts"] == []
+    assert status["max_contacts"] == MAX_WHATSAPP_CONTACTS
+
+    turned_on = client.post(
+        "/api/connections/whatsapp/simulation", json={"enabled": True}
+    ).json()
+    assert turned_on["state"] == "simulation"
+    assert manager.simulation_enabled() is True
+
+    stopped = client.post("/api/connections/whatsapp/disconnect").json()
+    assert stopped["process_running"] is False

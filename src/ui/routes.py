@@ -19,6 +19,7 @@ Security model
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import logging
 import os
@@ -193,6 +194,10 @@ class MemoryWrite(BaseModel):
 # ---------------------------------------------------------------------------
 # Router
 # ---------------------------------------------------------------------------
+
+
+class WhatsAppSimulationBody(BaseModel):
+    enabled: bool
 
 
 def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], None]) -> APIRouter:
@@ -882,5 +887,52 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             "pending_approvals": pending,
             "checked_at": _iso_now(),
         }
+
+    # ------------------------------------------------------------------
+    # Connections - WhatsApp (real bridge state, never simulated as "connected")
+    # ------------------------------------------------------------------
+    def _whatsapp_manager() -> Any:
+        from src.runtime import _default_runtime_db_path
+        from src.ui.whatsapp_connections import WhatsAppConnectionManager
+
+        app = get_app()
+        manager = getattr(app, "_whatsapp_connection_manager", None)
+        if manager is None:
+            manager = WhatsAppConnectionManager(
+                Path(__file__).resolve().parents[2], _default_runtime_db_path()
+            )
+            # One manager per app keeps the runtime child's state across requests.
+            setattr(app, "_whatsapp_connection_manager", manager)
+            atexit.register(manager.stop_all)
+        return manager
+
+    @router.get("/api/connections/whatsapp")
+    def whatsapp_connection_status() -> Dict[str, Any]:
+        try:
+            return _whatsapp_manager().status()
+        except Exception as exc:
+            logger.exception("whatsapp status failed")
+            return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
+
+    @router.post("/api/connections/whatsapp/connect")
+    def whatsapp_connection_connect() -> Dict[str, Any]:
+        try:
+            return _whatsapp_manager().connect()
+        except Exception as exc:
+            return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
+
+    @router.post("/api/connections/whatsapp/disconnect")
+    def whatsapp_connection_disconnect() -> Dict[str, Any]:
+        try:
+            return _whatsapp_manager().disconnect()
+        except Exception as exc:
+            return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
+
+    @router.post("/api/connections/whatsapp/simulation")
+    def whatsapp_connection_simulation(body: WhatsAppSimulationBody) -> Dict[str, Any]:
+        try:
+            return _whatsapp_manager().set_simulation(body.enabled)
+        except Exception as exc:
+            return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
 
     return router

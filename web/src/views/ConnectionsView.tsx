@@ -1,0 +1,194 @@
+import { useCallback, useEffect, useState } from "react";
+import { QrCode, RefreshCw, ShieldAlert, Unplug, Wifi } from "lucide-react";
+import { api, type WhatsAppStatus } from "../lib/api";
+import { Chip, ErrorState, Loading, ViewHead } from "../components/ui";
+
+const STATE_LABEL: Record<WhatsAppStatus["state"], string> = {
+  not_connected: "Not connected",
+  waiting_for_qr: "Waiting for QR",
+  connected: "Connected",
+  error: "Error",
+  simulation: "Simulation",
+};
+
+const STATE_TONE: Record<WhatsAppStatus["state"], "ok" | "warn" | "error" | "neutral"> = {
+  not_connected: "neutral",
+  waiting_for_qr: "warn",
+  connected: "ok",
+  error: "error",
+  simulation: "warn",
+};
+
+export function ConnectionsView() {
+  const [status, setStatus] = useState<WhatsAppStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"connect" | "disconnect" | "sim" | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await api.whatsappStatus());
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), status?.process_running ? 3000 : 15000);
+    return () => window.clearInterval(timer);
+  }, [load, status?.process_running]);
+
+  const run = async (kind: "connect" | "disconnect" | "sim") => {
+    setBusy(kind);
+    try {
+      const next =
+        kind === "connect"
+          ? await api.whatsappConnect()
+          : kind === "disconnect"
+            ? await api.whatsappDisconnect()
+            : await api.whatsappSimulation(!(status?.simulation ?? false));
+      setStatus(next);
+      setError(next.state === "error" ? next.detail : null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="view-inner">
+      <ViewHead eyebrow="Channels" title="Connections">
+        WhatsApp runs through the existing Baileys bridge. This page reports what the bridge and runtime actually
+        report — it never shows a connected state that is not real.
+      </ViewHead>
+
+      {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
+      {!status && !error ? <Loading label="Reading bridge state…" /> : null}
+
+      {status ? (
+        <>
+          <article className="card">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <h3>
+                <Wifi size={16} /> WhatsApp
+              </h3>
+              <Chip tone={STATE_TONE[status.state]}>{STATE_LABEL[status.state]}</Chip>
+            </div>
+            <p>{status.detail}</p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+              <Chip tone={status.node_available ? "ok" : "error"}>
+                {status.node_available ? "Node.js found" : "Node.js missing"}
+              </Chip>
+              <Chip tone={status.bridge_ready ? "ok" : "warn"}>
+                {status.bridge_ready ? "bridge installed" : "bridge deps missing"}
+              </Chip>
+              <Chip tone={status.paired ? "ok" : "neutral"}>
+                {status.paired ? "session saved" : "no saved session"}
+              </Chip>
+              <Chip tone={status.process_running ? "ok" : "neutral"}>
+                {status.process_running ? "runtime running" : "runtime stopped"}
+              </Chip>
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy !== null || status.process_running}
+                onClick={() => void run("connect")}
+              >
+                <QrCode size={16} /> {busy === "connect" ? "Starting…" : "Connect / show QR"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy !== null || !status.process_running}
+                onClick={() => void run("disconnect")}
+              >
+                <Unplug size={16} /> {busy === "disconnect" ? "Stopping…" : "Disconnect"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy !== null}
+                onClick={() => void run("sim")}
+              >
+                <RefreshCw size={16} />{" "}
+                {busy === "sim" ? "Saving…" : status.simulation ? "Turn simulation off" : "Turn simulation on"}
+              </button>
+            </div>
+          </article>
+
+          {status.state === "waiting_for_qr" ? (
+            <article className="card">
+              <h3>Scan to pair</h3>
+              <p>
+                Open WhatsApp → Linked devices → Link a device, then scan this code. The code refreshes while the
+                runtime runs; press Connect again if it expires.
+              </p>
+              {status.qr ? (
+                <pre className="qr" aria-label="WhatsApp pairing code">
+                  {status.qr}
+                </pre>
+              ) : (
+                <p>No pairing code yet — the runtime is still starting. Watch the log below.</p>
+              )}
+            </article>
+          ) : null}
+
+          {status.state === "simulation" ? (
+            <article className="card">
+              <h3>Simulation mode is ON</h3>
+              <p>
+                Incoming and outgoing messages are simulated for demos and tests. Nothing is sent to WhatsApp and no
+                real contact sees anything. Turn it off before connecting a real session.
+              </p>
+            </article>
+          ) : null}
+
+          <article className="card">
+            <h3>
+              <ShieldAlert size={16} /> Account risk
+            </h3>
+            <p>
+              Unofficial bridges such as this one can get a WhatsApp account banned. Use a spare number, keep the
+              approved-contact list short, and never send bulk or unsolicited messages.
+            </p>
+          </article>
+
+          <article className="card">
+            <h3>
+              Approved contacts ({status.contacts.length}/{status.max_contacts})
+            </h3>
+            {status.contacts.length === 0 ? (
+              <p>
+                No contacts are approved yet. Add one with{" "}
+                <code>python -m src whatsapp add --jid &lt;number&gt;</code>; only approved contacts can receive
+                drafts.
+              </p>
+            ) : (
+              <ul>
+                {status.contacts.map((contact) => (
+                  <li key={contact.jid}>
+                    <strong>{contact.label || contact.jid}</strong> <code>{contact.jid}</code>{" "}
+                    <Chip>{contact.style_mode}</Chip>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </article>
+
+          <article className="card">
+            <h3>Bridge log</h3>
+            {status.log_tail.length === 0 ? (
+              <p>No output yet. The log shows exactly what the bridge prints, secrets redacted by the bridge.</p>
+            ) : (
+              <pre className="log">{status.log_tail.join("\n")}</pre>
+            )}
+          </article>
+        </>
+      ) : null}
+    </div>
+  );
+}

@@ -22,6 +22,7 @@ export type ViewId =
   | "schedules"
   | "memory"
   | "capabilities"
+  | "connections"
   | "proposals"
   | "setup"
   | "settings";

@@ -3,6 +3,7 @@ import {
   Boxes,
   CalendarClock,
   Cpu,
+  Link2,
   FolderOpen,
   Gauge,
   LayoutGrid,
@@ -51,6 +52,7 @@ const GROUPS: { label: string; items: NavEntry[] }[] = [
     items: [
       { id: "memory", label: "Memory", icon: <Boxes size={16} /> },
       { id: "capabilities", label: "Capabilities", icon: <Plug size={16} /> },
+      { id: "connections", label: "Connections", icon: <Link2 size={16} /> },
       { id: "proposals", label: "Proposals", icon: <ShieldQuestion size={16} /> },
       { id: "setup", label: "Setup", icon: <Gauge size={16} /> },
       { id: "settings", label: "Settings", icon: <Settings size={16} /> },

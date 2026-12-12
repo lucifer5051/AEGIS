@@ -215,6 +215,21 @@ export interface MemoryRecord {
 
 /* -------------------------------------------------------------------- API -- */
 
+export interface WhatsAppStatus {
+  state: "not_connected" | "waiting_for_qr" | "connected" | "error" | "simulation";
+  detail: string;
+  paired: boolean;
+  process_running: boolean;
+  qr: string;
+  simulation: boolean;
+  auth_dir: string;
+  log_tail: string[];
+  contacts: { jid: string; label: string; style_mode: string; updated_at: string }[];
+  max_contacts: number;
+  bridge_ready: boolean;
+  node_available: boolean;
+}
+
 export const api = {
   statusDetail: () => request<StatusDetail>("/api/status/detail"),
   sessions: (agentId = "friday") =>
@@ -252,6 +267,16 @@ export const api = {
       body: JSON.stringify({ content }),
     }),
   capabilities: () => request<{ tools: unknown[]; tool_count: number; mcp: unknown[] }>("/api/capabilities"),
+  whatsappStatus: () => request<WhatsAppStatus>("/api/connections/whatsapp"),
+  whatsappConnect: () =>
+    request<WhatsAppStatus>("/api/connections/whatsapp/connect", { method: "POST" }),
+  whatsappDisconnect: () =>
+    request<WhatsAppStatus>("/api/connections/whatsapp/disconnect", { method: "POST" }),
+  whatsappSimulation: (enabled: boolean) =>
+    request<WhatsAppStatus>("/api/connections/whatsapp/simulation", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
   setup: () => request<{ checks: { id: string; label: string; status: string; detail: string }[]; models_ready: number }>(
     "/api/setup",
   ),

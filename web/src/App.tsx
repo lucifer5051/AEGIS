@@ -14,6 +14,7 @@ import { ArtifactsView } from "./views/ArtifactsView";
 import { SchedulesView } from "./views/SchedulesView";
 import { MemoryView } from "./views/MemoryView";
 import { CapabilitiesView } from "./views/CapabilitiesView";
+import { ConnectionsView } from "./views/ConnectionsView";
 import { ProposalsView } from "./views/ProposalsView";
 import { SetupView } from "./views/SetupView";
 import { SettingsView } from "./views/SettingsView";
@@ -29,6 +30,7 @@ const VIEWS: Record<ViewId, () => ReactElement> = {
   schedules: SchedulesView,
   memory: MemoryView,
   capabilities: CapabilitiesView,
+  connections: ConnectionsView,
   proposals: ProposalsView,
   setup: SetupView,
   settings: SettingsView,
