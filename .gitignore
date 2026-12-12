@@ -90,3 +90,8 @@ smoke_results/
 eval_results/
 
 live_pack_results/
+
+# Playwright and local run output
+web/test-results/
+web/playwright-report/
+artifacts/

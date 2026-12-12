@@ -1,0 +1,223 @@
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, ShieldQuestion, Wrench, X } from "lucide-react";
+import { useApp } from "../store/appStore";
+import { useResource, formatClock } from "../lib/useResource";
+import { api } from "../lib/api";
+import { Markdown } from "../components/Markdown";
+import { Composer } from "../components/Composer";
+import { ErrorState } from "../components/ui";
+
+function ToolTrail() {
+  const activity = useApp((s) => s.activity);
+  const tools = activity
+    .filter((event) => event.event_type.startsWith("tool.") || event.event_type.startsWith("step."))
+    .slice(0, 6);
+  if (!tools.length) return null;
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      {tools.map((event, index) => (
+        <details className="tool-card" key={`${event.event_type}-${index}`}>
+          <summary>
+            <Wrench size={13} aria-hidden="true" />
+            <span className="tool-name">{event.event_type}</span>
+            <span style={{ marginLeft: "auto", fontSize: "var(--fs-2xs)" }}>{formatClock(event.timestamp)}</span>
+          </summary>
+          <div className="tool-body">
+            <span className="mono-sm">{event.component || "runtime"}</span>
+            {event.message ? <p>{event.message}</p> : null}
+            {event.payload ? <pre>{JSON.stringify(event.payload, null, 2)}</pre> : null}
+          </div>
+        </details>
+      ))}
+    </div>
+  );
+}
+
+function PendingApproval() {
+  const approvals = useApp((s) => s.approvals);
+  const refreshApprovals = useApp((s) => s.refreshApprovals);
+  const [busy, setBusy] = useState(false);
+  const first = approvals[0];
+  if (!first) return null;
+
+  const act = async (approve: boolean) => {
+    setBusy(true);
+    try {
+      if (approve) await api.approve(first.request_id);
+      else await api.reject(first.request_id, "Rejected from the conversation view");
+    } finally {
+      setBusy(false);
+      await refreshApprovals();
+    }
+  };
+
+  return (
+    <div className="approval" role="alert">
+      <h3>
+        <ShieldQuestion size={15} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
+        Approval required — {first.tool_name || first.action || "restricted action"}
+      </h3>
+      <p style={{ fontSize: "var(--fs-sm)" }}>{first.rationale || "SAGE wants to run a permission-gated step."}</p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <span className="chip" data-tone="warn">
+          risk {first.risk_level || "unknown"}
+        </span>
+        {first.task_id ? <span className="chip">task {first.task_id}</span> : null}
+        {approvals.length > 1 ? <span className="chip">+{approvals.length - 1} more</span> : null}
+      </div>
+      <div className="approval-actions">
+        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void act(true)}>
+          Approve
+        </button>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void act(false)}>
+          Reject
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const PROMPTS = [
+  { label: "Summarise what this machine can do", detail: "capabilities" },
+  { label: "Create a file called notes.md with today's plan", detail: "runs a real tool" },
+  { label: "Explain how SAGE enforces approvals", detail: "design" },
+  { label: "List the files in the demo workspace", detail: "workspace" },
+];
+
+export function ChatView() {
+  const messages = useApp((s) => s.messages);
+  const streaming = useApp((s) => s.streaming);
+  const streamText = useApp((s) => s.streamText);
+  const phase = useApp((s) => s.phase);
+  const threadError = useApp((s) => s.threadError);
+  const threadLoading = useApp((s) => s.threadLoading);
+  const draftError = useApp((s) => s.draftError);
+  const dismissDraftError = useApp((s) => s.dismissDraftError);
+  const send = useApp((s) => s.send);
+  const sessionId = useApp((s) => s.activeSessionId);
+  const status = useApp((s) => s.status);
+  const openSession = useApp((s) => s.openSession);
+
+  const models = useResource(() => api.models(), []);
+  const scroller = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 260;
+    if (nearBottom || streaming) {
+      element.scrollTo({ top: element.scrollHeight, behavior: streaming ? "auto" : "smooth" });
+    }
+  }, [messages.length, streamText, streaming]);
+
+  const readyModels = (models.data?.models ?? []).filter((entry) => entry.status === "READY");
+  const visibleModels = readyModels.length ? readyModels : models.data?.models ?? [];
+  const showWelcome = !threadLoading && !threadError && messages.length === 0 && !streaming;
+
+  return (
+    <>
+      <div className="conversation" ref={scroller} aria-live="polite" aria-busy={streaming}>
+        {threadLoading ? (
+          <div className="thread">
+            <div className="skeleton skeleton-row" style={{ height: 18 }} />
+            <div className="skeleton skeleton-row" />
+            <div className="skeleton skeleton-row" />
+          </div>
+        ) : threadError ? (
+          <div className="thread">
+            <ErrorState message={threadError} onRetry={() => (sessionId ? void openSession(sessionId) : undefined)} />
+          </div>
+        ) : showWelcome ? (
+          <div className="welcome">
+            <span className="view-eyebrow">Local-first assistant</span>
+            <h1>
+              Think out loud with an agent that can <em>act</em>.
+            </h1>
+            <p>
+              Ask in plain language. SAGE plans, calls its tools and shows every step — model, approvals and
+              artifacts stay visible without crowding the page you are reading.
+            </p>
+            <div className="prompt-grid">
+              {PROMPTS.map((prompt) => (
+                <button
+                  type="button"
+                  key={prompt.label}
+                  className="prompt-chip"
+                  onClick={() => void send(prompt.label, models.data?.active_model ?? null)}
+                >
+                  {prompt.label}
+                  <span>{prompt.detail}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="thread">
+            {messages.map((message) => {
+              const isUser = message.role === "user";
+              return (
+                <article className={`msg ${isUser ? "msg-user" : "msg-agent"}`} key={message.localId}>
+                  <div className="msg-meta">
+                    <span className="msg-author">{isUser ? "You" : status?.agents?.[0]?.name || "SAGE"}</span>
+                    <span>{formatClock(message.timestamp)}</span>
+                    {message.model_name && message.model_name !== "supervisor" ? (
+                      <span>{message.model_name}</span>
+                    ) : null}
+                  </div>
+                  <div className="msg-body">{isUser ? message.content : <Markdown text={message.content} />}</div>
+                </article>
+              );
+            })}
+
+            {streaming ? (
+              <article className="msg msg-agent">
+                <div className="msg-meta">
+                  <span className="msg-author">SAGE</span>
+                  <span>{phase === "executing" ? "running a task" : "generating"}</span>
+                </div>
+                <div className="msg-body">
+                  {streamText ? <Markdown text={streamText} /> : null}
+                  <ToolTrail />
+                  {!streamText ? (
+                    <span className="thinking" role="status">
+                      <span className="thinking-line" aria-hidden="true" />
+                      {phase === "executing" ? "Executing the plan…" : "Thinking…"}
+                    </span>
+                  ) : (
+                    <span className="streaming-caret" aria-hidden="true" />
+                  )}
+                </div>
+              </article>
+            ) : null}
+
+            {draftError ? (
+              <div className="approval" role="alert">
+                <h3 style={{ color: "var(--danger)" }}>
+                  <AlertTriangle size={15} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
+                  {draftError === "Cancelled." ? "Generation stopped" : "This turn did not complete"}
+                </h3>
+                <p style={{ fontSize: "var(--fs-sm)" }}>{draftError}</p>
+                <div className="approval-actions">
+                  <button type="button" className="btn btn-sm" onClick={dismissDraftError}>
+                    <X size={13} aria-hidden="true" /> Dismiss
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            <PendingApproval />
+
+            {messages.some((message) => message.model_name === "supervisor") ? (
+              <p style={{ fontSize: "var(--fs-2xs)", color: "var(--faint)" }}>
+                <CheckCircle2 size={12} aria-hidden="true" style={{ verticalAlign: "-2px" }} /> Task turns are
+                executed by the SAGE supervisor, not by the model alone.
+              </p>
+            ) : null}
+          </div>
+        )}
+      </div>
+
+      <Composer models={visibleModels} activeModel={models.data?.active_model ?? ""} />
+    </>
+  );
+}

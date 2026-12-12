@@ -31,11 +31,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from src.ui.events import EventType, ExecutionEvent, get_event_bus
+from src.ui.routes import build_router
 
 logger = logging.getLogger(__name__)
 
@@ -83,20 +84,58 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
 
     _sage_app = sage_application
     _session_token = session_token or os.environ.get("SAGE_UI_TOKEN") or secrets.token_urlsafe(32)
-    logger.info("SAGE UI session token: %s", _session_token)
+    logger.info("SAGE UI session token minted (%d chars); never logged", len(_session_token))
 
-    app = FastAPI(title="SAGE Live Dashboard", docs_url=None, redoc_url=None)
+    app = FastAPI(title="SAGE Workstation", docs_url=None, redoc_url=None)
 
     static_dir = Path(__file__).parent / "static"
     if static_dir.exists():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
+    # Built React workstation bundle (web/dist), served from the same origin.
+    web_dist = Path(
+        os.environ.get("SAGE_WEB_DIST") or (Path(__file__).resolve().parents[2] / "web" / "dist")
+    )
+    if (web_dist / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=str(web_dist / "assets")), name="assets")
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        """Public brand mark: the browser asks for it on every load, so it is not gated by the token."""
+        icon = web_dist / "favicon.svg"
+        if icon.is_file():
+            return FileResponse(
+                str(icon),
+                media_type="image/svg+xml",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=204)
+
     # -----------------------------------------------------------------------
     # Authentication helper
     # -----------------------------------------------------------------------
 
+    _LOCAL_ORIGINS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+
+    def _reject_foreign_origin(request: Request) -> None:
+        """Refuse state-changing requests that a third-party web page initiated.
+
+        Browsers always send Origin on cross-origin writes; a page that is not the
+        SAGE UI must never be able to drive the local agent, even with the token.
+        """
+        origin = request.headers.get("origin")
+        if not origin:
+            return
+        scheme, _, rest = origin.partition("://")
+        host = rest.split("/")[0].split(":")[0] if not rest.startswith("[") else rest.split("]")[0] + "]"
+        if scheme in ("http", "https") and host in _LOCAL_ORIGINS:
+            return
+        raise HTTPException(status_code=403, detail="Cross-origin requests are not allowed.")
+
     def _check_auth(request: Request) -> None:
         """Validate session token from header or query param."""
+        _reject_foreign_origin(request)
         token = request.headers.get("X-SAGE-Token") or request.query_params.get("token")
         if token != _session_token:
             raise HTTPException(status_code=401, detail="Unauthorized")
@@ -105,15 +144,32 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     # UI
     # -----------------------------------------------------------------------
 
+    def _workstation_html(token: str) -> Optional[HTMLResponse]:
+        """Serve the built React bundle with the session token injected."""
+        index = web_dist / "index.html"
+        if not index.is_file():
+            return None
+        html = index.read_text(encoding="utf-8")
+        injected = (
+            "<script>window.__SAGE_TOKEN__="
+            + json.dumps(token)
+            + ";</script></head>"
+        )
+        if "</head>" in html:
+            html = html.replace("</head>", injected, 1)
+        else:  # pragma: no cover - bundle always has a head
+            html = injected + html
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
     @app.get("/", response_class=HTMLResponse)
     async def serve_ui(request: Request, token: str = Query(default="")):
-        # For the UI we accept token in URL for browser convenience
+        # A bare loopback open bootstraps itself; every /api call still needs the
+        # token, and a foreign origin cannot read this body (no CORS).
         if token != _session_token:
-            return HTMLResponse(
-                "<html><body><h2>SAGE UI</h2>"
-                "<p>Token required. Append <code>?token=YOUR_TOKEN</code></p></body></html>",
-                status_code=401,
-            )
+            return RedirectResponse(url=f"/?token={_session_token}", status_code=307)
+        bundle = _workstation_html(token)
+        if bundle is not None:
+            return bundle
         index = Path(__file__).parent / "static" / "index.html"
         if index.exists():
             return FileResponse(str(index))
@@ -473,5 +529,27 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 "communication_gateway": "ok" if _sage_app.communication_gateway else "unavailable",
             },
         }
+
+    # -----------------------------------------------------------------------
+    # Extended workstation API (sessions, streaming chat, subsystems)
+    # -----------------------------------------------------------------------
+
+    app.include_router(build_router(lambda: _sage_app, _check_auth))
+
+    # -----------------------------------------------------------------------
+    # SPA fallback — registered last so it never shadows an API route
+    # -----------------------------------------------------------------------
+
+    @app.get("/{spa_path:path}", response_class=HTMLResponse)
+    async def serve_spa(spa_path: str, request: Request, token: str = Query(default="")):
+        """Any non-API path boots the workstation shell (client-side routing)."""
+        if spa_path.startswith("api/") or spa_path.split("/")[0] in ("ws", "static", "assets"):
+            raise HTTPException(status_code=404, detail="Not found")
+        if token != _session_token:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        bundle = _workstation_html(token)
+        if bundle is None:
+            raise HTTPException(status_code=404, detail="Workstation bundle is not built.")
+        return bundle
 
     return app

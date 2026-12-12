@@ -118,15 +118,25 @@ class CentralBrain:
             "why is ", "why does ", "tell me about ", "describe ",
             "summarize the concept of ", "help me understand ", "what do you think about ",
         )
-        if any(lower.startswith(p) for p in _explanatory):
-            _force_task = ("and execute", "and run", "and create a file", "and save to", "and test")
-            if not any(k in lower for k in _force_task):
-                return IntentClassification(
-                    intent=BrainIntent.CONVERSATIONAL,
-                    target_agent_id="friday",
-                    requires_reasoning_model=False,
-                    rationale="Informational query; handled conversationally without supervisor task.",
-                )
+        _execution_markers = (
+            "create", "write", "save", "delete", "remove", "run ", "execute", "open ",
+            "install", "send", "move ", "rename", "build ", "implement", "refactor",
+            "fix ", "debug", "research ", "find ", "search ", "download", "upload",
+            "edit ", "launch ", "set up ", "call ", "email",
+        )
+        _leads_with_explanatory = any(lower.startswith(p) for p in _explanatory)
+        # "In one sentence, explain X" is a question, not a task: accept an explanatory
+        # marker anywhere when the message carries no execution verb.
+        _contains_explanatory = any(p in lower for p in _explanatory)
+        if (_leads_with_explanatory or _contains_explanatory) and not any(
+            k in lower for k in _execution_markers
+        ):
+            return IntentClassification(
+                intent=BrainIntent.CONVERSATIONAL,
+                target_agent_id="friday",
+                requires_reasoning_model=False,
+                rationale="Informational query; handled conversationally without supervisor task.",
+            )
 
         # 5. Multi-Agent Collaborative Delegation
         if any(pat in lower for pat in ["compare and implement", "research and code", "collaborate", "multi-agent", "delegate"]):
@@ -169,6 +179,29 @@ class CentralBrain:
                 requires_reasoning_model=True,
                 extracted_goal=clean,
                 rationale="Engineering/coding task delegated to Hephaestus.",
+            )
+
+        # 8b. A plain question is dialogue, not work: no execution verb means no task.
+        _question_leads = (
+            "what", "why", "how", "who", "when", "where", "which", "can you",
+            "could you", "would you", "do you", "does ", "is ", "are ", "should ",
+            "tell me", "explain", "describe", "summarize", "say ", "compare ",
+        )
+        _looks_like_question = (
+            lower.rstrip(" ").endswith("?")
+            or lower.startswith(_question_leads)
+            or any(p in lower for p in ("what ", "why ", "how ", "who ", "when ", "where ", "which "))
+        )
+        if (
+            _looks_like_question
+            and not any(k in lower for k in _execution_markers)
+            and not any(k in lower for k in _code)
+        ):
+            return IntentClassification(
+                intent=BrainIntent.CONVERSATIONAL,
+                target_agent_id="friday",
+                requires_reasoning_model=False,
+                rationale="Question without an execution verb; answered in dialogue, not a task.",
             )
 
         # 9. General Task Execution -> Friday + Supervisor

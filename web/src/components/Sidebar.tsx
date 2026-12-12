@@ -1,0 +1,165 @@
+import {
+  Activity,
+  Boxes,
+  CalendarClock,
+  Cpu,
+  FolderOpen,
+  Gauge,
+  LayoutGrid,
+  ListChecks,
+  MessageSquarePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
+  Settings,
+  ShieldQuestion,
+  Sparkles,
+  Users,
+  Workflow,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { useApp, type ViewId } from "../store/appStore";
+import { formatWhen } from "../lib/useResource";
+
+interface NavEntry {
+  id: ViewId;
+  label: string;
+  icon: ReactNode;
+}
+
+const GROUPS: { label: string; items: NavEntry[] }[] = [
+  {
+    label: "Workspace",
+    items: [
+      { id: "chat", label: "Conversation", icon: <LayoutGrid size={16} /> },
+      { id: "agents", label: "Agents", icon: <Users size={16} /> },
+      { id: "skills", label: "Skills", icon: <Sparkles size={16} /> },
+      { id: "models", label: "Models", icon: <Cpu size={16} /> },
+    ],
+  },
+  {
+    label: "Execution",
+    items: [
+      { id: "workflows", label: "Workflows", icon: <Workflow size={16} /> },
+      { id: "tasks", label: "Tasks", icon: <ListChecks size={16} /> },
+      { id: "artifacts", label: "Artifacts", icon: <FolderOpen size={16} /> },
+      { id: "schedules", label: "Schedules", icon: <CalendarClock size={16} /> },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { id: "memory", label: "Memory", icon: <Boxes size={16} /> },
+      { id: "capabilities", label: "Capabilities", icon: <Plug size={16} /> },
+      { id: "proposals", label: "Proposals", icon: <ShieldQuestion size={16} /> },
+      { id: "setup", label: "Setup", icon: <Gauge size={16} /> },
+      { id: "settings", label: "Settings", icon: <Settings size={16} /> },
+    ],
+  },
+];
+
+export function Sidebar() {
+  const view = useApp((s) => s.view);
+  const setView = useApp((s) => s.setView);
+  const collapsed = useApp((s) => s.collapsed);
+  const toggleSidebar = useApp((s) => s.toggleSidebar);
+  const sessions = useApp((s) => s.sessions);
+  const sessionsLoading = useApp((s) => s.sessionsLoading);
+  const activeSessionId = useApp((s) => s.activeSessionId);
+  const newSession = useApp((s) => s.newSession);
+  const openSession = useApp((s) => s.openSession);
+  const approvals = useApp((s) => s.approvals);
+  const status = useApp((s) => s.status);
+
+  const badgeFor = (id: ViewId) => {
+    if (id === "proposals" && approvals.length) return approvals.length;
+    return null;
+  };
+
+  return (
+    <aside className="sidebar" aria-label="Sidebar">
+      <div className="sidebar-brand">
+        <span className="brand-mark" aria-hidden="true">
+          S
+        </span>
+        <span className="brand-text">
+          <span className="brand-name">SAGE</span>
+          <span className="brand-sub">Guidance &amp; Execution</span>
+        </span>
+      </div>
+
+      <div className="sidebar-section">
+        <button type="button" className="btn-new" onClick={newSession}>
+          <MessageSquarePlus size={15} aria-hidden="true" />
+          <span className="nav-label">New chat</span>
+        </button>
+      </div>
+
+      <div className="sidebar-section sidebar-section">
+        <span className="nav-group-label">Recent sessions</span>
+        <div className="session-list">
+          {sessionsLoading && sessions.length === 0 ? (
+            <div className="skeleton skeleton-row" style={{ margin: "8px 12px" }} />
+          ) : null}
+          {!sessionsLoading && sessions.length === 0 ? (
+            <span style={{ fontSize: "var(--fs-2xs)", color: "var(--faint)", padding: "0 12px" }}>
+              No saved conversations yet.
+            </span>
+          ) : null}
+          {sessions.slice(0, 12).map((session) => (
+            <button
+              type="button"
+              key={session.session_id}
+              className="session-item"
+              data-active={session.session_id === activeSessionId}
+              onClick={() => void openSession(session.session_id)}
+              title={session.title}
+            >
+              <span>{session.title || "Untitled"}</span>
+              <span className="session-meta">{formatWhen(session.last_activity)}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <nav className="sidebar-nav" aria-label="Main navigation">
+        {GROUPS.map((group) => (
+          <div key={group.label} role="group" aria-label={group.label}>
+            <div className="nav-group-label">{group.label}</div>
+            {group.items.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                className="nav-item"
+                aria-current={view === item.id ? "page" : undefined}
+                onClick={() => setView(item.id)}
+                title={item.label}
+              >
+                <span className="nav-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span className="nav-label">{item.label}</span>
+                {badgeFor(item.id) ? <span className="nav-badge">{badgeFor(item.id)}</span> : null}
+              </button>
+            ))}
+          </div>
+        ))}
+      </nav>
+
+      <div className="sidebar-foot">
+        <div className="sidebar-foot-text">
+          <span>{status?.active_model && status.active_model !== "unavailable" ? status.active_model : "no model"}</span>
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <Activity size={10} aria-hidden="true" /> {status?.runtime || "starting"}
+          </span>
+        </div>
+        <button type="button" className="nav-item" onClick={toggleSidebar} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+          <span className="nav-icon" aria-hidden="true">
+            {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </span>
+          <span className="nav-label">Collapse</span>
+        </button>
+      </div>
+    </aside>
+  );
+}

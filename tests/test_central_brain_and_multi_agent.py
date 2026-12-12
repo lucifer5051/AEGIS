@@ -94,6 +94,20 @@ class TestCentralBrainIntentClassification:
         assert res.intent == BrainIntent.CONVERSATIONAL
         assert res.target_agent_id == "friday"
 
+    def test_classify_plain_question_stays_conversational(self, brain):
+        for text in (
+            "In one sentence, what can you do?",
+            "In one sentence, say what SAGE is.",
+            "How does the approval gate work?",
+        ):
+            res = brain.classify_intent(text)
+            assert res.intent != BrainIntent.ACTIONABLE_TASK, text
+            assert res.intent != BrainIntent.MULTI_AGENT_DELEGATION, text
+
+    def test_question_with_an_execution_verb_is_still_a_task(self, brain):
+        res = brain.classify_intent("Can you create a file called demo.txt?")
+        assert res.intent == BrainIntent.ACTIONABLE_TASK
+
 
 # ===========================================================================
 # 2. Delegation Engine & Safety Boundaries Tests

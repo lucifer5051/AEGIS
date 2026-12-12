@@ -131,6 +131,22 @@ BUILTIN_SKILLS: List[Dict[str, Any]] = [
         "installed": False,
         "enabled": False,
     },
+    {
+        "skill_id": "code_generation",
+        "name": "Code Generation & Local Verification",
+        "category": "Development",
+        "version": "1.0.0",
+        "description": "Generates a runnable script for a stated task, executes it locally, and reports the real exit status and output.",
+        "author": "SAGE Core",
+        "required_tools": ["python_eval", "dev_runner"],
+        "primary_model": "qwen3.5:4b",
+        "alternative_models": ["deepseek-coder-6.7b", "qwen2.5-coder-7b"],
+        "compatible_models": ["qwen3.5:4b", "deepseek-coder-6.7b", "qwen2.5-coder-7b", "sage-local-v1"],
+        "recommended_models": ["qwen3.5:4b", "deepseek-coder-6.7b", "qwen2.5-coder-7b"],
+        "assigned_model": "Auto",
+        "installed": True,
+        "enabled": True,
+    },
 ]
 
 

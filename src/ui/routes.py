@@ -1,0 +1,841 @@
+"""SAGE UI — extended REST API over the existing SAGE runtime.
+
+This module adds the endpoints the web workstation needs on top of the original
+FastAPI surface in ``src/ui/server.py``. It never re-implements SAGE logic: every
+endpoint reads from, or delegates to, an existing subsystem on ``SageApplication``
+(AgentRegistry, StateStore, ModelGateway, ModelDiscoveryService, SkillRegistry,
+ApprovalStore, TrustCore, UnifiedMemoryEngine, ToolBroker, WorkflowScheduler).
+
+Security model
+--------------
+* Every route requires the per-launch session token, supplied as ``X-SAGE-Token``.
+  SSE endpoints additionally accept ``?token=`` because EventSource cannot set
+  headers. A header token cannot be read by a third-party web page, so there is no
+  CSRF surface, and the server additionally refuses cross-origin ``Origin`` values.
+* Approvals are granted through ``ApprovalStore`` (TrustCore). The API only relays
+  the decision; it never decides whether an action is allowed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import queue
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger("sage.ui.routes")
+
+ACTIONABLE_INTENTS = {"actionable_task", "multi_agent_delegation", "escalation"}
+
+# Cancel flags for in-flight chat streams, keyed by session id.
+_cancel_flags: Dict[str, threading.Event] = {}
+_cancel_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+
+def _pick(obj: Any, *names: str) -> Any:
+    """Return the first present attribute (public property or private backing field)."""
+    for name in names:
+        value = getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _dump(obj: Any) -> Any:
+    """Serialize pydantic models, dataclasses, enums and plain objects."""
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if isinstance(obj, dict):
+        return {k: _dump(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_dump(v) for v in obj]
+    if hasattr(obj, "model_dump"):
+        try:
+            return obj.model_dump(mode="json")
+        except TypeError:  # pydantic v1 style
+            return obj.model_dump()
+    if hasattr(obj, "dict"):
+        try:
+            return obj.dict()
+        except Exception:  # pragma: no cover - defensive
+            pass
+    if hasattr(obj, "value") and isinstance(getattr(obj, "value"), (str, int, float)):
+        return obj.value
+    if hasattr(obj, "__dict__"):
+        return {k: _dump(v) for k, v in vars(obj).items() if not k.startswith("_")}
+    return str(obj)
+
+
+def _sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _title_from(text: str) -> str:
+    clean = " ".join(text.split())
+    return (clean[:60] + "…") if len(clean) > 60 else (clean or "New Conversation")
+
+
+def _artifacts_root() -> Path:
+    home = os.environ.get("SAGE_HOME") or os.environ.get("AEGIS_HOME")
+    base = Path(home) if home else Path.home() / ".aegis"
+    root = base / "artifacts"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Request bodies
+# ---------------------------------------------------------------------------
+
+
+class ChatBody(BaseModel):
+    text: str = Field(min_length=1, max_length=32000)
+    session_id: Optional[str] = None
+    agent_id: Optional[str] = "friday"
+    model: Optional[str] = None
+    mode: str = "chat"  # "chat" | "task"
+
+
+class SessionCreate(BaseModel):
+    agent_id: str = "friday"
+    title: Optional[str] = None
+
+
+class SessionRename(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+
+
+class SettingsUpdate(BaseModel):
+    updates: Dict[str, Any]
+    layer: str = "GLOBAL"
+    reason: str = "Update from SAGE web UI"
+
+
+class ArtifactReveal(BaseModel):
+    name: str
+
+
+class MemoryWrite(BaseModel):
+    content: str = Field(min_length=1, max_length=8000)
+    namespace: Optional[str] = "agent:friday"
+
+
+# ---------------------------------------------------------------------------
+# Router
+# ---------------------------------------------------------------------------
+
+
+def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], None]) -> APIRouter:
+    """Build the extended API router bound to a live SageApplication instance."""
+    router = APIRouter()
+
+    # ---------------------------------------------------------------- helpers
+
+    def _registry():
+        app = get_app()
+        reg = _pick(app, "agent_registry", "_agent_registry")
+        if reg is None:
+            raise HTTPException(status_code=503, detail="Agent registry is unavailable.")
+        return reg
+
+    def _session_or_404(session_id: str):
+        session = _registry().get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return session
+
+    def _message_dict(msg: Any) -> Dict[str, Any]:
+        data = _dump(msg)
+        if not isinstance(data, dict):
+            return {"role": "agent", "content": str(data)}
+        return {
+            "message_id": data.get("message_id"),
+            "session_id": data.get("session_id"),
+            "agent_id": data.get("agent_id"),
+            "role": data.get("role", "agent"),
+            "content": data.get("content", ""),
+            "timestamp": data.get("timestamp"),
+            "task_id": data.get("task_id"),
+            "model_name": data.get("model_name"),
+            "tool_calls": data.get("tool_calls") or [],
+        }
+
+    def _session_dict(session: Any) -> Dict[str, Any]:
+        data = _dump(session)
+        return {
+            "session_id": data.get("session_id"),
+            "agent_id": data.get("agent_id"),
+            "title": data.get("title"),
+            "created_at": data.get("created_at"),
+            "last_activity": data.get("last_activity"),
+            "status": data.get("status", "active"),
+            "message_count": data.get("message_count", 0),
+            "preview": data.get("preview", ""),
+            "active_task_id": data.get("active_task_id"),
+        }
+
+    # ------------------------------------------------------------- sessions
+
+    @router.get("/api/sessions")
+    async def list_sessions(request: Request, agent_id: str = Query(default="friday")):
+        check_token(request)
+        try:
+            sessions = _registry().list_sessions_for_agent(agent_id)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not list sessions: {exc}")
+        ordered = sorted(sessions, key=lambda s: getattr(s, "last_activity", "") or "", reverse=True)
+        return {"agent_id": agent_id, "sessions": [_session_dict(s) for s in ordered]}
+
+    @router.post("/api/sessions")
+    async def create_session(body: SessionCreate, request: Request):
+        check_token(request)
+        reg = _registry()
+        if reg.get_agent(body.agent_id) is None:
+            raise HTTPException(status_code=400, detail=f"Unknown agent '{body.agent_id}'.")
+        try:
+            session = reg.create_session(agent_id=body.agent_id, title=body.title or "New Conversation")
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not create session: {exc}")
+        return {"session": _session_dict(session)}
+
+    @router.get("/api/sessions/{session_id}")
+    async def get_session(session_id: str, request: Request):
+        check_token(request)
+        session = _session_or_404(session_id)
+        try:
+            history = _registry().get_session_history(session_id, limit=500)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not read history: {exc}")
+        return {
+            "session": _session_dict(session),
+            "messages": [_message_dict(m) for m in history],
+        }
+
+    @router.post("/api/sessions/{session_id}/rename")
+    async def rename_session(session_id: str, body: SessionRename, request: Request):
+        check_token(request)
+        reg = _registry()
+        session = _session_or_404(session_id)
+        conn = getattr(reg, "_conn", None)
+        if conn is None:
+            raise HTTPException(status_code=501, detail="This runtime is not backed by SQLite.")
+        try:
+            conn.execute("UPDATE agent_sessions SET title = ? WHERE session_id = ?", (body.title, session_id))
+            conn.commit()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not rename session: {exc}")
+        updated = session.model_copy(update={"title": body.title}) if hasattr(session, "model_copy") else session
+        try:
+            reg._sessions[session_id] = updated  # keep the in-memory view in step
+        except Exception:
+            logger.debug("In-memory session cache not updatable", exc_info=True)
+        return {"session": _session_dict(updated)}
+
+    # --------------------------------------------------------------- models
+
+    @router.get("/api/models")
+    async def list_models(request: Request):
+        check_token(request)
+        from src.models.discovery import discover_all_models
+
+        app = get_app()
+        gateway = _pick(app, "model_gateway", "_model_gateway")
+        try:
+            models = discover_all_models(gateway)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Model discovery failed: {exc}")
+
+        local_ready = [m for m in models if m.get("provider_type") == "local" and m.get("status") == "READY"]
+        ollama_ready = [m for m in local_ready if m.get("provider_id") == "ollama"]
+        active = "unavailable"
+        if ollama_ready:
+            active = ollama_ready[0].get("model_id", "unavailable")
+        elif local_ready:
+            active = local_ready[0].get("model_id", "unavailable")
+        return {
+            "models": models,
+            "counts": {
+                "total": len(models),
+                "local_ready": len(local_ready),
+                "cloud_ready": len([m for m in models if m.get("provider_type") == "cloud" and m.get("status") == "READY"]),
+            },
+            "active_model": active,
+            "ollama_reachable": bool(ollama_ready),
+            "checked_at": _iso_now(),
+        }
+
+    # --------------------------------------------------------------- agents
+
+    @router.get("/api/agents")
+    async def list_agents(request: Request):
+        check_token(request)
+        reg = _registry()
+        try:
+            agents = reg.list_agents()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not list agents: {exc}")
+        return {"agents": [_dump(a) for a in agents]}
+
+    # --------------------------------------------------------------- skills
+
+    @router.get("/api/skills")
+    async def list_skills(request: Request):
+        check_token(request)
+        app = get_app()
+        try:
+            from src.skills.marketplace import list_installed_and_available_skills
+
+            registry = _pick(app, "skill_registry", "_skill_registry")
+            skills = list_installed_and_available_skills(registry)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not list skills: {exc}")
+        return {"skills": _dump(skills)}
+
+    # ------------------------------------------------------------ workflows
+
+    @router.get("/api/workflows")
+    async def list_workflows(request: Request):
+        check_token(request)
+        app = get_app()
+        brain = _pick(app, "central_brain", "_central_brain")
+        engine = getattr(brain, "delegation_engine", None) if brain else None
+        if engine is None:
+            raise HTTPException(status_code=503, detail="Delegation engine is unavailable.")
+        try:
+            delegations = engine.list_delegations()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not list workflows: {exc}")
+        return {"workflows": _dump(delegations)}
+
+    # ---------------------------------------------------------------- tasks
+
+    @router.get("/api/tasks/recent")
+    async def recent_tasks(request: Request, limit: int = Query(default=25, ge=1, le=200)):
+        check_token(request)
+        app = get_app()
+        store = _pick(app, "_state_store", "state_store")
+        if store is None:
+            raise HTTPException(status_code=503, detail="State store is unavailable.")
+        try:
+            tasks = store.list_tasks()[:limit]
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not list tasks: {exc}")
+        return {"tasks": [_dump(t) for t in tasks]}
+
+    # ------------------------------------------------------------- artifacts
+
+    @router.get("/api/artifacts")
+    async def list_artifacts(request: Request):
+        check_token(request)
+        root = _artifacts_root()
+        items: List[Dict[str, Any]] = []
+        try:
+            for path in sorted(root.rglob("*"), key=lambda p: p.stat().st_mtime if p.is_file() else 0, reverse=True):
+                if not path.is_file():
+                    continue
+                stat = path.stat()
+                items.append(
+                    {
+                        "name": path.name,
+                        "relative_path": str(path.relative_to(root)).replace("\\", "/"),
+                        "type": path.suffix.lstrip(".").lower() or "file",
+                        "size_bytes": stat.st_size,
+                        "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+                    }
+                )
+                if len(items) >= 200:
+                    break
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not read artifacts: {exc}")
+        return {"root": str(root), "artifacts": items}
+
+    @router.get("/api/artifacts/download")
+    async def download_artifact(request: Request, name: str = Query(min_length=1)):
+        check_token(request)
+        root = _artifacts_root().resolve()
+        target = (root / name).resolve()
+        if root not in target.parents or not target.is_file():
+            raise HTTPException(status_code=404, detail="Artifact not found.")
+        from fastapi.responses import FileResponse
+
+        return FileResponse(str(target), filename=target.name)
+
+    @router.post("/api/artifacts/reveal")
+    async def reveal_artifact(body: ArtifactReveal, request: Request):
+        check_token(request)
+        root = _artifacts_root().resolve()
+        target = (root / body.name).resolve()
+        if root not in target.parents or not target.exists():
+            raise HTTPException(status_code=404, detail="Artifact not found.")
+        try:
+            os.startfile(str(target))  # type: ignore[attr-defined]  # Windows-only, local app
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not open artifact: {exc}")
+        return {"status": "opened", "path": str(target)}
+
+    # ------------------------------------------------------------- schedules
+
+    @router.get("/api/schedules")
+    async def list_schedules(request: Request):
+        check_token(request)
+        app = get_app()
+        store = _pick(app, "_scheduler_store", "scheduler_store")
+        scheduler = _pick(app, "_scheduler", "scheduler")
+        if store is None:
+            raise HTTPException(status_code=503, detail="Scheduler store is unavailable.")
+        jobs: Any = []
+        for name in ("list_schedules", "list_jobs", "list_all"):
+            fn = getattr(store, name, None)
+            if callable(fn):
+                try:
+                    jobs = fn()
+                    break
+                except Exception:
+                    logger.debug("scheduler store %s failed", name, exc_info=True)
+        running = getattr(scheduler, "is_running", None)
+        return {"schedules": _dump(jobs), "scheduler_running": bool(running) if running is not None else None}
+
+    # ---------------------------------------------------------------- memory
+
+    @router.get("/api/memory")
+    async def memory(request: Request, q: str = Query(default=""), limit: int = Query(default=25, ge=1, le=200)):
+        check_token(request)
+        app = get_app()
+        engine = _pick(app, "memory_engine", "_memory_engine")
+        if engine is None:
+            raise HTTPException(status_code=503, detail="Memory engine is unavailable.")
+        items: List[Any] = []
+        try:
+            if q.strip():
+                for name in ("search", "query", "retrieve"):
+                    fn = getattr(engine, name, None)
+                    if callable(fn):
+                        try:
+                            items = fn(q, limit=limit)
+                            break
+                        except TypeError:
+                            items = fn(q)
+                            break
+            else:
+                store = getattr(engine, "_store", None)
+                if store is not None and hasattr(store, "list_recent"):
+                    items = store.list_recent(limit=limit)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Memory query failed: {exc}")
+        return {"query": q, "records": _dump(list(items))}
+
+    @router.post("/api/memory")
+    async def write_memory(body: MemoryWrite, request: Request):
+        check_token(request)
+        app = get_app()
+        engine = _pick(app, "memory_engine", "_memory_engine")
+        store = getattr(engine, "_store", None) if engine else None
+        fn = None
+        for name in ("record", "store_record", "add_record", "write"):
+            candidate = getattr(store, name, None) if store is not None else None
+            if callable(candidate):
+                fn = candidate
+                break
+        if fn is None:
+            raise HTTPException(status_code=501, detail="This memory backend does not accept direct writes.")
+        try:
+            written = fn(content=body.content, namespace=body.namespace)
+        except TypeError:
+            try:
+                written = fn(body.content)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"status": "written", "record": _dump(written)}
+
+    # ---------------------------------------------------------- capabilities
+
+    @router.get("/api/capabilities")
+    async def capabilities(request: Request):
+        check_token(request)
+        app = get_app()
+        tools: List[Any] = []
+        broker = _pick(app, "_tool_broker", "tool_broker")
+        if broker is not None:
+            for name in ("list_tools", "registered_tools", "list_capabilities"):
+                attr = getattr(broker, name, None)
+                if callable(attr):
+                    try:
+                        tools = _dump(attr())
+                        break
+                    except Exception:
+                        logger.debug("tool broker %s failed", name, exc_info=True)
+                elif isinstance(attr, dict):
+                    tools = [
+                        {"name": key, **(_dump(value) if isinstance(value, dict) else {})}
+                        for key, value in attr.items()
+                    ]
+                    break
+        mcp = []
+        mcp_fn = getattr(app, "mcp_status", None)
+        if callable(mcp_fn):
+            try:
+                mcp = _dump(mcp_fn())
+            except Exception:
+                logger.debug("mcp_status failed", exc_info=True)
+        return {"tools": tools, "tool_count": len(tools), "mcp": mcp}
+
+    @router.get("/api/setup")
+    async def setup_report(request: Request):
+        check_token(request)
+        app = get_app()
+        from src.models.discovery import discover_all_models
+
+        gateway = _pick(app, "model_gateway", "_model_gateway")
+        try:
+            models = discover_all_models(gateway)
+        except Exception:
+            models = []
+        ollama = [m for m in models if m.get("provider_id") == "ollama" and m.get("status") == "READY"]
+        cloud_ready = [m for m in models if m.get("provider_type") == "cloud" and m.get("status") == "READY"]
+        checks = [
+            {
+                "id": "backend",
+                "label": "Python backend",
+                "status": "ok" if getattr(app, "is_running", False) else "warn",
+                "detail": "FastAPI is serving this page on 127.0.0.1.",
+            },
+            {
+                "id": "ollama",
+                "label": "Ollama daemon",
+                "status": "ok" if ollama else "error",
+                "detail": (
+                    f"{len(ollama)} local model(s) ready."
+                    if ollama
+                    else "Not reachable on 127.0.0.1:11434. Start Ollama to use local models."
+                ),
+            },
+            {
+                "id": "cloud",
+                "label": "Cloud model keys",
+                "status": "ok" if cloud_ready else "info",
+                "detail": f"{len(cloud_ready)} configured." if cloud_ready else "None configured (optional).",
+            },
+            {
+                "id": "trustcore",
+                "label": "Trust Core",
+                "status": "ok" if _pick(app, "trust_authority", "_trust_authority") else "error",
+                "detail": "Every tool call is evaluated by deterministic policy before execution.",
+            },
+            {
+                "id": "approvals",
+                "label": "Approval store",
+                "status": "ok" if _pick(app, "approval_store", "_approval_store") else "error",
+                "detail": "Permission-gated actions wait here for your decision.",
+            },
+        ]
+        return {"checks": checks, "models_ready": len(ollama) + len(cloud_ready)}
+
+    # -------------------------------------------------------------- settings
+
+    @router.get("/api/settings")
+    async def get_settings(request: Request):
+        check_token(request)
+        app = get_app()
+        mgr = _pick(app, "_config_mgr", "config_manager")
+        if mgr is None:
+            raise HTTPException(status_code=503, detail="Configuration manager is unavailable.")
+        try:
+            effective = mgr.get_effective_config()
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not read configuration: {exc}")
+        modes: Any = []
+        if hasattr(mgr, "list_modes"):
+            try:
+                modes = _dump(mgr.list_modes())
+            except Exception:
+                logger.debug("list_modes failed", exc_info=True)
+        return {"config": _dump(effective), "modes": modes}
+
+    @router.put("/api/settings")
+    async def update_settings(body: SettingsUpdate, request: Request):
+        check_token(request)
+        app = get_app()
+        mgr = _pick(app, "_config_mgr", "config_manager")
+        if mgr is None:
+            raise HTTPException(status_code=503, detail="Configuration manager is unavailable.")
+        from src.config.models import ConfigurationLayer
+
+        try:
+            layer = ConfigurationLayer[body.layer.upper()]
+        except KeyError:
+            raise HTTPException(status_code=400, detail=f"Unknown configuration layer '{body.layer}'.")
+        try:
+            resolved = mgr.update_config(body.updates, layer=layer, reason=body.reason, actor="web-user")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"status": "saved", "config": _dump(resolved)}
+
+    # ------------------------------------------------------------------ chat
+
+    def _prepare_chat(body: ChatBody):
+        reg = _registry()
+        text = body.text.strip()
+        agent_id = body.agent_id or "friday"
+        session = reg.get_session(body.session_id) if body.session_id else None
+        if session is None:
+            if reg.get_agent(agent_id) is None:
+                raise HTTPException(status_code=400, detail=f"Unknown agent '{agent_id}'.")
+            session = reg.create_session(agent_id=agent_id, title=_title_from(text))
+        reg.record_message(session.session_id, role="user", content=text)
+        return reg, session, text
+
+    def _classify(text: str) -> str:
+        brain = _pick(get_app(), "central_brain", "_central_brain")
+        if brain is None:
+            return "conversational"
+        try:
+            result = brain.classify_intent(text)
+            return str(getattr(getattr(result, "intent", None), "value", "conversational"))
+        except Exception:
+            logger.debug("Intent classification failed; treating as conversation", exc_info=True)
+            return "conversational"
+
+    def _conversation_request(text: str, model: Optional[str]):
+        from src.models.domain import ModelRequest, TaskCategory
+        from src.communication.domain import (
+            ChannelPermissionLevel,
+            ChannelPlatform,
+            CommunicationContext,
+        )
+
+        app = get_app()
+        handler = _pick(app, "friday_handler", "_friday_handler")
+        ctx = CommunicationContext(
+            channel=ChannelPlatform.DESKTOP,
+            sender_id="web-user",
+            conversation_id="web",
+            user_id="web-user",
+            display_name="Web User",
+            permissions=[ChannelPermissionLevel.ADMIN],
+        )
+        system_prompt = ""
+        if handler is not None:
+            try:
+                system_prompt = handler._build_system_prompt(ctx)
+            except Exception:
+                logger.debug("System prompt build failed", exc_info=True)
+        aliases = {"fast", "balanced", "reasoning", "coding", "local"}
+        return ModelRequest(
+            prompt=text,
+            system_prompt=system_prompt,
+            task_category=TaskCategory.GENERAL_CHAT,
+            model_alias=model if model in aliases else None,
+            model_id=model if model and model not in aliases else None,
+        )
+
+    def _run_task(text: str, session_id: str) -> Dict[str, Any]:
+        """Execute an actionable goal through the real supervisor agent loop."""
+        app = get_app()
+        supervisor = _pick(app, "supervisor", "_supervisor")
+        if supervisor is None:
+            return {"ok": False, "error": "Supervisor is unavailable in this runtime."}
+        store = getattr(supervisor, "_store", None)
+        if store is not None:
+            # Web chat sessions live in the agent registry; the task table only accepts
+            # supervisor sessions, so mirror this one before creating tasks against it.
+            try:
+                if store.get_session(session_id) is None:
+                    store.create_session(session_id=session_id, metadata={"source": "web-ui"})
+            except Exception:
+                logger.debug("Could not mirror the chat session for the supervisor", exc_info=True)
+        try:
+            result = supervisor.execute_goal(text, actor="web-user", session_id=session_id)
+            return {"ok": bool(getattr(result, "success", False)), "result": _dump(result)}
+        except Exception as exc:
+            logger.exception("Goal execution failed")
+            return {"ok": False, "error": str(exc)}
+
+    def _summarize_task(detail: Dict[str, Any]) -> str:
+        if not detail.get("ok"):
+            return f"Task could not complete: {detail.get('error', 'unknown error')}"
+        data = detail.get("result") or {}
+        for key in ("final_answer", "summary", "answer", "output"):
+            value = data.get(key) if isinstance(data, dict) else None
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        if isinstance(data, dict) and data.get("task_id"):
+            return f"Task {data.get('task_id')} finished with state {data.get('state', 'COMPLETED')}."
+        return "Task finished."
+
+    @router.post("/api/chat/stream")
+    async def chat_stream(body: ChatBody, request: Request):
+        check_token(request)
+        reg, session, text = _prepare_chat(body)
+        session_id = session.session_id
+        cancel = threading.Event()
+        with _cancel_lock:
+            _cancel_flags[session_id] = cancel
+
+        intent = _classify(text)
+        use_task = body.mode == "task" or intent in ACTIONABLE_INTENTS
+
+        async def event_stream():
+            loop = asyncio.get_running_loop()
+            out: "queue.Queue" = queue.Queue()
+            model_used = "balanced"
+
+            def emit(kind: str, payload: Any) -> None:
+                loop.call_soon_threadsafe(out.put, (kind, payload))
+
+            def worker() -> None:
+                nonlocal model_used
+                try:
+                    if use_task:
+                        emit("status", {"phase": "executing", "intent": intent})
+                        detail = _run_task(text, session_id)
+                        if cancel.is_set():
+                            emit("error", {"message": "Cancelled by user."})
+                            return
+                        reply = _summarize_task(detail)
+                        reg.record_message(
+                            session_id,
+                            role="agent",
+                            content=reply,
+                            task_id=(detail.get("result") or {}).get("task_id") if isinstance(detail.get("result"), dict) else None,
+                            model_name="supervisor",
+                        )
+                        emit("done", {"text": reply, "task": detail.get("result"), "model": "supervisor"})
+                        return
+
+                    app = get_app()
+                    gateway = _pick(app, "model_gateway", "_model_gateway")
+                    if gateway is None:
+                        raise RuntimeError("Model gateway is unavailable.")
+                    model_request = _conversation_request(text, body.model)
+                    buffer: List[str] = []
+                    emit("status", {"phase": "generating", "intent": intent})
+                    for chunk in gateway.generate_stream(model_request):
+                        if cancel.is_set():
+                            break
+                        delta = getattr(chunk, "content_delta", "") or ""
+                        used = getattr(chunk, "model_id", None)
+                        if used:
+                            model_used = used
+                        if delta:
+                            buffer.append(delta)
+                            emit("token", {"text": delta})
+                    reply = "".join(buffer).strip()
+                    if cancel.is_set() and not reply:
+                        emit("error", {"message": "Cancelled by user."})
+                        return
+                    if not reply:
+                        emit("error", {"message": "The model returned an empty response."})
+                        return
+                    reg.record_message(session_id, role="agent", content=reply, model_name=model_used)
+                    emit("done", {"text": reply, "model": model_used})
+                except Exception as exc:
+                    logger.exception("Chat stream failed")
+                    emit("error", {"message": str(exc) or exc.__class__.__name__})
+                finally:
+                    with _cancel_lock:
+                        _cancel_flags.pop(session_id, None)
+
+            threading.Thread(target=worker, name="sage-chat-stream", daemon=True).start()
+
+            yield _sse("session", {"session_id": session_id, "agent_id": session.agent_id, "title": session.title})
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(asyncio.to_thread(out.get), timeout=1.0)
+                except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        cancel.set()
+                        break
+                    yield ": keep-alive\n\n"
+                    continue
+                yield _sse(kind, payload)
+                if kind in ("done", "error"):
+                    break
+            yield _sse("end", {"session_id": session_id})
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
+
+    @router.post("/api/chat/{session_id}/cancel")
+    async def cancel_chat(session_id: str, request: Request):
+        check_token(request)
+        with _cancel_lock:
+            flag = _cancel_flags.get(session_id)
+        if flag is None:
+            return {"status": "idle"}
+        flag.set()
+        return {"status": "cancelling"}
+
+    # ------------------------------------------------------------- status
+
+    @router.get("/api/status/detail")
+    async def status_detail(request: Request):
+        check_token(request)
+        app = get_app()
+        from src.models.discovery import discover_all_models
+
+        gateway = _pick(app, "model_gateway", "_model_gateway")
+        models: List[Dict[str, Any]] = []
+        try:
+            models = discover_all_models(gateway)
+        except Exception:
+            logger.debug("discovery failed", exc_info=True)
+        ollama_models = [m for m in models if m.get("provider_id") == "ollama" and m.get("status") == "READY"]
+        local_models = [m for m in models if m.get("provider_type") == "local" and m.get("status") == "READY"]
+        reg = _pick(app, "agent_registry", "_agent_registry")
+        agents = []
+        try:
+            agents = _dump(reg.list_agents()) if reg else []
+        except Exception:
+            logger.debug("agent listing failed", exc_info=True)
+        mcp = []
+        mcp_fn = getattr(app, "mcp_status", None)
+        if callable(mcp_fn):
+            try:
+                mcp = _dump(mcp_fn())
+            except Exception:
+                logger.debug("mcp_status failed", exc_info=True)
+        pending = 0
+        store = _pick(app, "approval_store", "_approval_store")
+        if store is not None:
+            try:
+                pending = len(store.list_pending())
+            except Exception:
+                logger.debug("approval listing failed", exc_info=True)
+        return {
+            "runtime": "running" if getattr(app, "is_running", False) else "stopped",
+            "backend": "ok",
+            "ollama": "ok" if ollama_models else "offline",
+            "active_model": (ollama_models or local_models)[0].get("model_id") if (ollama_models or local_models) else "unavailable",
+            "models_ready": len(local_models),
+            "agents": agents,
+            "agent_count": len(agents),
+            "external_integrations": mcp,
+            "pending_approvals": pending,
+            "checked_at": _iso_now(),
+        }
+
+    return router

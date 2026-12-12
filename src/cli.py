@@ -589,35 +589,39 @@ def run_doctor(quick: bool = False, root_dir: Path | None = None, app: object | 
     add("runtime_db", "OK" if db_path.exists() else "WARN", str(db_path))
 
     # 4. ollama_service
+    models: list = []
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open("http://127.0.0.1:11434/api/tags", timeout=1.5) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
         models = payload.get("models", []) if isinstance(payload, dict) else []
         add("ollama_service", "OK" if models else "WARN", f"{len(models)} model(s) on 127.0.0.1:11434")
-
-        # 4b. context window (Phase 4.1): the real limit is read, never assumed
-        try:
-            from src.agent.context_window import context_report
-
-            wanted = os.environ.get("SAGE_MODEL", "").strip()
-            names = [m.get("name", "") for m in models if isinstance(m, dict)]
-            model_name = wanted or (names[0] if names else "")
-            if model_name:
-                rep = context_report(model_name)
-                limit_txt = rep["model_limit"] if rep["model_limit"] is not None else "unknown"
-                add(
-                    "model_context",
-                    "WARN" if rep["warn"] else "OK",
-                    f"{model_name}: model limit {limit_txt}, configured num_ctx {rep['configured']}, "
-                    f"effective {rep['effective']}",
-                )
-                for note in rep["notes"]:
-                    add("context_note", "WARN", note)
-        except Exception as exc:
-            add("model_context", "WARN", f"could not read the model context length ({exc})")
     except Exception as exc:
         add("ollama_service", "WARN", f"unreachable ({exc})")
+
+    # 4b. context window (Phase 4.1): the real limit is read, never assumed.
+    # Reported even when Ollama is offline, so the owner always sees num_ctx.
+    try:
+        from src.agent.context_window import context_report
+
+        wanted = os.environ.get("SAGE_MODEL", "").strip()
+        names = [m.get("name", "") for m in models if isinstance(m, dict)]
+        model_name = wanted or (names[0] if names else "")
+        rep = context_report(model_name)
+        limit_txt = rep["model_limit"] if rep["model_limit"] is not None else "unknown"
+        detail = (
+            f"{model_name or 'no model selected'}: model limit {limit_txt}, "
+            f"configured num_ctx {rep['configured']}, effective {rep['effective']}"
+        )
+        if rep["notes"]:
+            detail = f"{detail} ({'; '.join(rep['notes'])})"
+        add(
+            "model_context",
+            "WARN" if (rep["warn"] or rep["model_limit"] is None) else "OK",
+            detail,
+        )
+    except Exception as exc:
+        add("model_context", "WARN", f"could not read the model context length ({exc})")
 
     # 5. node_runtime
     node_bin = shutil.which("node")

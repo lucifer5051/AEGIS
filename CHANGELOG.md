@@ -3,6 +3,20 @@
 All notable implementation milestones are recorded here.  
 Entries follow **[Prompt ID] — YYYY-MM-DD** ordering, newest first.
 
+## [Prompt 046] — 2026-12-12
+
+### Integration Pass — Defects Closed, Live Local-Model Run Verified
+
+**Status:** IMPLEMENTED & VERIFIED — full suite **1,580 passed, 0 failed, 0 skipped** in 209.02s; live run against local `qwen3.5:4b` through Ollama.
+
+- **Doctor completeness (`src/cli.py`):** `model_context` was only appended when Ollama answered with at least one model, so an offline or unloaded Ollama silently dropped the check (15 instead of 16). The context check now always runs; an unknown limit reports `WARN` with the configured `num_ctx`, and model notes are folded into the check detail instead of adding a variable count of `context_note` entries.
+- **Project identity (`README.md`):** the canonical SAGE definition sentence required by `tests/test_sage_identity.py` was restored in the intro.
+- **Voice output controls (`src/voice/service.py`):** `set_rate()`/`set_volume()` did not exist although the settings view called them; both are implemented with clamping (-10..10, 0..100), persist for later calls, and `speak()` uses them when no explicit values are passed.
+- **Code generation skill (`src/skills/marketplace.py`):** added `code_generation` to `BUILTIN_SKILLS` with a three-model candidate pool (`qwen3.5:4b`, `deepseek-coder-6.7b`, `qwen2.5-coder-7b`) and `assigned_model` support.
+- **MCP start from any directory (`src/mcp/registry.py`):** the bundled demo server's relative script argument failed its `initialize` handshake whenever the process working directory was not the project root. Relative argument paths are now resolved against the project root with `..` rejected, so servers start from any cwd.
+- **Conversation vs task routing (`src/brain/central_brain.py`):** explanatory markers were only honoured as a sentence prefix, so "In one sentence, explain the difference between a list and a tuple" was planned as a file task and halted on a repeated tool call. An explanatory marker anywhere now routes to conversation unless the message also carries an execution marker.
+
+
 ## [Prompt 045] — 2026-10-21
 
 ### Critical Database Key Rotation Concurrency Remediation (SEC-044-01 through SEC-044-07)

@@ -16,6 +16,8 @@
 
 **SAGE** is the agent system. **AEGIS** is the repository and technical foundation.
 
+SAGE is a local-first, personal autonomous AI workstation and multi-agent coordination environment. It orchestrates digital workflows, manages long-term contextual memory, automates Windows desktop applications, interacts via text and voice, and executes complex tasks across local and cloud language models under unbypassable deterministic security governance.
+
 SAGE is designed to help a person work across their digital environment: understand a request, plan a task, find and use available capabilities, check results, and explain what it could not do. It combines local and optional cloud models with tools, integrations, persistent task context, and a native Windows interface.
 
 It is not an unrestricted autonomous operator. Model output does not grant itself permission. Tool actions pass through deterministic policy checks, and high-impact actions remain approval-gated.
@@ -57,7 +59,7 @@ This README describes the `aegis-prompt28` development line and its evidence sna
 
 On the development machine, the recorded run on **11 December 2026** reported:
 
-- Python: **1,453 passed, 3 skipped, 0 failures**
+- Python: **1,580 passed, 0 skipped, 0 failures** (verified 2026-12-12, Python 3.12.10, `pytest -q -rs`)
 - WhatsApp bridge: **32 passed, 0 failed**
 - Ruff: reported clean for the new desktop/live-pack modules and their tests
 
@@ -232,17 +234,39 @@ python -m src.cli index src docs
 
 Rebuild the index after substantial workspace changes. The index is not automatically guaranteed to be current.
 
-### Launch the desktop application
+### Launch the web workstation
+
+Development (Python backend + Vite hot reload):
 
 ```powershell
-.\Launch_SAGE.bat
+# terminal 1 — API on a free loopback port, prints the URL
+python -m src.launcher --no-browser
+
+# terminal 2 — frontend dev server proxied to that API
+cd web
+npm run dev
 ```
 
-The desktop UI can also be launched with:
+Normal use (one command, opens the browser when the API is healthy):
 
 ```powershell
-python sage_desktop.py
+python -m src.launcher
 ```
+
+Packaged build:
+
+```powershell
+.\build_windows.bat
+.\dist\SAGE\SAGE.exe          # starts Ollama if needed, serves the UI, opens the browser
+.\dist\SAGE\SAGE.exe --stop   # graceful shutdown
+```
+
+The UI is served by the SAGE FastAPI process on `127.0.0.1` only, and every API call needs the
+per-launch token the backend injects into the page. Logs: `%LOCALAPPDATA%\SAGE\logs`.
+Details: [docs/WEB_UI.md](docs/WEB_UI.md).
+
+The previous PySide6 desktop window is still in the tree (`Launch_SAGE.bat`, `sage_desktop.py`,
+`src/ui/desktop/`) and is not part of the packaged build.
 
 ---
 
