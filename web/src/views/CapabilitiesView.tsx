@@ -21,6 +21,7 @@ function toolList(payload: unknown): ToolEntry[] {
 export function CapabilitiesView() {
   const capabilities = useResource(() => api.capabilities(), []);
   const tools = toolList(capabilities.data?.tools);
+  const mcpServers = toolList(capabilities.data?.mcp);
 
   const rows = tools.map((tool) => {
     const name = String(tool.name ?? tool.tool_name ?? "—");
@@ -62,6 +63,33 @@ export function CapabilitiesView() {
             rows={rows}
             empty="The tool broker reported no tools"
           />
+
+          <article className="card">
+            <h3>MCP servers</h3>
+            {mcpServers.length === 0 ? (
+              <p>
+                No MCP server is configured. Desktop control uses SAGE's built-in Windows tools; external MCP
+                integrations show up here once registered.
+              </p>
+            ) : (
+              <ul>
+                {mcpServers.map((server) => {
+                  const name = String(server.name ?? "server");
+                  const isDemo = /demo/i.test(name);
+                  return (
+                    <li key={name}>
+                      <strong>{name}</strong>{" "}
+                      <Chip tone={server.state === "UP" ? "ok" : "error"}>
+                        {String(server.state ?? "unknown")}
+                      </Chip>{" "}
+                      {isDemo ? <Chip tone="warn">demo server — sample tools, not a real integration</Chip> : null}
+                      {server.reason ? <span className="mono-sm"> {String(server.reason)}</span> : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </article>
         </>
       ) : null}
     </div>
