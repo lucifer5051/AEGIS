@@ -178,6 +178,30 @@ def test_unknown_agent_is_refused(app_and_client):
     assert response.status_code == 400
 
 
+def test_each_session_returns_only_its_own_messages(app_and_client):
+    """Regression for BUG 1: switching conversations must load that session's history."""
+    _, client, _, _ = app_and_client
+    first = _read_sse(client, "/api/chat/stream", {"text": "first conversation", "agent_id": "friday"})
+    first_id = next(payload["session_id"] for kind, payload in first if kind == "session")
+    second = _read_sse(client, "/api/chat/stream", {"text": "second conversation", "agent_id": "friday"})
+    second_id = next(payload["session_id"] for kind, payload in second if kind == "session")
+    assert first_id != second_id
+
+    first_detail = client.get(f"/api/sessions/{first_id}", headers=HEADERS).json()
+    second_detail = client.get(f"/api/sessions/{second_id}", headers=HEADERS).json()
+
+    first_text = [m["content"] for m in first_detail["messages"]]
+    second_text = [m["content"] for m in second_detail["messages"]]
+    assert "first conversation" in first_text
+    assert all("second conversation" not in text for text in first_text)
+    assert "second conversation" in second_text
+    assert all("first conversation" not in text for text in second_text)
+
+    # Re-opening the older conversation still returns its messages.
+    again = client.get(f"/api/sessions/{first_id}", headers=HEADERS).json()
+    assert [m["content"] for m in again["messages"]] == first_text
+
+
 # ---------------------------------------------------------------------------
 # 4. Streaming chat
 # ---------------------------------------------------------------------------

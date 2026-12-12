@@ -87,36 +87,41 @@ const PROMPTS = [
 export function ChatView() {
   const messages = useApp((s) => s.messages);
   const streaming = useApp((s) => s.streaming);
+  const streamSessionId = useApp((s) => s.streamSessionId);
   const streamText = useApp((s) => s.streamText);
   const phase = useApp((s) => s.phase);
   const threadError = useApp((s) => s.threadError);
   const threadLoading = useApp((s) => s.threadLoading);
-  const draftError = useApp((s) => s.draftError);
+  const sessionId = useApp((s) => s.activeSessionId);
+  const draftError = useApp((s) => s.errors[sessionId ?? "new"] ?? null);
   const dismissDraftError = useApp((s) => s.dismissDraftError);
   const send = useApp((s) => s.send);
-  const sessionId = useApp((s) => s.activeSessionId);
+  const stop = useApp((s) => s.stop);
   const status = useApp((s) => s.status);
   const openSession = useApp((s) => s.openSession);
 
   const models = useResource(() => api.models(), []);
   const scroller = useRef<HTMLDivElement>(null);
+  // A reply belongs to the session that started it: only render the live bubble there.
+  const streamingHere = streaming && streamSessionId === sessionId;
+  const streamingElsewhere = streaming && streamSessionId !== sessionId;
 
   useEffect(() => {
     const element = scroller.current;
     if (!element) return;
     const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 260;
-    if (nearBottom || streaming) {
-      element.scrollTo({ top: element.scrollHeight, behavior: streaming ? "auto" : "smooth" });
+    if (nearBottom || streamingHere) {
+      element.scrollTo({ top: element.scrollHeight, behavior: streamingHere ? "auto" : "smooth" });
     }
-  }, [messages.length, streamText, streaming]);
+  }, [messages.length, streamText, streamingHere]);
 
   const readyModels = (models.data?.models ?? []).filter((entry) => entry.status === "READY");
   const visibleModels = readyModels.length ? readyModels : models.data?.models ?? [];
-  const showWelcome = !threadLoading && !threadError && messages.length === 0 && !streaming;
+  const showWelcome = !threadLoading && !threadError && messages.length === 0 && !streamingHere;
 
   return (
     <>
-      <div className="conversation" ref={scroller} aria-live="polite" aria-busy={streaming}>
+      <div className="conversation" ref={scroller} aria-live="polite" aria-busy={streamingHere}>
         {threadLoading ? (
           <div className="thread">
             <div className="skeleton skeleton-row" style={{ height: 18 }} />
@@ -169,7 +174,7 @@ export function ChatView() {
               );
             })}
 
-            {streaming ? (
+            {streamingHere ? (
               <article className="msg msg-agent">
                 <div className="msg-meta">
                   <span className="msg-author">SAGE</span>
@@ -218,6 +223,26 @@ export function ChatView() {
       </div>
 
       <Composer models={visibleModels} activeModel={models.data?.active_model ?? ""} />
+
+      {streamingElsewhere ? (
+        <div className="stream-elsewhere" role="status">
+          <span>
+            SAGE is still replying in another conversation. That reply stays there.
+          </span>
+          <span className="stream-elsewhere-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => (streamSessionId ? void openSession(streamSessionId) : undefined)}
+            >
+              Open that reply
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => void stop()}>
+              Stop
+            </button>
+          </span>
+        </div>
+      ) : null}
     </>
   );
 }

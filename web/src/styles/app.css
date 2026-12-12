@@ -802,6 +802,34 @@ kbd {
   background: linear-gradient(to top, var(--bg) 72%, transparent);
 }
 
+.stream-elsewhere {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+  align-items: center;
+  justify-content: space-between;
+  max-width: var(--measure);
+  margin: 0 auto var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.stream-elsewhere-actions {
+  display: flex;
+  gap: var(--s-2);
+}
+
+@media (max-width: 640px) {
+  .stream-elsewhere {
+    margin-inline: var(--s-4);
+  }
+}
+
 .composer {
   max-width: var(--measure);
   margin: 0 auto;

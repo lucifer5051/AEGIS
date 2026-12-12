@@ -47,9 +47,12 @@ interface AppState {
   threadError: string | null;
 
   streaming: boolean;
+  /** Session that owns the in-flight reply; null while none is running. */
+  streamSessionId: string | null;
   streamText: string;
   phase: string;
-  draftError: string | null;
+  /** Per-session turn errors, so a failure stays in the conversation that caused it. */
+  errors: Record<string, string>;
   activity: ActivityEvent[];
   approvals: Approval[];
   pendingTask: unknown;
@@ -86,6 +89,8 @@ function errorText(error: unknown): string {
 
 let unsubscribeEvents: (() => void) | null = null;
 let abortController: AbortController | null = null;
+/** Identifies the current turn so late callbacks from a stopped or replaced one are ignored. */
+let streamRunId = 0;
 
 export const useApp = create<AppState>((set, get) => ({
   view: "chat",
@@ -104,9 +109,10 @@ export const useApp = create<AppState>((set, get) => ({
   threadError: null,
 
   streaming: false,
+  streamSessionId: null,
   streamText: "",
   phase: "",
-  draftError: null,
+  errors: {},
   activity: [],
   approvals: [],
   pendingTask: null,
@@ -185,8 +191,7 @@ export const useApp = create<AppState>((set, get) => ({
     set({
       activeSessionId: null,
       messages: [],
-      streamText: "",
-      draftError: null,
+      errors: {},
       threadError: null,
       view: "chat",
       drawerOpen: false,
@@ -197,12 +202,17 @@ export const useApp = create<AppState>((set, get) => ({
     const trimmed = text.trim();
     if (!trimmed || get().streaming) return;
 
+    const startedIn = get().activeSessionId;
+    const runId = streamRunId + 1;
+    streamRunId = runId;
+    let streamSession = startedIn;
+
     const userMessage: Message = { role: "user", content: trimmed, localId: localId() };
     set({
       messages: [...get().messages, userMessage],
       streaming: true,
+      streamSessionId: startedIn,
       streamText: "",
-      draftError: null,
       phase: "starting",
     });
 
@@ -212,54 +222,85 @@ export const useApp = create<AppState>((set, get) => ({
       await streamChat(
         {
           text: trimmed,
-          sessionId: get().activeSessionId,
+          sessionId: startedIn,
           model: model ?? null,
           mode,
           signal: abortController.signal,
         },
         {
           onSession: (info) => {
-            set({ activeSessionId: info.session_id });
+            if (runId !== streamRunId) return;
+            streamSession = info.session_id;
+            // Only follow the new session when the user is still where the turn started.
+            const stillWatching = get().activeSessionId === startedIn;
+            set({
+              streamSessionId: info.session_id,
+              ...(stillWatching ? { activeSessionId: info.session_id } : {}),
+            });
             void get().refreshSessions();
           },
-          onStatus: (phase) => set({ phase }),
-          onToken: (chunk) => set({ streamText: get().streamText + chunk }),
+          onStatus: (phase) => {
+            if (runId === streamRunId) set({ phase });
+          },
+          onToken: (chunk) => {
+            if (runId === streamRunId) set({ streamText: get().streamText + chunk });
+          },
           onDone: (payload) => {
+            if (runId !== streamRunId) return;
+            const watching = get().activeSessionId === streamSession;
             set({
               streaming: false,
+              streamSessionId: null,
               streamText: "",
               phase: "",
               pendingTask: payload.task ?? null,
-              messages: [
-                ...get().messages,
-                toMessage({
-                  role: "agent",
-                  content: payload.text,
-                  model_name: payload.model ?? null,
-                }),
-              ],
+              ...(watching
+                ? {
+                    messages: [
+                      ...get().messages,
+                      toMessage({
+                        role: "agent",
+                        content: payload.text,
+                        model_name: payload.model ?? null,
+                      }),
+                    ],
+                  }
+                : {}),
             });
             void get().refreshSessions();
             void get().refreshStatus();
           },
           onError: (message) => {
-            set({ streaming: false, streamText: "", phase: "", draftError: message });
+            if (runId !== streamRunId) return;
+            const key = streamSession ?? "new";
+            set((state) => ({
+              streaming: false,
+              streamSessionId: null,
+              streamText: "",
+              phase: "",
+              errors: { ...state.errors, [key]: message },
+            }));
           },
         },
       );
     } catch (error) {
-      if ((error as Error).name === "AbortError") {
-        set({ streaming: false, streamText: "", phase: "", draftError: "Cancelled." });
-      } else {
-        set({ streaming: false, streamText: "", phase: "", draftError: errorText(error) });
-      }
+      if (runId !== streamRunId) return;
+      const key = streamSession ?? "new";
+      const message = (error as Error).name === "AbortError" ? "Cancelled." : errorText(error);
+      set((state) => ({
+        streaming: false,
+        streamSessionId: null,
+        streamText: "",
+        phase: "",
+        errors: { ...state.errors, [key]: message },
+      }));
     } finally {
-      abortController = null;
+      if (runId === streamRunId) abortController = null;
     }
   },
 
   stop: async () => {
-    const sessionId = get().activeSessionId;
+    const sessionId = get().streamSessionId ?? get().activeSessionId;
     if (sessionId) {
       try {
         await api.cancelChat(sessionId);
@@ -267,9 +308,17 @@ export const useApp = create<AppState>((set, get) => ({
         /* the stream will end on its own if the session is gone */
       }
     }
+    streamRunId += 1;
     abortController?.abort();
-    set({ streaming: false, streamText: "", phase: "" });
+    set({ streaming: false, streamSessionId: null, streamText: "", phase: "" });
   },
 
-  dismissDraftError: () => set({ draftError: null }),
+  dismissDraftError: () =>
+    set((state) => {
+      const key = state.activeSessionId ?? "new";
+      if (!(key in state.errors)) return state;
+      const errors = { ...state.errors };
+      delete errors[key];
+      return { errors };
+    }),
 }));
