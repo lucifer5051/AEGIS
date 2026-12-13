@@ -76,6 +76,11 @@ def _get_canonical_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def get_repo_root() -> Path:
+    """Return the resolved repository root directory."""
+    return _get_canonical_repo_root()
+
+
 def is_path_inside_onedrive(path: Path | str) -> bool:
     """Check whether the given path resides inside any Microsoft OneDrive directory."""
     resolved = Path(path).resolve()

@@ -116,6 +116,48 @@ def test_file_delete_blocks_outside_root_traversal_and_symlinks(tmp_path, monkey
     conn.close()
 
 
+def test_file_delete_inside_repository_root_after_approval(tmp_path, monkeypatch):
+    """Regression: a file created at the repo root (the agent's cwd) must be deletable once approved.
+
+    The repository-root guard protects the root directory itself, not every file inside it;
+    previously the over-broad check made every approval-gated delete inside the repo fail
+    with PermissionError and leave the file in place.
+    """
+    conn, ta, broker, workspace, sage_home = _setup_env(tmp_path, monkeypatch)
+    repo_root = Path(__file__).resolve().parent.parent
+    target = repo_root / f"_regression_delete_{os.getpid()}_{id(tmp_path)}.txt"
+    target.write_text("disposable", encoding="utf-8")
+    scope = ResourceScope(filesystem_prefixes=frozenset([str(repo_root.resolve())]))
+    try:
+        # Without approval the file stays untouched.
+        res_no_approval = broker.invoke("file_delete", {"path": str(target)}, actor="owner")
+        assert res_no_approval.status != ToolResultStatus.SUCCESS
+        assert target.exists()
+
+        # Approve, then the inline handler (as used by the UI) removes the file.
+        with pytest.raises(ApprovalRequiredError) as exc_info:
+            ta.request_capability("filesystem.purge", scope, actor="owner")
+        ta._approval_store.approve_request(exc_info.value.request_id, actor="owner")
+        cap = ta.request_capability(
+            "filesystem.purge", scope, actor="owner", approval_request_id=exc_info.value.request_id
+        )
+        assert cap is not None
+        out = file_delete_handler({"path": str(target)}, scope)
+        assert "reversible trash" in out
+        assert not target.exists()
+
+        trash_entries = list((sage_home / "data" / "trash").iterdir())
+        assert any((entry / target.name).exists() for entry in trash_entries)
+
+        # The repository root itself remains protected.
+        with pytest.raises(PermissionError):
+            file_delete_handler({"path": str(repo_root)}, scope)
+        assert repo_root.exists()
+    finally:
+        target.unlink(missing_ok=True)
+        conn.close()
+
+
 def test_shortlist_ranks_file_delete_first_for_delete_query(tmp_path, monkeypatch):
     conn, _, broker, _, _ = _setup_env(tmp_path, monkeypatch)
     disc = ToolDiscoveryService()

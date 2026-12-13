@@ -21,8 +21,8 @@ from typing import Any, Dict, Optional, Sequence
 
 from src.storage.paths import (
     get_default_data_dir,
+    get_repo_root,
     is_path_inside_recovery_repo,
-    is_path_inside_repo,
 )
 from src.tools.broker import ToolBroker
 from src.tools.models import (
@@ -81,8 +81,8 @@ def _validate_delete_path(raw_path: str, scope: ResourceScope) -> Path:
         raise PermissionError(f"Deleting drive root '{resolved}' is forbidden.")
     if resolved == Path.home().resolve():
         raise PermissionError(f"Deleting user profile root '{resolved}' is forbidden.")
-    if is_path_inside_repo(resolved):
-        raise PermissionError(f"Deleting inside repository root '{resolved}' is forbidden.")
+    if resolved == get_repo_root():
+        raise PermissionError(f"Deleting repository root '{resolved}' is forbidden.")
     for sys_dir in _SYSTEM_FORBIDDEN_DIRS:
         try:
             sys_res = sys_dir.resolve()
