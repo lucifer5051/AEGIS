@@ -212,11 +212,7 @@ class OllamaProviderAdapter(BaseModelProvider):
             messages.append({"role": "system", "content": request.system_prompt})
         messages.append({"role": "user", "content": request.prompt})
 
-        default_predict = (
-            max(request.max_tokens or 0, 512)
-            if is_planning
-            else max(request.max_tokens or 0, 1024)
-        )
+        default_predict = 512 if is_planning else max(request.max_tokens or 0, 1024)
         if reasoning_override:
             default_predict = max(request.max_tokens or 0, 2048)
             timeout = max(float(timeout) if timeout is not None else 0.0, 180.0)

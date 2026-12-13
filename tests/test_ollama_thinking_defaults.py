@@ -51,7 +51,9 @@ def test_default_chat_and_planning_defaults():
         assert r_chat.content == "OK"
         chat_reqs = [p for path, p in recorded if path == "/api/chat"]
         assert chat_reqs[-1]["think"] is False
-        assert chat_reqs[-1]["options"]["num_predict"] == 256
+        # Chat answers were capped at 256 tokens, which cut long replies off;
+        # the requested fix raises the default to 1024.
+        assert chat_reqs[-1]["options"]["num_predict"] == 1024
         assert chat_reqs[-1]["options"]["num_ctx"] == 4096
         assert chat_reqs[-1]["keep_alive"] == "60m"
 

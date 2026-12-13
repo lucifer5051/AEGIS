@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DESKTOP_CONFIG_PATH = Path.home() / ".aegis" / "desktop_config.json"
 
 DEFAULT_ALLOWED_TOOLS: List[str] = [
     "Snapshot",
@@ -183,6 +189,22 @@ class WindowsMCPConfig(BaseModel):
             "write inside. Override with SAGE_WORKSPACE_ROOTS (path-separated)."
         ),
     )
+
+    @classmethod
+    def load_default(cls) -> "WindowsMCPConfig":
+        """Load the desktop config the user saved, or a disabled default.
+
+        Nothing enabled in the file means no desktop tools are registered, so a
+        broken or absent file can never widen what SAGE may do.
+        """
+        path = DEFAULT_DESKTOP_CONFIG_PATH
+        if not path.is_file():
+            return cls(enabled=False)
+        try:
+            return cls.model_validate(json.loads(path.read_text(encoding="utf-8")))
+        except Exception as exc:
+            logger.warning("Ignoring unreadable desktop config %s: %s", path, exc)
+            return cls(enabled=False)
 
     @field_validator("executable_path")
     @classmethod

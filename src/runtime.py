@@ -249,9 +249,28 @@ class SageApplication:
         self._desktop_client = desktop_client
         self._desktop_policy: Optional[WindowsDesktopToolPolicy] = None
         self._deterministic_desktop_tools: Optional[DeterministicDesktopTools] = None
-        if self._desktop_client is None and windows_mcp_config is not None and windows_mcp_config.enabled:
-            self._desktop_policy = WindowsDesktopToolPolicy(windows_mcp_config)
-            self._desktop_client = WindowsMCPClient(windows_mcp_config, policy=self._desktop_policy)
+        if self._desktop_client is None:
+            if windows_mcp_config is None:
+                windows_mcp_config = WindowsMCPConfig.load_default()
+            if windows_mcp_config.enabled:
+                from src.desktop.client import DEFAULT_WATCHER_EXE_PATH
+
+                watcher = DEFAULT_WATCHER_EXE_PATH
+                if Path(watcher).is_file():
+                    # The observer gives the action adapter its launch/click tools.
+                    self._desktop_client = DesktopObserverClient(executable_path=watcher)
+                elif windows_mcp_config.executable_path and Path(
+                    windows_mcp_config.executable_path
+                ).is_file():
+                    self._desktop_policy = WindowsDesktopToolPolicy(windows_mcp_config)
+                    self._desktop_client = WindowsMCPClient(
+                        windows_mcp_config, policy=self._desktop_policy
+                    )
+                else:
+                    logger.warning(
+                        "Desktop tools are enabled but neither the watcher nor the "
+                        "windows-mcp executable exists; desktop tools stay off."
+                    )
 
         if self._desktop_client is not None:
             config = getattr(self._desktop_client, "_config", None) or windows_mcp_config or WindowsMCPConfig(enabled=True)
