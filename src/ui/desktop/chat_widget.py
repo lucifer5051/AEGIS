@@ -67,13 +67,20 @@ def _format_markdown_to_html(text: str) -> str:
     escaped = html.escape(text)
 
     # 1. Multi-line code blocks: ```lang\ncode\n```
+    #    Emitted as <pre>, not <div>: Qt's rich text engine never closes a <div>
+    #    block, so everything after the first code block was swallowed into an
+    #    empty coloured box with the following lines drawn inside it.
+    code_blocks: list[str] = []
+
     def _code_block_sub(match: re.Match) -> str:
-        code_content = match.group(1).strip()
-        return (
-            f"<div style='background-color: #121016; border: 1px solid #352F3D; "
-            f"border-radius: 6px; padding: 10px; margin: 8px 0; font-family: Cascadia Code, Consolas, monospace; "
-            f"font-size: 12px; color: #00D2FF; white-space: pre-wrap;'>{code_content}</div>"
+        code_content = match.group(1).strip().replace("\n", "<br/>")
+        code_blocks.append(
+            "<pre style='background-color: #121016; border: 1px solid #352F3D; "
+            "padding: 8px; margin: 6px 0; font-family: Consolas, monospace; "
+            f"font-size: 12px; color: #00D2FF;'>{code_content}</pre>"
         )
+        return f"\x00CODE{len(code_blocks) - 1}\x00"
+
     escaped = re.sub(r"```(?:[a-zA-Z0-9_-]+)?\n(.*?)```", _code_block_sub, escaped, flags=re.DOTALL)
 
     # 2. Inline code: `code`
@@ -99,6 +106,15 @@ def _format_markdown_to_html(text: str) -> str:
 
     # 7. Newlines to <br/>
     escaped = escaped.replace("\n", "<br/>")
+
+    # 8. Restore code blocks; a block element is its own paragraph, so the <br/>
+    #    separators that stood in for its surrounding newlines go with it.
+    for index, block in enumerate(code_blocks):
+        escaped = re.sub(
+            r"(?:<br/>)*\x00CODE" + str(index) + r"\x00(?:<br/>)*",
+            lambda _match, block=block: block,
+            escaped,
+        )
 
     return escaped
 

@@ -51,6 +51,9 @@ cd web && npm test                                       # component tests (Vite
 cd web && npm run build                                  # tsc --noEmit + vite build
 ```
 
+A fresh checkout has no `web/dist` (it is gitignored). Build it once with `cd web; npm install;
+npm run build` — `Launch_SAGE.bat` does the same automatically before it starts the server.
+
 End-to-end against a running instance (values are in `%LOCALAPPDATA%\SAGE\sage.lock`):
 
 ```powershell

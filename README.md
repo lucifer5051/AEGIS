@@ -273,8 +273,10 @@ The UI is served by the SAGE FastAPI process on `127.0.0.1` only, and every API 
 per-launch token the backend injects into the page. Logs: `%LOCALAPPDATA%\SAGE\logs`.
 Details: [docs/WEB_UI.md](docs/WEB_UI.md).
 
-The previous PySide6 desktop window is still in the tree (`Launch_SAGE.bat`, `sage_desktop.py`,
-`src/ui/desktop/`) and is not part of the packaged build.
+`Launch_SAGE.bat` starts this web UI: it builds `web\dist` when the bundle is missing, runs
+`doctor --quick`, starts the launcher and opens your default browser on `127.0.0.1` with the
+per-launch token. The previous PySide6 desktop window is still in the tree (`sage_desktop.py`,
+`src/ui/desktop/`) and is not part of the packaged build; open it with `Launch_SAGE.bat desktop`.
 
 ---
 
