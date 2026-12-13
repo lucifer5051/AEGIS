@@ -97,7 +97,10 @@ def _is_protected_core_path(resolved: Path) -> bool:
 
 
 def _validate_delete_path(raw_path: str, scope: ResourceScope) -> Path:
-    """Strict path validation for reversible delete/restore (blocks traversal, symlinks escaping root, system/repo/home roots, core paths)."""
+    """Strict path validation for reversible delete/restore.
+
+    Blocks traversal, symlinks escaping the root, system/repo/home roots and core paths.
+    """
     raw_p = Path(raw_path)
     if ".." in raw_p.parts:
         raise PermissionError(f"Path traversal ('..') is forbidden: '{raw_path}'")
@@ -122,7 +125,8 @@ def _validate_delete_path(raw_path: str, scope: ResourceScope) -> Path:
     for sys_dir in _SYSTEM_FORBIDDEN_DIRS:
         try:
             sys_res = sys_dir.resolve()
-            if resolved == sys_res or (sys_res != Path("C:/Users").resolve() and str(resolved).lower().startswith(str(sys_res).lower() + os.sep)):
+            inside_sys_dir = str(resolved).lower().startswith(str(sys_res).lower() + os.sep)
+            if resolved == sys_res or (sys_res != Path("C:/Users").resolve() and inside_sys_dir):
                 raise PermissionError(f"Deleting system directory '{resolved}' is forbidden.")
         except OSError:
             pass
@@ -247,7 +251,11 @@ def _sanitize_preview_text(raw: str, max_len: int) -> str:
     cleaned = "".join(
         " " if ch in ("\n", "\r", "\t") else ch
         for ch in raw
-        if (ord(ch) >= 32 and ord(ch) != 127 and ch not in _BIDI_CONTROL_CHARS) or ch in ("\n", "\r", "\t")
+        if (ord(ch) >= 32 and ord(ch) != 127 and ch not in _BIDI_CONTROL_CHARS) or ch in (
+            "\n",
+            "\r",
+            "\t",
+        )
     )
     redacted = redact_secrets_from_text(cleaned)
     return redacted[:max_len]
@@ -264,7 +272,9 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
     if tname == "dev_runner":
         vtype = str(args.get("verification_type", "syntax"))
         target = str(args.get("target", "."))
-        return f"dev_runner type={_sanitize_preview_text(vtype, 40)} target={_sanitize_preview_text(target, 200)}"
+        vtype_text = _sanitize_preview_text(vtype, 40)
+        target_text = _sanitize_preview_text(target, 200)
+        return f"dev_runner type={vtype_text} target={target_text}"
     if tname == "file_write":
         path_str = str(args.get("path", ""))
         content = str(args.get("content", ""))
@@ -305,7 +315,14 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
         from src.tools.assistant import describe_assistant_preview
 
         return describe_assistant_preview(tname, args)
-    if tname in ("make_docx", "make_xlsx", "make_markdown", "make_csv", "read_document", "web_fetch_text"):
+    if tname in (
+        "make_docx",
+        "make_xlsx",
+        "make_markdown",
+        "make_csv",
+        "read_document",
+        "web_fetch_text",
+    ):
         from src.tools.general_tools import describe_general_preview
 
         return describe_general_preview(tname, args)
@@ -321,7 +338,16 @@ def build_approval_preview(tool_name: Optional[str], args: Dict[str, Any]) -> st
         parts = tname.split(".", 2)
         server = parts[1] if len(parts) > 1 else "unknown"
         mcp_tool = parts[2] if len(parts) > 2 else tname
-        secret_tokens = ("token", "secret", "password", "passwd", "key", "auth", "cookie", "credential")
+        secret_tokens = (
+            "token",
+            "secret",
+            "password",
+            "passwd",
+            "key",
+            "auth",
+            "cookie",
+            "credential",
+        )
         safe_args = {
             k: ("[REDACTED]" if any(tok in str(k).lower() for tok in secret_tokens) else v)
             for k, v in args.items()
@@ -382,7 +408,9 @@ def _approval_semantics(
         return (f"Open the file “{target}” in its default application", target or None, True,
                 "Opening a file changes nothing on disk.")
     if tool == "windows.save_document_as":
-        target = str(args.get("save_path") or args.get("path") or args.get("filename") or "").strip()
+        target = str(
+            args.get("save_path") or args.get("path") or args.get("filename") or ""
+        ).strip()
         return (f"Save the open document as “{target}”", target or None, True,
                 "Undo by deleting the saved copy.")
     if tool == "windows.new_document":
@@ -421,7 +449,12 @@ def _approval_semantics(
         return (detail, to or None, False, "An email that has been sent cannot be recalled.")
     if tool in ("web_research", "web_fetch_text"):
         url = str(args.get("url") or args.get("query") or "").strip()
-        return (f"Fetch “{url}” from the web", url or None, True, "Fetching changes nothing on this computer.")
+        return (
+            f"Fetch “{url}” from the web",
+            url or None,
+            True,
+            "Fetching changes nothing on this computer.",
+        )
     if tool == "python_eval":
         return ("Run a Python snippet on this computer", "local Python process", False,
                 "Arbitrary code can change files or settings; SAGE cannot undo it.")
@@ -443,7 +476,9 @@ def _approval_semantics(
         return (f"Call the external tool “{tool}” through the MCP server “{server}”",
                 server, False, "An external tool's effects cannot be undone by SAGE.")
     if tool in ("make_pdf", "make_docx", "make_xlsx", "make_markdown", "make_csv"):
-        target = str(args.get("path") or args.get("output_path") or args.get("filename") or "").strip()
+        target = str(
+            args.get("path") or args.get("output_path") or args.get("filename") or ""
+        ).strip()
         return (f"Create the document “{target}”", target or None, True,
                 "Undo by deleting the created document.")
     return (f"Run the tool “{tool}” with the arguments shown", None, False,
@@ -492,7 +527,10 @@ def build_approval_details(
         "arguments": safe_args,
         "risk": risk,
         "reversible": False,
-        "undo": "The original step details are no longer stored, so SAGE cannot say what this will change.",
+        "undo": (
+            "The original step details are no longer stored, "
+            "so SAGE cannot say what this will change."
+        ),
         "step_id": step_id,
         "binding": binding_sha256[:16] if binding_sha256 else None,
         "available": False,
@@ -501,7 +539,10 @@ def build_approval_details(
 
 
 def python_eval_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
-    """Execute arbitrary Python code in an isolated subprocess (-I, scrubbed env); requires approval."""
+    """Execute arbitrary Python code in an isolated subprocess (-I, scrubbed env).
+
+    Requires approval.
+    """
     code = str(args["code"])
     proc = subprocess.run(
         [sys.executable, "-I", "-c", code],
@@ -691,7 +732,10 @@ FILE_LIST_TOOL = ToolDefinition(
 
 PYTHON_EVAL_TOOL = ToolDefinition(
     name="python_eval",
-    description="Execute arbitrary Python code in an isolated subprocess (-I, scrubbed env, 20 KB output cap, 15 s timeout). Requires user approval.",
+    description=(
+        "Execute arbitrary Python code in an isolated subprocess "
+        "(-I, scrubbed env, 20 KB output cap, 15 s timeout). Requires user approval."
+    ),
     action_name="process.run",
     risk=ActionRisk.HIGH,
     scope=ResourceScope(
@@ -737,7 +781,10 @@ FILE_SEARCH_TOOL = ToolDefinition(
 
 DEV_RUNNER_TOOL = ToolDefinition(
     name="dev_runner",
-    description="Execute controlled project development verification (syntax, test, lint) in a scrubbed-env subprocess. Requires user approval.",
+    description=(
+        "Execute controlled project development verification (syntax, test, lint) "
+        "in a scrubbed-env subprocess. Requires user approval."
+    ),
     action_name="process.run",
     risk=ActionRisk.HIGH,
     scope=ResourceScope(
@@ -834,13 +881,45 @@ FORGE_INSTALL_TOOL = ToolDefinition(
     scope=ResourceScope(),
     description="Install a validated pure-function forged skill after owner approval.",
     parameters=(
-        ToolParameterSchema(name="name", param_type=ParamType.STRING, required=True, description="Skill name."),
-        ToolParameterSchema(name="description", param_type=ParamType.STRING, required=True, description="Skill description."),
-        ToolParameterSchema(name="input_schema_json", param_type=ParamType.STRING, required=True, description="JSON input schema."),
-        ToolParameterSchema(name="code", param_type=ParamType.STRING, required=True, description="Validated Python source."),
-        ToolParameterSchema(name="test_cases_json", param_type=ParamType.STRING, required=True, description="JSON test cases."),
-        ToolParameterSchema(name="validation_summary", param_type=ParamType.STRING, required=False, description="Validation summary."),
-        ToolParameterSchema(name="test_summary", param_type=ParamType.STRING, required=False, description="Test summary."),
+        ToolParameterSchema(
+            name="name", param_type=ParamType.STRING, required=True, description="Skill name."
+        ),
+        ToolParameterSchema(
+            name="description",
+            param_type=ParamType.STRING,
+            required=True,
+            description="Skill description.",
+        ),
+        ToolParameterSchema(
+            name="input_schema_json",
+            param_type=ParamType.STRING,
+            required=True,
+            description="JSON input schema.",
+        ),
+        ToolParameterSchema(
+            name="code",
+            param_type=ParamType.STRING,
+            required=True,
+            description="Validated Python source.",
+        ),
+        ToolParameterSchema(
+            name="test_cases_json",
+            param_type=ParamType.STRING,
+            required=True,
+            description="JSON test cases.",
+        ),
+        ToolParameterSchema(
+            name="validation_summary",
+            param_type=ParamType.STRING,
+            required=False,
+            description="Validation summary.",
+        ),
+        ToolParameterSchema(
+            name="test_summary",
+            param_type=ParamType.STRING,
+            required=False,
+            description="Test summary.",
+        ),
     ),
 )
 
@@ -953,6 +1032,7 @@ def register_builtin_tools(
     if forge_store is not None:
         def _forge_install_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
             import json as _json
+
             from src.forge.spec import ForgeSpec, ForgeTestCase
             from src.forge.store import register_forged_skill
             from src.forge.validator import validate_skill_code
@@ -973,6 +1053,13 @@ def register_builtin_tools(
             )
             manifest = forge_store.install(spec, pure=vres.pure)
             tdef = register_forged_skill(broker, forge_store, spec.name)
-            return _json.dumps({"installed": spec.name, "tool": tdef.name, "risk": tdef.risk.value, "sha256": manifest["sha256"]})
+            return _json.dumps(
+                {
+                    "installed": spec.name,
+                    "tool": tdef.name,
+                    "risk": tdef.risk.value,
+                    "sha256": manifest["sha256"],
+                }
+            )
 
         broker.register(FORGE_INSTALL_TOOL, inline_handler=_forge_install_handler)

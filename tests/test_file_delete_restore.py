@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -47,7 +46,7 @@ def test_file_delete_requires_approval_and_moves_to_trash_and_restores(tmp_path,
     victim.mkdir()
     (victim / "a.txt").write_text("keep", encoding="utf-8")
 
-    # 1. Tool is declared CRITICAL; without approval Trust Core requires approval and denies execution
+    # 1. Tool is declared CRITICAL; without approval Trust Core refuses execution
     assert FILE_DELETE_TOOL.risk == ActionRisk.CRITICAL
     res_no_approval = broker.invoke("file_delete", {"path": str(victim)}, actor="owner")
     assert res_no_approval.status != ToolResultStatus.SUCCESS
@@ -60,7 +59,9 @@ def test_file_delete_requires_approval_and_moves_to_trash_and_restores(tmp_path,
 
     # 2. Approve via ApprovalStore -> Trust Core issues capability and file_delete moves to trash
     ta._approval_store.approve_request(req_id, actor="owner")
-    cap = ta.request_capability("filesystem.purge", scope, actor="owner", approval_request_id=req_id)
+    cap = ta.request_capability(
+        "filesystem.purge", scope, actor="owner", approval_request_id=req_id
+    )
     assert cap is not None
     out = file_delete_handler({"path": str(victim)}, scope)
     assert "reversible trash" in out
@@ -72,11 +73,13 @@ def test_file_delete_requires_approval_and_moves_to_trash_and_restores(tmp_path,
     assert meta["name"] == "victim"
     assert (trash_entries[0] / "victim" / "a.txt").read_text(encoding="utf-8") == "keep"
 
-    # 3. Restore via file_restore (MEDIUM risk; approve filesystem.write or invoke under normal risk)
+    # 3. Restore via file_restore (MEDIUM risk; approve filesystem.write first)
     with pytest.raises(ApprovalRequiredError) as exc_r:
         ta.request_capability("filesystem.write", scope, actor="owner")
     ta._approval_store.approve_request(exc_r.value.request_id, actor="owner")
-    cap_r = ta.request_capability("filesystem.write", scope, actor="owner", approval_request_id=exc_r.value.request_id)
+    cap_r = ta.request_capability(
+        "filesystem.write", scope, actor="owner", approval_request_id=exc_r.value.request_id
+    )
     assert cap_r is not None
     out_r = file_restore_handler({"name": "victim"}, scope)
     assert "Restored 'victim'" in out_r
@@ -119,7 +122,7 @@ def test_file_delete_blocks_outside_root_traversal_and_symlinks(tmp_path, monkey
 
 
 def test_file_delete_inside_repository_root_after_approval(tmp_path, monkeypatch):
-    """Regression: a file created at the repo root (the agent's cwd) must be deletable once approved.
+    """Regression: a file at the repo root (the agent's cwd) is deletable once approved.
 
     The repository-root guard protects the root directory itself, not every file inside it;
     previously the over-broad check made every approval-gated delete inside the repo fail
@@ -263,7 +266,9 @@ def test_file_delete_refuses_protected_paths_by_case_traversal_and_link(tmp_path
 
     # '..' segments are rejected outright.
     with pytest.raises(PermissionError):
-        file_delete_handler({"path": str(fake / "notes" / ".." / "src" / "tools" / "builtin.py")}, scope)
+        file_delete_handler(
+            {"path": str(fake / "notes" / ".." / "src" / "tools" / "builtin.py")}, scope
+        )
     with pytest.raises(PermissionError):
         file_delete_handler({"path": str(fake / "notes" / ".." / "src")}, scope)
     assert (fake / "src" / "tools" / "builtin.py").exists()
@@ -298,6 +303,8 @@ def test_file_delete_allows_ordinary_files_after_approval(tmp_path, monkeypatch)
         assert "reversible trash" in out
         assert not target.exists()
 
-    trashed = [p.name for entry in (sage_home / "data" / "trash").iterdir() for p in entry.iterdir()]
+    trashed = [
+        p.name for entry in (sage_home / "data" / "trash").iterdir() for p in entry.iterdir()
+    ]
     assert "demo_note.txt" in trashed and "todo.txt" in trashed
     conn.close()
