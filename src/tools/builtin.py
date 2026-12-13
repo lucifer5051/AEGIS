@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional, Sequence
 
 from src.storage.paths import (
     get_default_data_dir,
+    get_default_sage_home,
     get_repo_root,
     is_path_inside_recovery_repo,
 )
@@ -65,8 +66,38 @@ _SYSTEM_FORBIDDEN_DIRS = (
 )
 
 
+# Core paths whose removal would destroy source, tests, policy/config or runtime state.
+_PROTECTED_REPO_DIRS = (".git", "src", "tests", "config")
+_PROTECTED_ANY_DIR_NAMES = (".aegis",)
+_PROTECTED_FILE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3")
+
+
+def _is_protected_core_path(resolved: Path) -> bool:
+    """True if resolved is, is inside, or contains a protected core path.
+
+    Compares the resolved path, so '..' segments, junctions, symlinked parents and
+    Windows case differences all land on the same protected target.
+    shortcut: only the listed core paths are matched; a renamed or profiled copy of
+    the source tree is not recognised, upgrade by deriving the list from config.
+    """
+    name = resolved.name.lower()
+    if name == ".env" or name.startswith(".env."):
+        return True
+    if resolved.suffix.lower() in _PROTECTED_FILE_SUFFIXES:
+        return True
+    if any(part.lower() in _PROTECTED_ANY_DIR_NAMES for part in resolved.parts):
+        return True
+    cores = [get_repo_root().resolve() / d for d in _PROTECTED_REPO_DIRS]
+    cores.append(get_default_sage_home())
+    for core in cores:
+        # Both directions: refuse the core itself and any parent folder containing it.
+        if resolved == core or resolved.is_relative_to(core) or core.is_relative_to(resolved):
+            return True
+    return False
+
+
 def _validate_delete_path(raw_path: str, scope: ResourceScope) -> Path:
-    """Strict path validation for reversible delete/restore (blocks traversal, symlinks escaping root, system/repo/home roots)."""
+    """Strict path validation for reversible delete/restore (blocks traversal, symlinks escaping root, system/repo/home roots, core paths)."""
     raw_p = Path(raw_path)
     if ".." in raw_p.parts:
         raise PermissionError(f"Path traversal ('..') is forbidden: '{raw_path}'")
@@ -83,6 +114,11 @@ def _validate_delete_path(raw_path: str, scope: ResourceScope) -> Path:
         raise PermissionError(f"Deleting user profile root '{resolved}' is forbidden.")
     if resolved == get_repo_root():
         raise PermissionError(f"Deleting repository root '{resolved}' is forbidden.")
+    if _is_protected_core_path(resolved):
+        raise PermissionError(
+            f"'{resolved}' is a protected core path (source, tests, .git, config/policy, "
+            ".env, database or .aegis data) or contains one; deleting it is forbidden."
+        )
     for sys_dir in _SYSTEM_FORBIDDEN_DIRS:
         try:
             sys_res = sys_dir.resolve()
