@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?logo=windows11&logoColor=white" alt="Windows 11">
   <img src="https://img.shields.io/badge/Architecture-Local--first-2E8B57" alt="Local first">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-see%20LICENSE-informational" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
 </p>
 
 > **Intelligence proposes. Deterministic authority decides.**

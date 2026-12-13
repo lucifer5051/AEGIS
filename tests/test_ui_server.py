@@ -446,3 +446,22 @@ def test_api_events_unauthorized():
     client = _make_client()
     r = client.get("/api/events?token=invalid")
     assert r.status_code == 401
+
+
+def test_bridge_invoke_patched_keyword_args():
+    from src.ui.bridge import attach
+
+    received = []
+
+    class _Broker:
+        def invoke(self, tool_name, args=None, actor="test", project_id=None, approval_request_id=None):
+            received.append((tool_name, args, actor, approval_request_id))
+            return MagicMock(status="SUCCESS")
+
+    broker = _Broker()
+    app = _make_sage_app()
+    app._tool_broker = broker
+    attach(app)
+    res = broker.invoke(tool_name="file_read", args={"path": "a.txt"}, actor="supervisor", approval_request_id="req-1")
+    assert res.status == "SUCCESS"
+    assert received == [("file_read", {"path": "a.txt"}, "supervisor", "req-1")]
