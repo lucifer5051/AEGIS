@@ -126,6 +126,10 @@ class WebResearcher:
         self._opener = urllib.request.build_opener(
             _AllowlistRedirectHandler(self._policy)
         )
+        self._loopback_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _AllowlistRedirectHandler(self._policy),
+        )
         #: Injectable for tests: object with ``fetch(url) -> bytes``.
         self._fetcher = fetcher
 
@@ -135,8 +139,10 @@ class WebResearcher:
             return self._fetcher.fetch(url)  # type: ignore[attr-defined]
         self._policy.check_url(url)
         request = urllib.request.Request(url, headers={"User-Agent": "SAGE-Research/1.0"})
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        opener = self._loopback_opener if host in ("127.0.0.1", "localhost", "::1") else self._opener
         try:
-            with self._opener.open(request, timeout=self.config.timeout) as response:
+            with opener.open(request, timeout=self.config.timeout) as response:
                 self._policy.check_url(response.geturl(), resolving_redirect=True)
                 payload = response.read(self.config.max_bytes + 1)
         except urllib.error.HTTPError as exc:

@@ -92,7 +92,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "clock_now",
-        "description": "Return current UTC ISO-8601 time.",
+        "description": "Return current UTC ISO-8601 time and answer what time is it.",
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"readOnlyHint": True},
     },

@@ -165,8 +165,10 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     async def serve_ui(request: Request, token: str = Query(default="")):
         # A bare loopback open bootstraps itself; every /api call still needs the
         # token, and a foreign origin cannot read this body (no CORS).
-        if token != _session_token:
+        if not token:
             return RedirectResponse(url=f"/?token={_session_token}", status_code=307)
+        if token != _session_token:
+            raise HTTPException(status_code=401, detail="Unauthorized")
         bundle = _workstation_html(token)
         if bundle is not None:
             return bundle
