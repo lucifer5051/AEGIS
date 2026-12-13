@@ -67,7 +67,16 @@ _SYSTEM_FORBIDDEN_DIRS = (
 
 
 # Core paths whose removal would destroy source, tests, policy/config or runtime state.
-_PROTECTED_REPO_DIRS = (".git", "src", "tests", "config")
+_PROTECTED_REPO_DIRS = (
+    ".git",
+    "bridge",
+    "config",
+    "migrations",
+    "scripts",
+    "src",
+    "tests",
+    "web",
+)
 _PROTECTED_ANY_DIR_NAMES = (".aegis",)
 _PROTECTED_FILE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3")
 
@@ -120,7 +129,8 @@ def _validate_delete_path(raw_path: str, scope: ResourceScope) -> Path:
     if _is_protected_core_path(resolved):
         raise PermissionError(
             f"'{resolved}' is a protected core path (source, tests, .git, config/policy, "
-            ".env, database or .aegis data) or contains one; deleting it is forbidden."
+            "migrations, scripts, bridge, web, .env, database or .aegis data) or contains "
+            "one; deleting it is forbidden."
         )
     for sys_dir in _SYSTEM_FORBIDDEN_DIRS:
         try:

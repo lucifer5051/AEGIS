@@ -180,6 +180,10 @@ def _make_fake_repo(tmp_path: Path, monkeypatch) -> Path:
         "src/tools/builtin.py",
         "tests/test_sample.py",
         "config/sage.yaml",
+        "migrations/001_init.sql",
+        "scripts/run_tests.py",
+        "bridge/index.js",
+        "web/package.json",
         ".env",
         ".env.local",
         "data/aegis.db",
@@ -217,12 +221,20 @@ PROTECTED_PATHS = (
     "src/tools/builtin.py",
     "tests/test_sample.py",
     "config/sage.yaml",
+    "migrations/001_init.sql",
+    "scripts/run_tests.py",
+    "bridge/index.js",
+    "web/package.json",
     ".env",
     ".env.local",
     "data/aegis.db",
     "src",
     "tests",
     "config",
+    "migrations",
+    "scripts",
+    "bridge",
+    "web",
 )
 
 
@@ -247,6 +259,36 @@ def test_file_delete_refuses_protected_core_paths(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_file_delete_refuses_build_and_ci_directories(tmp_path, monkeypatch):
+    """migrations/, scripts/, bridge/ and web/ are refused like src/, even after approval."""
+    conn, _, _, _, sage_home = _setup_env(tmp_path, monkeypatch)
+    fake = _make_fake_repo(tmp_path, monkeypatch)
+    scope = _scope(fake)
+
+    for rel in (
+        "migrations",
+        "scripts",
+        "bridge",
+        "web",
+        "migrations/001_init.sql",
+        "scripts/run_tests.py",
+        "bridge/index.js",
+        "web/package.json",
+    ):
+        with pytest.raises(PermissionError):
+            file_delete_handler({"path": str(fake / rel)}, scope)
+        assert (fake / rel).exists(), rel
+
+    # The protection is repo-scoped: a same-named folder elsewhere stays ordinary.
+    outside = tmp_path / "elsewhere" / "scripts"
+    outside.mkdir(parents=True)
+    (outside / "keep.txt").write_text("disposable", encoding="utf-8")
+    assert builtin._is_protected_core_path(outside.resolve()) is False
+
+    assert not (sage_home / "data" / "trash").exists()
+    conn.close()
+
+
 def test_file_delete_refuses_protected_paths_by_case_traversal_and_link(tmp_path, monkeypatch):
     conn, _, _, _, _ = _setup_env(tmp_path, monkeypatch)
     fake = _make_fake_repo(tmp_path, monkeypatch)
@@ -259,6 +301,10 @@ def test_file_delete_refuses_protected_paths_by_case_traversal_and_link(tmp_path
             str(fake / "Src"),
             str(fake / "CONFIG" / "sage.yaml"),
             str(fake / "Data" / "Aegis.db"),
+            str(fake / "WEB" / "package.json"),
+            str(fake / "Scripts"),
+            str(fake / "Migrations" / "001_init.sql"),
+            str(fake / "Bridge" / "index.js"),
         ):
             with pytest.raises(PermissionError):
                 file_delete_handler({"path": raw}, scope)
