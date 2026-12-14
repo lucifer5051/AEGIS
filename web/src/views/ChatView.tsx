@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
-import { AlertTriangle, CheckCircle2, Wrench, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Check, ShieldQuestion, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
-import { ApprovalCard } from "../components/ApprovalCard";
 import { useResource, formatClock } from "../lib/useResource";
 import { api } from "../lib/api";
 import { Markdown } from "../components/Markdown";
@@ -35,23 +34,52 @@ function ToolTrail() {
 }
 
 function PendingApproval() {
+  const liveApproval = useApp((s) => s.liveApproval);
   const approvals = useApp((s) => s.approvals);
-  const refreshApprovals = useApp((s) => s.refreshApprovals);
-  const first = approvals[0];
-  if (!first) return null;
+  const messages = useApp((s) => s.messages);
+  const decideApproval = useApp((s) => s.decideApproval);
+  // Mid-turn the approval arrives on the stream; after a reload the same task's
+  // pending approval is matched from the list, so the card stays with its turn.
+  const taskId = [...messages].reverse().find((m) => m.task_id)?.task_id ?? null;
+  const approval = liveApproval ?? (taskId ? approvals.find((a) => a.task_id === taskId) : undefined);
+  if (!approval) return null;
 
   return (
-    <div role="alert">
-      <ApprovalCard
-        approval={first}
-        rejectionNote="Rejected from the conversation view"
-        onDecided={() => void refreshApprovals()}
-      />
-      {approvals.length > 1 ? (
-        <p style={{ fontSize: "var(--fs-sm)", marginTop: 6 }}>
-          +{approvals.length - 1} more waiting in Proposals.
-        </p>
+    <div className="approval" role="alert">
+      <h3>
+        <ShieldQuestion size={14} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
+        Waiting for approval
+      </h3>
+      <p>
+        SAGE wants to <strong>{approval.action || approval.action_name || "run a step"}</strong>
+        {approval.target ? <> on <span className="mono-sm">{approval.target}</span></> : null}. Nothing runs
+        until you approve it.
+      </p>
+      <dl className="approval-facts">
+        <dt>Risk</dt>
+        <dd>{approval.risk_level || "unknown"}</dd>
+        <dt>Reversible</dt>
+        <dd>{approval.reversible === true ? "yes" : approval.reversible === false ? "no" : "unknown"}</dd>
+      </dl>
+      {approval.parameters_summary ? (
+        <p className="approval-note mono-sm">{approval.parameters_summary}</p>
       ) : null}
+      <div className="approval-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => void decideApproval(approval.request_id, "approve")}
+        >
+          <Check size={14} aria-hidden="true" /> Approve
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void decideApproval(approval.request_id, "reject")}
+        >
+          <X size={14} aria-hidden="true" /> Reject
+        </button>
+      </div>
     </div>
   );
 }

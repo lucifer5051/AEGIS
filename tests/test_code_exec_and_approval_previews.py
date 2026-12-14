@@ -235,3 +235,12 @@ def test_rejecting_an_approval_runs_nothing(tmp_path, monkeypatch):
     assert "test rejection" in (steps[0].result_summary or "")
     assert store.get_task(paused.task_id).state == TaskState.FAILED
     assert ta._approval_store.list_pending() == []
+
+
+def test_approval_details_describe_opening_a_web_page():
+    details = build_approval_details(
+        "windows.open_local_file", {"path": "https://www.youtube.com", "app": "browser"}, "HIGH"
+    )
+    assert details["action"] == "Open the web page “https://www.youtube.com” in the browser"
+    assert details["target"] == "https://www.youtube.com"
+    assert details["reversible"] is True

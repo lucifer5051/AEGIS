@@ -421,54 +421,25 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
 
     def _approval_payload(a):
         """Describe a pending approval from the validated step, never from model text."""
-        from src.tools.builtin import build_approval_details
+        from src.ui.routes import approval_payload as _describe_approval
 
-        step_info = None
-        supervisor = getattr(_sage_app, "_supervisor", None) or getattr(_sage_app, "supervisor", None)
-        if supervisor is not None and a.task_id:
-            try:
-                step_info = supervisor.describe_approval_request(a.task_id, a.request_id)
-            except Exception:
-                logger.debug("Could not describe approval %s from its step", a.request_id, exc_info=True)
+        return _describe_approval(_sage_app, a)
 
-        if step_info:
-            details = build_approval_details(
-                step_info["tool_name"],
-                step_info["arguments"],
-                a.action_risk_level,
-                step_id=step_info["step_id"],
-                binding_sha256=step_info.get("binding_sha256"),
-                fallback_summary=a.parameters_summary,
-            )
-        else:
-            details = build_approval_details(
-                None,
-                {},
-                a.action_risk_level,
-                fallback_action=a.action_name,
-                fallback_summary=a.parameters_summary,
-            )
-
-        return {
-            "request_id": a.request_id,
-            "task_id": a.task_id,
-            "step_id": details["step_id"],
-            "created_at": getattr(a, "created_at", None),
-            "expires_at": a.expires_at,
-            "action_name": a.action_name,
-            "target_resource": a.target_resource,
-            "parameters_summary": a.parameters_summary,
-            # Structured detail rendered by the approval card.
-            "tool_name": details["tool"],
-            "action": details["action"],
-            "target": details["target"],
-            "risk_level": details["risk"],
-            "reversible": details["reversible"],
-            "undo": details["undo"],
-            "binding": details["binding"],
-            "details_available": details["available"],
-            "parameters": details["arguments"],
-        }
+    def _record_decision_message(task_id, text: str) -> None:
+        """Append the approval outcome to the task's chat so the turn visibly ends."""
+        try:
+            sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+            state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+            registry = getattr(_sage_app, "agent_registry", None)
+            if state_store is None or registry is None or not isinstance(task_id, str):
+                return
+            task = state_store.get_task(task_id)
+            session_id = getattr(task, "session_id", None)
+            if not session_id:
+                return
+            registry.record_message(session_id, role="agent", content=text, task_id=task_id, model_name="supervisor")
+        except Exception:
+            logger.debug("Could not record approval outcome in the chat", exc_info=True)
 
     @app.get("/api/approvals")
     async def list_approvals(request: Request):
@@ -511,7 +482,18 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 status="APPROVED",
                 request_id=request_id,
             )
-            return {"status": rec.status, "task_state": task_state}
+            if task_state is None:
+                outcome = "Approved. The approved step will now run."
+            elif task_state == "COMPLETED":
+                outcome = "Approved and finished: the task completed."
+            elif task_state == "AWAITING_APPROVAL":
+                outcome = "Approved. The next step also needs your approval — see the new card."
+            elif task_state == "FAILED":
+                outcome = "Approved, but the task then failed. Open the task for the reason."
+            else:
+                outcome = f"Approved. The task is now {task_state}."
+            await asyncio.to_thread(_record_decision_message, rec.task_id, outcome)
+            return {"status": rec.status, "task_state": task_state, "message": outcome}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -547,7 +529,13 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 status="REJECTED",
                 request_id=request_id,
             )
-            return {"status": rec.status, "task_state": task_state}
+            outcome = (
+                "Rejected — that step was not run. Tell me what to do instead."
+                if task_state in (None, "CANCELLED")
+                else f"Rejected — that step was not run. The task is now {task_state}."
+            )
+            await asyncio.to_thread(_record_decision_message, rec.task_id, outcome)
+            return {"status": rec.status, "task_state": task_state, "message": outcome}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

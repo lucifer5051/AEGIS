@@ -44,6 +44,13 @@ ACTIONABLE_INTENTS = {"actionable_task", "multi_agent_delegation", "escalation"}
 _cancel_flags: Dict[str, threading.Event] = {}
 _cancel_lock = threading.Lock()
 
+# A chat turn never hangs forever: conversation replies give up on a silent model,
+# task turns allow for planning and tool steps but still stop eventually.
+CHAT_TURN_STALL_SECONDS = 60.0
+CHAT_TURN_BUDGET_SECONDS = 180.0
+CHAT_TASK_STALL_SECONDS = 180.0
+CHAT_TASK_BUDGET_SECONDS = 600.0
+
 
 # ---------------------------------------------------------------------------
 # Small helpers
@@ -131,6 +138,71 @@ def format_task_summary(detail: Dict[str, Any]) -> str:
     if detail.get("task_id"):
         return f"Task {detail.get('task_id')} finished with state {detail.get('state', 'COMPLETED')}."
     return "Task finished."
+
+
+def approval_payload(app: Any, approval: Any) -> Dict[str, Any]:
+    """Describe one pending approval from its validated step, never from model text."""
+    from src.tools.builtin import build_approval_details
+
+    step_info = None
+    supervisor = _pick(app, "supervisor", "_supervisor")
+    if supervisor is not None and getattr(approval, "task_id", None):
+        try:
+            step_info = supervisor.describe_approval_request(approval.task_id, approval.request_id)
+        except Exception:
+            logger.debug("Could not describe approval %s from its step", approval.request_id, exc_info=True)
+
+    if step_info:
+        details = build_approval_details(
+            step_info["tool_name"],
+            step_info["arguments"],
+            approval.action_risk_level,
+            step_id=step_info["step_id"],
+            binding_sha256=step_info.get("binding_sha256"),
+            fallback_summary=approval.parameters_summary,
+        )
+    else:
+        details = build_approval_details(
+            None,
+            {},
+            approval.action_risk_level,
+            fallback_action=approval.action_name,
+            fallback_summary=approval.parameters_summary,
+        )
+
+    return {
+        "request_id": approval.request_id,
+        "task_id": approval.task_id,
+        "step_id": details["step_id"],
+        "created_at": getattr(approval, "created_at", None),
+        "expires_at": approval.expires_at,
+        "action_name": approval.action_name,
+        "target_resource": approval.target_resource,
+        "parameters_summary": approval.parameters_summary,
+        "tool_name": details["tool"],
+        "action": details["action"],
+        "target": details["target"],
+        "risk_level": details["risk"],
+        "reversible": details["reversible"],
+        "undo": details["undo"],
+        "binding": details["binding"],
+        "details_available": details["available"],
+        "parameters": details["arguments"],
+    }
+
+
+def pending_approval_for_task(app: Any, task_id: Any) -> Optional[Dict[str, Any]]:
+    """Return the first pending approval raised by *task_id*, if any."""
+    store = _pick(app, "approval_store", "_approval_store")
+    if store is None or not isinstance(task_id, str) or not task_id:
+        return None
+    try:
+        for approval in store.list_pending():
+            if getattr(approval, "task_id", None) == task_id:
+                return approval_payload(app, approval)
+    except Exception:
+        logger.debug("Could not list pending approvals", exc_info=True)
+    return None
 
 
 def _sse(event: str, data: Any) -> str:
@@ -730,7 +802,12 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
 
         return _goal_detail(result)
 
-    def _summarize_task(detail: Dict[str, Any]) -> str:
+    def _summarize_task(detail: Dict[str, Any], approval: Optional[Dict[str, Any]] = None) -> str:
+        if approval is not None:
+            action = str(approval.get("action") or approval.get("tool_name") or "this step")
+            target = str(approval.get("target") or "").strip()
+            what = f"{action}: {target}" if target else action
+            return f"Waiting for your approval before I continue — {what}."
         return format_task_summary(detail)
 
     @router.post("/api/chat/stream")
@@ -747,11 +824,17 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
 
         async def event_stream():
             loop = asyncio.get_running_loop()
-            out: "queue.Queue" = queue.Queue()
+            # An asyncio queue fed from the worker thread. Blocking on the queue with
+            # asyncio.to_thread leaked the worker on every keep-alive timeout (it kept
+            # the item it later pulled), which silently dropped events and, once the
+            # shared executor was exhausted, stalled every other request.
+            out: "asyncio.Queue" = asyncio.Queue()
             model_used = "balanced"
+            last_event = [time.monotonic()]
 
             def emit(kind: str, payload: Any) -> None:
-                loop.call_soon_threadsafe(out.put, (kind, payload))
+                last_event[0] = time.monotonic()
+                loop.call_soon_threadsafe(out.put_nowait, (kind, payload))
 
             def worker() -> None:
                 nonlocal model_used
@@ -760,17 +843,33 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         emit("status", {"phase": "executing", "intent": intent})
                         detail = _run_task(text, session_id)
                         if cancel.is_set():
-                            emit("error", {"message": "Cancelled by user."})
+                            emit("error", {"message": "Stopped."})
                             return
-                        reply = _summarize_task(detail)
+                        approval = None
+                        if str(detail.get("state") or "") == "AWAITING_APPROVAL":
+                            approval = pending_approval_for_task(get_app(), detail.get("task_id"))
+                        reply = _summarize_task(detail, approval)
+                        if approval is not None:
+                            emit("status", {"phase": "waiting_approval", "intent": intent})
+                            emit("approval", approval)
                         reg.record_message(
                             session_id,
                             role="agent",
                             content=reply,
-                            task_id=(detail.get("result") or {}).get("task_id") if isinstance(detail.get("result"), dict) else None,
+                            task_id=detail.get("task_id"),
                             model_name="supervisor",
                         )
-                        emit("done", {"text": reply, "task": detail.get("result"), "model": "supervisor"})
+                        emit(
+                            "done",
+                            {
+                                "text": reply,
+                                "task": detail,
+                                "task_id": detail.get("task_id"),
+                                "state": detail.get("state"),
+                                "approval": approval,
+                                "model": "supervisor",
+                            },
+                        )
                         return
 
                     app = get_app()
@@ -809,13 +908,37 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             threading.Thread(target=worker, name="sage-chat-stream", daemon=True).start()
 
             yield _sse("session", {"session_id": session_id, "agent_id": session.agent_id, "title": session.title})
+            started = time.monotonic()
+            turn_budget = CHAT_TASK_BUDGET_SECONDS if use_task else CHAT_TURN_BUDGET_SECONDS
+            stall_budget = CHAT_TASK_STALL_SECONDS if use_task else CHAT_TURN_STALL_SECONDS
             while True:
+                if cancel.is_set():
+                    yield _sse("error", {"message": "Stopped."})
+                    break
                 try:
-                    kind, payload = await asyncio.wait_for(asyncio.to_thread(out.get), timeout=1.0)
+                    kind, payload = await asyncio.wait_for(out.get(), timeout=1.0)
                 except asyncio.TimeoutError:
                     if await request.is_disconnected():
                         cancel.set()
                         break
+                    elapsed = time.monotonic() - started
+                    silent_for = time.monotonic() - last_event[0]
+                    if silent_for > stall_budget or elapsed > turn_budget:
+                        cancel.set()
+                        if use_task:
+                            reason = (
+                                f"This task ran for over {int(turn_budget)} seconds without finishing, "
+                                "so I stopped waiting for it."
+                            )
+                        else:
+                            reason = (
+                                f"The model did not answer within {int(stall_budget)} seconds, "
+                                "so I stopped waiting. Try again, or press Stop."
+                            )
+                        yield _sse("error", {"message": reason})
+                        break
+                    if int(elapsed) % 5 == 0:
+                        yield _sse("status", {"phase": "executing" if use_task else "generating", "elapsed": int(elapsed)})
                     yield ": keep-alive\n\n"
                     continue
                 yield _sse(kind, payload)

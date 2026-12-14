@@ -245,3 +245,95 @@ def test_tools_register_with_broker_and_previews_are_explicit(tmp_path: Path):
     )
     assert "msedge.exe" in describe_open_preview({"path": str(tmp_path / "page.html")})
     conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Opening a web page: real browser executable, http(s) only, no page actions.
+# ---------------------------------------------------------------------------
+
+def test_open_web_page_launches_browser_with_url(tmp_path: Path):
+    calls: List[Tuple[str, str]] = []
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        launcher=lambda exe, arg: calls.append((exe, arg)),
+        resolver=lambda exe: r"C:\Program Files\Edge\msedge.exe",
+    )
+
+    result = tools.open_web_page("https://www.youtube.com")
+
+    assert result == {"url": "https://www.youtube.com", "browser": "msedge.exe", "launched": True}
+    assert calls == [(r"C:\Program Files\Edge\msedge.exe", "https://www.youtube.com")]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "file:///C:/Windows/System32/calc.exe",
+        "https://user:secret@example.com/",
+        "ftp://example.com/file",
+        "https://example.com/\r\ncalc.exe",
+    ],
+)
+def test_open_web_page_rejects_anything_but_plain_https(tmp_path: Path, url: str):
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        launcher=lambda exe, arg: None,
+        resolver=lambda exe: r"C:\Program Files\Edge\msedge.exe",
+    )
+
+    with pytest.raises(DesktopSecurityError):
+        tools.open_web_page(url)
+
+
+def test_open_local_file_routes_urls_to_the_browser(tmp_path: Path):
+    calls: List[Tuple[str, str]] = []
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        launcher=lambda exe, arg: calls.append((exe, arg)),
+        resolver=lambda exe: r"C:\Program Files\Edge\msedge.exe",
+    )
+
+    tools.open_local_file("https://www.youtube.com", app="browser")
+
+    assert calls == [(r"C:\Program Files\Edge\msedge.exe", "https://www.youtube.com")]
+
+
+def test_browser_names_resolve_to_an_allowlisted_executable(tmp_path: Path):
+    _, policy = _make_tools(tmp_path, _FakeNotepad(), allowed_apps=["notepad.exe", "msedge.exe", "chrome.exe"])
+
+    assert policy.validate_application_launch("browser") == "msedge.exe"
+    assert policy.validate_application_launch("broswser") == "msedge.exe"
+    assert policy.validate_application_launch("Chrome") == "chrome.exe"
+    with pytest.raises(DesktopSecurityError):
+        policy.validate_application_launch("browseros")
+
+
+def test_missing_browser_reports_the_configured_name(tmp_path: Path):
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        launcher=lambda exe, arg: None,
+        resolver=lambda exe: None,
+    )
+
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.open_web_page("https://www.youtube.com")
+
+    assert "browser_executable" in str(exc.value)
+
+
+def test_find_browseros_neo_executable_respects_env(tmp_path: Path, monkeypatch):
+    from src.desktop.config import find_browseros_neo_executable
+
+    fake_neo = tmp_path / "chrome.exe"
+    fake_neo.write_text("exe", encoding="utf-8")
+    monkeypatch.setenv("SAGE_BROWSER_EXE", str(fake_neo))
+    assert find_browseros_neo_executable() == str(fake_neo)

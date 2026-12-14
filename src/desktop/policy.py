@@ -436,6 +436,11 @@ class WindowsDesktopToolPolicy:
     def app_aliases(self) -> Dict[str, str]:
         return dict(self._app_aliases)
 
+    @property
+    def browser_executable(self) -> str:
+        """Configured browser executable (absolute path or allowlisted exe name)."""
+        return str(getattr(self._config, "browser_executable", "") or "").strip()
+
     @staticmethod
     def _normalize_shortcut(keys: str) -> str:
         parts = [p.strip().lower() for p in keys.split("+") if p.strip()]

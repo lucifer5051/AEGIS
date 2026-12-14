@@ -415,6 +415,13 @@ def _approval_semantics(
         )
     if tool == "windows.open_local_file":
         target = str(args.get("path") or args.get("file_path") or "").strip()
+        if target.lower().startswith(("http://", "https://")):
+            return (
+                f"Open the web page “{target}” in the browser",
+                target or None,
+                True,
+                "Nothing is typed or clicked on the page; undo by closing the tab.",
+            )
         return (f"Open the file “{target}” in its default application", target or None, True,
                 "Opening a file changes nothing on disk.")
     if tool == "windows.save_document_as":

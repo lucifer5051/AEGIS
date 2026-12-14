@@ -56,6 +56,8 @@ interface AppState {
   errors: Record<string, string>;
   activity: ActivityEvent[];
   approvals: Approval[];
+  /** Approval raised by the current turn, shown inline in the chat. */
+  liveApproval: Approval | null;
   pendingTask: unknown;
 
   setView: (view: ViewId) => void;
@@ -72,6 +74,7 @@ interface AppState {
   newSession: () => void;
   send: (text: string, model?: string | null, mode?: "chat" | "task") => Promise<void>;
   stop: () => Promise<void>;
+  decideApproval: (requestId: string, decision: "approve" | "reject", reason?: string) => Promise<string | null>;
   dismissDraftError: () => void;
 }
 
@@ -116,6 +119,7 @@ export const useApp = create<AppState>((set, get) => ({
   errors: {},
   activity: [],
   approvals: [],
+  liveApproval: null,
   pendingTask: null,
 
   setView: (view) => set({ view, drawerOpen: false }),
@@ -243,17 +247,24 @@ export const useApp = create<AppState>((set, get) => ({
           onStatus: (phase) => {
             if (runId === streamRunId) set({ phase });
           },
+          onApproval: (approval) => {
+            if (runId !== streamRunId) return;
+            set({ liveApproval: approval, phase: "waiting_approval" });
+            void get().refreshApprovals();
+          },
           onToken: (chunk) => {
             if (runId === streamRunId) set({ streamText: get().streamText + chunk });
           },
           onDone: (payload) => {
             if (runId !== streamRunId) return;
             const watching = get().activeSessionId === streamSession;
+            const liveApproval = payload.approval ?? null;
             set({
               streaming: false,
               streamSessionId: null,
               streamText: "",
-              phase: "",
+              phase: liveApproval ? "waiting_approval" : "",
+              liveApproval,
               pendingTask: payload.task ?? null,
               ...(watching
                 ? {
@@ -270,6 +281,7 @@ export const useApp = create<AppState>((set, get) => ({
             });
             void get().refreshSessions();
             void get().refreshStatus();
+            if (liveApproval) void get().refreshApprovals();
           },
           onError: (message) => {
             if (runId !== streamRunId) return;
@@ -312,6 +324,19 @@ export const useApp = create<AppState>((set, get) => ({
     streamRunId += 1;
     abortController?.abort();
     set({ streaming: false, streamSessionId: null, streamText: "", phase: "" });
+  },
+
+  decideApproval: async (requestId, decision) => {
+    try {
+      const result = decision === "approve" ? await api.approve(requestId) : await api.reject(requestId);
+      set({ liveApproval: null });
+      await Promise.all([get().refreshApprovals(), get().refreshStatus()]);
+      const sessionId = get().activeSessionId;
+      if (sessionId) await get().openSession(sessionId);
+      return (result as { message?: string }).message ?? null;
+    } catch (error) {
+      return errorText(error);
+    }
   },
 
   dismissDraftError: () =>

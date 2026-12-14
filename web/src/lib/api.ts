@@ -300,7 +300,8 @@ export interface StreamHandlers {
   onSession: (info: { session_id: string; agent_id: string; title: string }) => void;
   onToken: (text: string) => void;
   onStatus: (phase: string, intent?: string) => void;
-  onDone: (payload: { text: string; model?: string; task?: unknown }) => void;
+  onDone: (payload: { text: string; model?: string; task?: unknown; approval?: Approval | null }) => void;
+  onApproval?: (approval: Approval) => void;
   onError: (message: string) => void;
 }
 
@@ -386,8 +387,11 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
             case "status":
               handlers.onStatus(String(payload.phase ?? ""), payload.intent as string | undefined);
               break;
+            case "approval":
+              handlers.onApproval?.(payload as unknown as Approval);
+              break;
             case "done":
-              handlers.onDone(payload as { text: string; model?: string; task?: unknown });
+              handlers.onDone(payload as { text: string; model?: string; task?: unknown; approval?: Approval | null });
               return;
             case "error":
               handlers.onError(String(payload.message ?? "Unknown backend error."));

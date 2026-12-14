@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 #: Install roots searched (two levels deep) for an allowlisted executable that
 #: is not on PATH, e.g. Edge under Program Files (x86) or a per-user Spotify.
 _INSTALL_ROOTS = (
+    "%LOCALAPPDATA%\\BrowserClaw\\Application",
     "%ProgramFiles%",
     "%ProgramFiles(x86)%",
     "%LOCALAPPDATA%\\Programs",

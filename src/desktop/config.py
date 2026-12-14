@@ -94,6 +94,12 @@ DEFAULT_APPLICATION_ALIASES: Dict[str, str] = {
     "web browser": "msedge.exe",
     "default browser": "msedge.exe",
     "internet": "msedge.exe",
+    # Common typos and phrasings the model is likely to emit. Unknown names fail
+    # closed with the allowlist message; only the .exe names in
+    # allowed_applications can ever be launched.
+    "broswser": "msedge.exe",
+    "browser app": "msedge.exe",
+    "the browser": "msedge.exe",
     "file explorer": "explorer.exe",
     "explorer": "explorer.exe",
     "settings": "systemsettings.exe",
@@ -117,6 +123,15 @@ def _default_workspace_roots() -> List[str]:
             return [str(Path(p).expanduser()) for p in entries]
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return [str(Path(base) / "SAGE" / "workspace")]
+
+
+def find_browseros_neo_executable() -> Optional[str]:
+    """Locate BrowserOS neo executable from SAGE_BROWSER_EXE or standard install path."""
+    override = os.environ.get("SAGE_BROWSER_EXE", "").strip()
+    if override:
+        return override
+    neo = Path(os.environ.get("LOCALAPPDATA", "")) / "BrowserClaw" / "Application" / "chrome.exe"
+    return str(neo) if neo.is_file() else None
 
 
 class WindowsMCPConfig(BaseModel):
@@ -160,6 +175,13 @@ class WindowsMCPConfig(BaseModel):
         default_factory=lambda: dict(DEFAULT_APPLICATION_ALIASES),
         description="Data-driven friendly application name aliases mapped to .exe names.",
     )
+    browser_executable: Optional[str] = Field(
+        default=None,
+        description=(
+            "Browser used when SAGE opens a web page (for example chrome.exe or an "
+            "absolute path). Defaults to BrowserOS neo in load_default() if installed, else the 'browser' alias."
+        ),
+    )
     allowed_tools: List[str] = Field(
         default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS),
         description="Strict whitelist of allowed tool names.",
@@ -201,7 +223,15 @@ class WindowsMCPConfig(BaseModel):
         if not path.is_file():
             return cls(enabled=False)
         try:
-            return cls.model_validate(json.loads(path.read_text(encoding="utf-8")))
+            cfg = cls.model_validate(json.loads(path.read_text(encoding="utf-8")))
+            if not cfg.browser_executable:
+                neo = find_browseros_neo_executable()
+                if neo:
+                    aliases = dict(cfg.application_aliases)
+                    for k in ("browser", "web browser", "default browser", "internet", "broswser", "browser app", "the browser", "browseros", "browseros neo", "neo"):
+                        aliases[k] = "chrome.exe"
+                    cfg = cfg.model_copy(update={"browser_executable": neo, "application_aliases": aliases})
+            return cfg
         except Exception as exc:
             logger.warning("Ignoring unreadable desktop config %s: %s", path, exc)
             return cls(enabled=False)
