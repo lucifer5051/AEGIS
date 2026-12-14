@@ -94,7 +94,7 @@
   --sidebar-w-collapsed: 68px;
   --inspector-w: 360px;
   --topbar-h: 56px;
-  --measure: 68ch;
+  --measure: min(1100px, 100%);
   --tap: 44px;
 
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-line);

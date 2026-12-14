@@ -28,36 +28,24 @@ interface NavEntry {
   icon: ReactNode;
 }
 
-const GROUPS: { label: string; items: NavEntry[] }[] = [
-  {
-    label: "Workspace",
-    items: [
-      { id: "chat", label: "Conversation", icon: <LayoutGrid size={16} /> },
-      { id: "agents", label: "Agents", icon: <Users size={16} /> },
-      { id: "skills", label: "Skills", icon: <Sparkles size={16} /> },
-      { id: "models", label: "Models", icon: <Cpu size={16} /> },
-    ],
-  },
-  {
-    label: "Execution",
-    items: [
-      { id: "workflows", label: "Workflows", icon: <Workflow size={16} /> },
-      { id: "tasks", label: "Tasks", icon: <ListChecks size={16} /> },
-      { id: "artifacts", label: "Artifacts", icon: <FolderOpen size={16} /> },
-      { id: "schedules", label: "Schedules", icon: <CalendarClock size={16} /> },
-    ],
-  },
-  {
-    label: "System",
-    items: [
-      { id: "memory", label: "Memory", icon: <Boxes size={16} /> },
-      { id: "capabilities", label: "Capabilities", icon: <Plug size={16} /> },
-      { id: "connections", label: "Connections", icon: <Link2 size={16} /> },
-      { id: "proposals", label: "Proposals", icon: <ShieldQuestion size={16} /> },
-      { id: "setup", label: "Setup", icon: <Gauge size={16} /> },
-      { id: "settings", label: "Settings", icon: <Settings size={16} /> },
-    ],
-  },
+const PRIMARY_ITEMS: NavEntry[] = [
+  { id: "chat", label: "Chat", icon: <LayoutGrid size={16} /> },
+  { id: "settings", label: "Settings", icon: <Settings size={16} /> },
+];
+
+const MORE_ITEMS: NavEntry[] = [
+  { id: "proposals", label: "Proposals", icon: <ShieldQuestion size={16} /> },
+  { id: "tasks", label: "Tasks", icon: <ListChecks size={16} /> },
+  { id: "connections", label: "Connections", icon: <Link2 size={16} /> },
+  { id: "capabilities", label: "Capabilities", icon: <Plug size={16} /> },
+  { id: "models", label: "Models", icon: <Cpu size={16} /> },
+  { id: "skills", label: "Skills", icon: <Sparkles size={16} /> },
+  { id: "workflows", label: "Workflows", icon: <Workflow size={16} /> },
+  { id: "artifacts", label: "Artifacts", icon: <FolderOpen size={16} /> },
+  { id: "schedules", label: "Schedules", icon: <CalendarClock size={16} /> },
+  { id: "memory", label: "Memory", icon: <Boxes size={16} /> },
+  { id: "agents", label: "Agents", icon: <Users size={16} /> },
+  { id: "setup", label: "Setup", icon: <Gauge size={16} /> },
 ];
 
 export function Sidebar() {
@@ -97,8 +85,8 @@ export function Sidebar() {
         </button>
       </div>
 
-      <div className="sidebar-section sidebar-section">
-        <span className="nav-group-label">Recent sessions</span>
+      <div className="sidebar-section">
+        <span className="nav-group-label">History</span>
         <div className="session-list">
           {sessionsLoading && sessions.length === 0 ? (
             <div className="skeleton skeleton-row" style={{ margin: "8px 12px" }} />
@@ -125,27 +113,42 @@ export function Sidebar() {
       </div>
 
       <nav className="sidebar-nav" aria-label="Main navigation">
-        {GROUPS.map((group) => (
-          <div key={group.label} role="group" aria-label={group.label}>
-            <div className="nav-group-label">{group.label}</div>
-            {group.items.map((item) => (
-              <button
-                type="button"
-                key={item.id}
-                className="nav-item"
-                aria-current={view === item.id ? "page" : undefined}
-                onClick={() => setView(item.id)}
-                title={item.label}
-              >
-                <span className="nav-icon" aria-hidden="true">
-                  {item.icon}
-                </span>
-                <span className="nav-label">{item.label}</span>
-                {badgeFor(item.id) ? <span className="nav-badge">{badgeFor(item.id)}</span> : null}
-              </button>
-            ))}
-          </div>
+        {PRIMARY_ITEMS.map((item) => (
+          <button
+            type="button"
+            key={item.id}
+            className="nav-item"
+            aria-current={view === item.id ? "page" : undefined}
+            onClick={() => setView(item.id)}
+            title={item.label}
+          >
+            <span className="nav-icon" aria-hidden="true">
+              {item.icon}
+            </span>
+            <span className="nav-label">{item.label}</span>
+          </button>
         ))}
+        <details open={MORE_ITEMS.some((m) => m.id === view)}>
+          <summary className="nav-group-label" style={{ cursor: "pointer", listStyle: "none" }}>
+            More {approvals.length ? `(${approvals.length})` : ""}
+          </summary>
+          {MORE_ITEMS.map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              className="nav-item"
+              aria-current={view === item.id ? "page" : undefined}
+              onClick={() => setView(item.id)}
+              title={item.label}
+            >
+              <span className="nav-icon" aria-hidden="true">
+                {item.icon}
+              </span>
+              <span className="nav-label">{item.label}</span>
+              {badgeFor(item.id) ? <span className="nav-badge">{badgeFor(item.id)}</span> : null}
+            </button>
+          ))}
+        </details>
       </nav>
 
       <div className="sidebar-foot">

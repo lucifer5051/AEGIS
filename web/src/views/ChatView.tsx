@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Check, ShieldQuestion, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
 import { useResource, formatClock } from "../lib/useResource";
@@ -61,23 +61,33 @@ function PendingApproval() {
         <dt>Reversible</dt>
         <dd>{approval.reversible === true ? "yes" : approval.reversible === false ? "no" : "unknown"}</dd>
       </dl>
-      {approval.parameters_summary ? (
-        <p className="approval-note mono-sm">{approval.parameters_summary}</p>
+      {approval.tool_name || approval.parameters_summary ? (
+        <details style={{ marginTop: 8 }}>
+          <summary style={{ cursor: "pointer", fontSize: "var(--fs-xs)", color: "var(--muted)" }}>
+            Advanced
+          </summary>
+          {approval.tool_name ? <p className="mono-sm" style={{ marginTop: 6 }}>Tool: {approval.tool_name}</p> : null}
+          {approval.parameters_summary ? (
+            <p className="approval-note mono-sm">{approval.parameters_summary}</p>
+          ) : null}
+        </details>
       ) : null}
       <div className="approval-actions">
         <button
           type="button"
           className="btn btn-primary"
+          style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
           onClick={() => void decideApproval(approval.request_id, "approve")}
         >
-          <Check size={14} aria-hidden="true" /> Approve
+          <Check size={15} aria-hidden="true" /> Approve
         </button>
         <button
           type="button"
           className="btn"
+          style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
           onClick={() => void decideApproval(approval.request_id, "reject")}
         >
-          <X size={14} aria-hidden="true" /> Reject
+          <X size={15} aria-hidden="true" /> Reject
         </button>
       </div>
     </div>
@@ -125,6 +135,17 @@ export function ChatView() {
   const readyModels = (models.data?.models ?? []).filter((entry) => entry.status === "READY");
   const visibleModels = readyModels.length ? readyModels : models.data?.models ?? [];
   const showWelcome = !threadLoading && !threadError && messages.length === 0 && !streamingHere;
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!streamingHere) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => setElapsedSec(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [streamingHere]);
 
   return (
     <>
@@ -185,7 +206,10 @@ export function ChatView() {
               <article className="msg msg-agent">
                 <div className="msg-meta">
                   <span className="msg-author">SAGE</span>
-                  <span>{phase === "executing" ? "running a task" : "generating"}</span>
+                  <span>{phase === "executing" ? "Running" : "Thinking"} ({elapsedSec}s)</span>
+                  <button type="button" className="btn btn-sm" onClick={() => void stop()}>
+                    <X size={12} aria-hidden="true" /> Stop
+                  </button>
                 </div>
                 <div className="msg-body">
                   {streamText ? <Markdown text={streamText} /> : null}
@@ -193,7 +217,7 @@ export function ChatView() {
                   {!streamText ? (
                     <span className="thinking" role="status">
                       <span className="thinking-line" aria-hidden="true" />
-                      {phase === "executing" ? "Executing the plan…" : "Thinking…"}
+                      {phase === "executing" ? "Running…" : "Thinking…"} ({elapsedSec}s)
                     </span>
                   ) : (
                     <span className="streaming-caret" aria-hidden="true" />
