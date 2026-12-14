@@ -1581,3 +1581,33 @@ table.data tr:hover td {
   word-break: break-word;
 }
 
+/* Generated-file chat cards */
+.file-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.file-card[data-tone="error"] {
+  border-color: #b3261e;
+}
+.file-card-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.file-card-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.file-card-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+

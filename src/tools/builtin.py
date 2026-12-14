@@ -1036,6 +1036,11 @@ def register_builtin_tools(
 
     register_general_tools(broker, workspace_roots=allowed_roots)
 
+    # Files in chat: unified generate_file -> artifacts output folder + card.
+    from src.tools.generate import register_generate_tool
+
+    register_generate_tool(broker)
+
     # Workspace search (Prompt 28 Phase 4.2): search_workspace + repo_map.
     from src.tools.index_tools import register_index_tools
 
