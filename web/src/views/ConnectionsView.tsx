@@ -6,6 +6,7 @@ import { Chip, ErrorState, Loading, ViewHead } from "../components/ui";
 const STATE_LABEL: Record<WhatsAppStatus["state"], string> = {
   not_connected: "Not connected",
   waiting_for_qr: "Waiting for QR",
+  connecting: "Connecting",
   connected: "Connected",
   error: "Error",
   simulation: "Simulation",
@@ -14,6 +15,7 @@ const STATE_LABEL: Record<WhatsAppStatus["state"], string> = {
 const STATE_TONE: Record<WhatsAppStatus["state"], "ok" | "warn" | "error" | "neutral"> = {
   not_connected: "neutral",
   waiting_for_qr: "warn",
+  connecting: "warn",
   connected: "ok",
   error: "error",
   simulation: "warn",
@@ -23,7 +25,7 @@ export function ConnectionsView() {
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
   const [browseros, setBrowseros] = useState<BrowserOSStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"connect" | "disconnect" | "sim" | null>(null);
+  const [busy, setBusy] = useState<"connect" | "disconnect" | "sim" | "logout" | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -45,7 +47,7 @@ export function ConnectionsView() {
     return () => window.clearInterval(timer);
   }, [load, status?.process_running]);
 
-  const run = async (kind: "connect" | "disconnect" | "sim") => {
+  const run = async (kind: "connect" | "disconnect" | "sim" | "logout") => {
     setBusy(kind);
     try {
       const next =
@@ -53,7 +55,9 @@ export function ConnectionsView() {
           ? await api.whatsappConnect()
           : kind === "disconnect"
             ? await api.whatsappDisconnect()
-            : await api.whatsappSimulation(!(status?.simulation ?? false));
+            : kind === "logout"
+              ? await api.whatsappLogout()
+              : await api.whatsappSimulation(!(status?.simulation ?? false));
       setStatus(next);
       setError(next.state === "error" ? next.detail : null);
     } catch (caught) {
@@ -123,6 +127,15 @@ export function ConnectionsView() {
               <button
                 type="button"
                 className="btn"
+                disabled={busy !== null || !status.paired}
+                onClick={() => void run("logout")}
+                title="Stop the bridge and delete this device's saved session"
+              >
+                <ShieldAlert size={16} /> {busy === "logout" ? "Forgetting…" : "Forget this device"}
+              </button>
+              <button
+                type="button"
+                className="btn"
                 disabled={busy !== null}
                 onClick={() => void run("sim")}
               >
@@ -139,7 +152,14 @@ export function ConnectionsView() {
                 Open WhatsApp → Linked devices → Link a device, then scan this code. The code refreshes while the
                 runtime runs; press Connect again if it expires.
               </p>
-              {status.qr ? (
+              {status.qr_png ? (
+                <img
+                  className="qr-image"
+                  src={status.qr_png}
+                  alt="WhatsApp pairing QR code — scan with Linked devices"
+                  style={{ width: 260, height: 260, imageRendering: "pixelated", background: "#fff", padding: 8, borderRadius: 8 }}
+                />
+              ) : status.qr ? (
                 <pre className="qr" aria-label="WhatsApp pairing code">
                   {status.qr}
                 </pre>

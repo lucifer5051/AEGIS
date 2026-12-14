@@ -324,6 +324,7 @@ def run_preflight(
     db_conn: Optional[Any] = None,
     simulate_mode: bool = False,
     model_ping_timeout: float = 5.0,
+    require_contacts: bool = True,
 ) -> Tuple[bool, Optional[str]]:
     """Execute the required preflight safety checks.
 
@@ -413,11 +414,14 @@ def run_preflight(
                 f"latest migration is {max_migration_v}. Run database migrations before starting.",
             )
 
-        # 2. At least one contact whitelisted & owner not in whitelist
+        # 2. Owner not in whitelist; contacts are required only once a session
+        #    exists. Before linking there is nothing to send to yet, and the
+        #    contact whitelist also gates every send at runtime, so demanding a
+        #    contact here blocked linking before any QR was ever drawn.
         try:
             cur = conn.execute("SELECT COUNT(*) FROM whatsapp_contact_settings")
             contact_count = cur.fetchone()[0]
-            if contact_count == 0:
+            if require_contacts and contact_count == 0:
                 return (
                     False,
                     "Preflight Check 2 Failed: No contacts whitelisted. At least one contact must "
@@ -1129,6 +1133,7 @@ def run_live_whatsapp(
         model_gateway = build_local_model_gateway(model_name=model_name, ollama_host=host)
 
     # Run Preflight Checks
+    linking = not (auth_dir / "creds.json").exists()
     passed, err = run_preflight(
         db_path=db_path,
         migrations_dir=migrations_dir,
@@ -1139,10 +1144,17 @@ def run_live_whatsapp(
         model_alias=model_name,
         custom_llm=custom_llm,
         model_ping_timeout=30.0,
+        require_contacts=not linking,
     )
     if not passed:
         print(f"\n[PREFLIGHT ERROR] {err}\n", file=sys.stderr)
         return 1
+    if linking:
+        print(
+            "[LINKING] No saved session yet: the QR code is drawn as soon as the socket "
+            "connects. Add an approved contact before replies can be sent.",
+            file=sys.stderr,
+        )
 
     # Enforce runtime lockfile
     lock_file = auth_dir.parent / "runtime.lock"

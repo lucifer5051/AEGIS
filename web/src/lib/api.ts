@@ -225,11 +225,12 @@ export interface BrowserOSStatus {
 }
 
 export interface WhatsAppStatus {
-  state: "not_connected" | "waiting_for_qr" | "connected" | "error" | "simulation";
+  state: "not_connected" | "waiting_for_qr" | "connecting" | "connected" | "error" | "simulation";
   detail: string;
   paired: boolean;
   process_running: boolean;
   qr: string;
+  qr_png?: string;
   simulation: boolean;
   auth_dir: string;
   log_tail: string[];
@@ -281,6 +282,8 @@ export const api = {
     request<WhatsAppStatus>("/api/connections/whatsapp/connect", { method: "POST" }),
   whatsappDisconnect: () =>
     request<WhatsAppStatus>("/api/connections/whatsapp/disconnect", { method: "POST" }),
+  whatsappLogout: () =>
+    request<WhatsAppStatus>("/api/connections/whatsapp/logout", { method: "POST" }),
   whatsappSimulation: (enabled: boolean) =>
     request<WhatsAppStatus>("/api/connections/whatsapp/simulation", {
       method: "POST",

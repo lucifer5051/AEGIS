@@ -240,6 +240,27 @@ def test_preflight_check2_no_whitelisted_contacts(
     assert "No contacts whitelisted" in err
 
 
+def test_preflight_linking_does_not_require_a_whitelisted_contact(
+    tmp_path, fake_bridge_dir, runtime_migrations_dir
+):
+    """Before the first link there is nothing to send to: a contact must not be
+    demanded, or the QR code can never be drawn."""
+    db_file = tmp_path / "empty_contacts.db"
+    conn = initialize_runtime_database(db_file, migrations_dir=runtime_migrations_dir)
+    passed, err = run_preflight(
+        db_path=db_file,
+        migrations_dir=runtime_migrations_dir,
+        bridge_dir=fake_bridge_dir,
+        auth_dir=tmp_path / "auth",
+        owner_jid="15550100099@s.whatsapp.net",
+        custom_llm=lambda p, s: "ok",
+        db_conn=conn,
+        require_contacts=False,
+    )
+    conn.close()
+    assert passed is True, err
+
+
 def test_preflight_check3_owner_jid_invalid_or_missing(
     populated_db_conn, fake_bridge_dir, runtime_migrations_dir, tmp_path
 ):

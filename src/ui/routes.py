@@ -1399,6 +1399,13 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         except Exception as exc:
             return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
 
+    @router.post("/api/connections/whatsapp/logout")
+    def whatsapp_connection_logout() -> Dict[str, Any]:
+        try:
+            return _whatsapp_manager().logout()
+        except Exception as exc:
+            return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
+
     @router.post("/api/connections/whatsapp/simulation")
     def whatsapp_connection_simulation(body: WhatsAppSimulationBody) -> Dict[str, Any]:
         try:

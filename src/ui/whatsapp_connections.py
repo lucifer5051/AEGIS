@@ -24,6 +24,9 @@ SIMULATION_STATE_KEY = "whatsapp_simulation_mode"
 
 _QR_CHARS = set("▄▀█ ░▒▓")
 
+#: Marker line the sidecar writes to stderr when WhatsApp emits a pairing QR.
+_QR_MARKER = "[SAGE_QR_JSON]"
+
 # Windows: keep the child from opening a console window.
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -46,6 +49,8 @@ class WhatsAppConnectionManager:
         self._reader: Optional[threading.Thread] = None
         self._lines: Deque[str] = deque(maxlen=400)
         self._last_error: str = ""
+        self._qr_png: str = ""
+        self._last_seen: float = time.time()
         self._conn = None
         self._lock = threading.Lock()
 
@@ -153,6 +158,16 @@ class WhatsAppConnectionManager:
                 continue
             with self._lock:
                 self._lines.append(text)
+            self._last_seen = time.time()
+            if text.startswith(_QR_MARKER):
+                # The bridge emits the QR as a base64 PNG for the UI; the ASCII
+                # copy on stderr is already in _lines for the terminal view.
+                try:
+                    payload = json.loads(text[len(_QR_MARKER):])
+                    self._qr_png = str(payload.get("qr_png") or "")
+                except Exception:
+                    pass
+                continue
             lowered = text.lower()
             if "error" in lowered or "refus" in lowered or "traceback" in lowered:
                 self._last_error = text
@@ -184,15 +199,49 @@ class WhatsAppConnectionManager:
                 return line
         return ""
 
+    def _bridge_status(self) -> str:
+        """The bridge state the runtime last wrote to the database."""
+        try:
+            with self._db() as conn:
+                row = conn.execute(
+                    "SELECT value FROM whatsapp_gateway_state WHERE key = 'bridge_status'"
+                ).fetchone()
+            return str(row[0]).upper() if row else ""
+        except Exception:
+            return ""
+
+    def _check_watchdog(self) -> None:
+        """Restart a bridge that is running but has gone silent for 5 minutes."""
+        if not self._is_running():
+            return
+        if time.time() - self._last_seen < 300:
+            return
+        self._lines.append("[sage] bridge silent for 5 minutes; restarting it")
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        self._proc = None
+        try:
+            self._spawn()
+        except Exception as exc:
+            self._last_error = str(exc)
+
     # -- public API -------------------------------------------------------
     def status(self) -> Dict[str, Any]:
         simulation = self.simulation_enabled()
         paired = (self._auth_dir / "creds.json").exists()
         running = self._is_running()
+        if running:
+            self._check_watchdog()
 
         state: str
         detail = ""
         qr = ""
+        qr_png = ""
         if simulation:
             state = "simulation"
             detail = (
@@ -203,9 +252,16 @@ class WhatsAppConnectionManager:
             state = "waiting_for_qr"
             detail = "The bridge is running and waiting for a scan or pairing code."
             qr = self._qr_block()
+            with self._lock:
+                qr_png = self._qr_png or qr_png
         elif running and paired:
-            state = "connected"
-            detail = "The saved session is loaded and the bridge process is running."
+            bridge_status = self._bridge_status()
+            if bridge_status in ("", "CONNECTED"):
+                state = "connected"
+                detail = "The saved session is loaded and the bridge is running."
+            else:
+                state = "connecting"
+                detail = f"The saved session is loaded; the bridge says {bridge_status}."
         elif paired:
             state = "connected"
             detail = "A saved WhatsApp session exists; connect to start receiving messages."
@@ -225,6 +281,7 @@ class WhatsAppConnectionManager:
             "paired": paired,
             "process_running": running,
             "qr": qr,
+            "qr_png": qr_png,
             "simulation": simulation,
             "auth_dir": str(self._auth_dir),
             "log_tail": tail,
@@ -248,7 +305,7 @@ class WhatsAppConnectionManager:
         while time.time() < deadline:
             if not self._is_running():
                 break
-            if self._qr_block():
+            if self._qr_block() or self._qr_png:
                 break
             time.sleep(0.25)
         return self.status()
@@ -264,6 +321,27 @@ class WhatsAppConnectionManager:
                 proc.wait(timeout=5)
         self._proc = None
         return self.status()
+
+    def logout(self) -> Dict[str, Any]:
+        """Forget this device: stop the bridge and delete the saved session.
+
+        The session directory is per-account (``auth_dir``), so logging out never
+        touches another account's credentials.
+        """
+        self.disconnect()
+        removed = False
+        if self._auth_dir.exists():
+            shutil.rmtree(self._auth_dir, ignore_errors=True)
+            removed = not self._auth_dir.exists()
+        self._qr_png = ""
+        self._last_error = ""
+        status = self.status()
+        status["detail"] = (
+            "This device was unlinked and its saved session deleted. Scan the QR again to relink."
+            if removed
+            else "No saved session was present."
+        )
+        return status
 
     def stop_all(self) -> None:
         try:
