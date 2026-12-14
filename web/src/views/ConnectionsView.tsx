@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { QrCode, RefreshCw, ShieldAlert, Unplug, Wifi } from "lucide-react";
-import { api, type WhatsAppStatus } from "../lib/api";
+import { api, type BrowserOSStatus, type WhatsAppStatus } from "../lib/api";
 import { Chip, ErrorState, Loading, ViewHead } from "../components/ui";
 
 const STATE_LABEL: Record<WhatsAppStatus["state"], string> = {
@@ -21,12 +21,18 @@ const STATE_TONE: Record<WhatsAppStatus["state"], "ok" | "warn" | "error" | "neu
 
 export function ConnectionsView() {
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
+  const [browseros, setBrowseros] = useState<BrowserOSStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"connect" | "disconnect" | "sim" | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setStatus(await api.whatsappStatus());
+      const [wa, bo] = await Promise.all([
+        api.whatsappStatus(),
+        api.browserosStatus().catch(() => null),
+      ]);
+      setStatus(wa);
+      if (bo) setBrowseros(bo);
       setError(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -186,6 +192,20 @@ export function ConnectionsView() {
             ) : (
               <pre className="log">{status.log_tail.join("\n")}</pre>
             )}
+          </article>
+
+          <article className="card">
+            <div className="card-head">
+              <h3>BrowserOS neo (MCP)</h3>
+              <Chip tone={browseros?.state === "connected" ? "ok" : "neutral"}>
+                {browseros?.state === "connected" ? "Connected" : "Disconnected"}
+              </Chip>
+            </div>
+            <p>{browseros?.detail || "BrowserOS neo MCP status not checked yet."}</p>
+            {browseros?.url ? <p className="mono-sm">Endpoint: {browseros.url}</p> : null}
+            {browseros?.allowed_tools?.length ? (
+              <p className="mono-sm">Allowed tools (open/read only): {browseros.allowed_tools.join(", ")}</p>
+            ) : null}
           </article>
         </>
       ) : null}

@@ -1058,4 +1058,17 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         except Exception as exc:
             return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
 
+    @router.get("/api/connections/browseros")
+    def browseros_connection_status() -> Dict[str, Any]:
+        from src.mcp.browseros import BrowserOSMCPClient, register_browseros_tools
+
+        client = BrowserOSMCPClient()
+        res = client.connect()
+        if res.get("state") == "connected":
+            app = get_app()
+            broker = getattr(app, "_tool_broker", getattr(app, "tool_broker", None))
+            if broker is not None:
+                register_browseros_tools(broker, client)
+        return res
+
     return router

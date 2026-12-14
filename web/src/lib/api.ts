@@ -215,6 +215,14 @@ export interface MemoryRecord {
 
 /* -------------------------------------------------------------------- API -- */
 
+export interface BrowserOSStatus {
+  state: "connected" | "disconnected";
+  url: string;
+  tools: string[];
+  allowed_tools: string[];
+  detail: string;
+}
+
 export interface WhatsAppStatus {
   state: "not_connected" | "waiting_for_qr" | "connected" | "error" | "simulation";
   detail: string;
@@ -277,6 +285,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ enabled }),
     }),
+  browserosStatus: () => request<BrowserOSStatus>("/api/connections/browseros"),
   setup: () => request<{ checks: { id: string; label: string; status: string; detail: string }[]; models_ready: number }>(
     "/api/setup",
   ),
