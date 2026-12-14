@@ -12,7 +12,10 @@ import urllib.request
 from typing import Any, Callable, Dict, Optional
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
-DEFAULT_NUM_CTX = 4096
+#: One value everywhere: the chat prompt, the draft provider and the task
+#: pipeline all use it. qwen3.5:4b trains at 262144; 8192 fits the 6 GB GPU
+#: alongside the 3.1 GB weights, and 16384 remains the hard owner ceiling.
+DEFAULT_NUM_CTX = 8192
 MAX_NUM_CTX = 16384
 WARN_ABOVE = 8192
 

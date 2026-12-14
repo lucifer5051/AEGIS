@@ -744,6 +744,12 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 raise HTTPException(status_code=400, detail=f"Unknown agent '{agent_id}'.")
             session = reg.create_session(agent_id=agent_id, title=_title_from(text))
         reg.record_message(session.session_id, role="user", content=text)
+        try:
+            from src.agent import conversation_memory
+
+            conversation_memory.remember_user_facts(reg, session.session_id, text)
+        except Exception:
+            logger.debug("Fact capture failed", exc_info=True)
         return reg, session, text
 
     def _classify(text: str) -> str:
@@ -757,13 +763,14 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             logger.debug("Intent classification failed; treating as conversation", exc_info=True)
             return "conversational"
 
-    def _conversation_request(text: str, model: Optional[str]):
+    def _conversation_request(text: str, model: Optional[str], session_id: Optional[str] = None):
         from src.models.domain import ModelRequest, TaskCategory
         from src.communication.domain import (
             ChannelPermissionLevel,
             ChannelPlatform,
             CommunicationContext,
         )
+        from src.agent import conversation_memory
 
         app = get_app()
         handler = _pick(app, "friday_handler", "_friday_handler")
@@ -784,8 +791,37 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             except Exception:
                 logger.debug("System prompt build failed", exc_info=True)
         aliases = {"fast", "balanced", "reasoning", "coding", "local"}
+
+        # The chat used to send only the new message: every turn was a cold
+        # start. Build the prompt from this chat's summary, relevant facts and
+        # recent turns inside one budget so the model sees the conversation.
+        prompt = text
+        if session_id:
+            try:
+                from src.agent.context_window import resolve_num_ctx
+
+                reg = _registry()
+                history_rows = reg.get_session_history(session_id, limit=40) or []
+                history = [
+                    {"role": row.role, "content": row.content, "timestamp": row.timestamp}
+                    for row in history_rows
+                ]
+                history = history[:-1] if history and history[-1].get("content") == text else history
+                budget = int(resolve_num_ctx() * 0.75)
+                summary, _covered = reg.get_summary(session_id)
+                facts = reg.search_facts(session_id, text, limit=5)
+                prompt = conversation_memory.build_prompt(
+                    text=text,
+                    history=history,
+                    summary=summary,
+                    facts=facts,
+                    prompt_budget_tokens=budget,
+                )
+            except Exception:
+                logger.debug("Memory prompt build failed; sending the message alone", exc_info=True)
+                prompt = text
         return ModelRequest(
-            prompt=text,
+            prompt=prompt,
             system_prompt=system_prompt,
             task_category=TaskCategory.GENERAL_CHAT,
             model_alias=model if model in aliases else None,
@@ -1012,6 +1048,20 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         model_name: str = "supervisor",
     ) -> None:
         reg.record_message(session_id, role="agent", content=reply, model_name=model_name)
+        try:
+            from src.agent import conversation_memory
+            from src.agent.context_window import resolve_num_ctx
+
+            rows = reg.get_session_history(session_id, limit=40) or []
+            history = [
+                {"role": row.role, "content": row.content, "timestamp": row.timestamp}
+                for row in rows
+            ]
+            conversation_memory.update_memory(
+                reg, session_id, history, int(resolve_num_ctx() * 0.75)
+            )
+        except Exception:
+            logger.debug("Rolling summary update failed", exc_info=True)
         payload: Dict[str, Any] = {"text": reply, "model": model_name}
         if brief is not None:
             payload["brief"] = describe_brief(brief)
@@ -1111,7 +1161,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     if not actions and not unsupported:
                         if gateway is None:
                             raise RuntimeError("Model gateway is unavailable.")
-                        model_request = _conversation_request(text, body.model)
+                        model_request = _conversation_request(text, body.model, session.session_id)
                         buffer: List[str] = []
                         emit("status", {"phase": "generating", "intent": intent})
                         for chunk in gateway.generate_stream(model_request):
