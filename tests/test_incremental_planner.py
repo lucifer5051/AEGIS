@@ -9,6 +9,7 @@ import pytest
 
 from src.manager import StateStore, StepState, Supervisor, TaskState
 from src.reasoning.base import LocalReasoningProvider
+from src.skills.discovery import ToolDiscoveryService
 from src.reasoning.models import (
     ReasoningMetrics,
     ReasoningProviderStatus,
@@ -312,3 +313,33 @@ def test_incremental_s4_and_s9_complete_end_to_end(tmp_path, monkeypatch):
     r_s9 = sup.execute_goal(f"Write {script} and inspect it")
     assert r_s9.success is True
     assert script.exists()
+
+
+def test_shortlist_routes_creation_to_generate_file_and_listing_to_file_list(
+    tmp_path, monkeypatch
+):
+    """generate_file ranks only for creation requests; file_list keeps its slot for listing."""
+    _, _, broker, _, _, _, _ = _setup(tmp_path, monkeypatch, responses=[])
+    catalog = broker.list_tools()
+    discovery = ToolDiscoveryService()
+
+    created = [
+        tool.name
+        for tool in discovery.filter_tools(
+            catalog,
+            intent="create a Word file about the Q3 roadmap",
+            top_k=5,
+            min_score=0.1,
+        )
+    ]
+    listed = [
+        tool.name
+        for tool in discovery.filter_tools(
+            catalog, intent="list the files here", top_k=5, min_score=0.1
+        )
+    ]
+
+    assert "generate_file" in created
+    assert "generate_file" not in listed
+    assert "file_list" in listed
+    assert len(created) <= 5 and len(listed) <= 5

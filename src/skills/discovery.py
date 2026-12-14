@@ -53,9 +53,51 @@ TOOL_INTENT_HINTS: Mapping[str, Tuple[str, ...]] = {
         "open the page",
         "open the file",
     ),
+    # generate_file: only for requests that ask to create a file or document,
+    # so it never crowds file_list/file_read out of the planner shortlist.
+    "generate_file": (
+        "create a file",
+        "create a document",
+        "make a file",
+        "make a document",
+        "write a file",
+        "save a file",
+        "generate a file",
+        "export as",
+        "word file",
+        "word document",
+        "docx",
+        "excel file",
+        "excel spreadsheet",
+        "xlsx",
+        "powerpoint",
+        "pptx",
+        "pdf file",
+        "csv file",
+        "markdown file",
+    ),
+    # file_list: listing requests keep their slot in the shortlist.
+    "file_list": (
+        "list the files",
+        "list files",
+        "list file",
+        "what files",
+        "which files",
+        "files here",
+        "files in the",
+        "files in this",
+        "directory listing",
+        "show the files",
+    ),
 }
 
 _INTENT_HINT_BONUS = 40.0
+
+# Tools whose hints are a gate, not a bonus: they only compete for a shortlist
+# slot when the request actually asks for that kind of work. generate_file is
+# gated so a request that never mentions creating a file cannot push file_list
+# or file_read out of the planner shortlist.
+_HINT_GATED_TOOLS: frozenset = frozenset({"generate_file"})
 
 
 def _phrase_in(phrase: str, text: str) -> bool:
@@ -277,9 +319,13 @@ class ToolDiscoveryService:
             score += 50.0
 
         # Declared natural-language phrases ("save it as", "open page.html", ...)
+        hint_matched = False
         for phrase in TOOL_INTENT_HINTS.get(tool_name_lower, ()):
             if phrase in intent_lower:
                 score += _INTENT_HINT_BONUS
+                hint_matched = True
+        if tool_name_lower in _HINT_GATED_TOOLS and not hint_matched:
+            return 0.0
 
         # Action name match
         if tool.action_name and tool.action_name.lower() in intent_lower:
