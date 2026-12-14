@@ -305,12 +305,31 @@ export const api = {
 
 /* --------------------------------------------------------------- streaming -- */
 
+export interface BriefPart {
+  text: string;
+  category: string;
+  goal: string;
+  risk: string;
+  available?: boolean | null;
+  confidence?: number;
+  missing?: string[];
+}
+
+export interface Brief {
+  source?: string;
+  confidence?: number;
+  question?: string | null;
+  assumptions?: string[];
+  parts: BriefPart[];
+}
+
 export interface StreamHandlers {
   onSession: (info: { session_id: string; agent_id: string; title: string }) => void;
   onToken: (text: string) => void;
   onStatus: (phase: string, intent?: string) => void;
   onDone: (payload: { text: string; model?: string; task?: unknown; approval?: Approval | null }) => void;
   onApproval?: (approval: Approval) => void;
+  onBrief?: (brief: Brief) => void;
   onError: (message: string) => void;
 }
 
@@ -398,6 +417,9 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
               break;
             case "approval":
               handlers.onApproval?.(payload as unknown as Approval);
+              break;
+            case "brief":
+              handlers.onBrief?.(payload as unknown as Brief);
               break;
             case "done":
               handlers.onDone(payload as { text: string; model?: string; task?: unknown; approval?: Approval | null });

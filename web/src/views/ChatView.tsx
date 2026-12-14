@@ -2,10 +2,44 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Check, ShieldQuestion, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
 import { useResource, formatClock } from "../lib/useResource";
-import { api } from "../lib/api";
+import { api, type Brief } from "../lib/api";
 import { Markdown } from "../components/Markdown";
 import { Composer } from "../components/Composer";
 import { ErrorState } from "../components/ui";
+
+const CATEGORY_LABEL: Record<string, string> = {
+  chat: "Chat",
+  question: "Question",
+  information_lookup: "Look up",
+  create_edit: "Create",
+  file_operation: "Files",
+  external_effect: "Sends / pays",
+  scheduled_task: "Scheduled",
+  app_web_media: "App / browser",
+};
+
+function BriefBlock({ brief }: { brief: Brief }) {
+  const parts = brief.parts ?? [];
+  if (!parts.length) return null;
+  return (
+    <div className="brief" aria-label="What SAGE understood">
+      <span className="brief-title">Understood</span>
+      <ul className="brief-parts">
+        {parts.map((part, index) => (
+          <li className="brief-part" key={`${index}-${part.text}`}>
+            <span className="brief-category">{CATEGORY_LABEL[part.category] ?? part.category}</span>
+            <span className="brief-text">{part.text}</span>
+            {part.risk === "approval" ? <span className="brief-flag">needs approval</span> : null}
+            {part.available === false ? <span className="brief-flag">no tool for this</span> : null}
+          </li>
+        ))}
+      </ul>
+      {brief.assumptions?.length ? (
+        <p className="brief-note">Assumed: {brief.assumptions.join("; ")}</p>
+      ) : null}
+    </div>
+  );
+}
 
 function ToolTrail() {
   const activity = useApp((s) => s.activity);
@@ -198,6 +232,7 @@ export function ChatView() {
                     ) : null}
                   </div>
                   <div className="msg-body">{isUser ? message.content : <Markdown text={message.content} />}</div>
+                  {!isUser && message.brief ? <BriefBlock brief={message.brief} /> : null}
                 </article>
               );
             })}

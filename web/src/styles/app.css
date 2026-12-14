@@ -749,6 +749,63 @@ kbd {
   overflow: hidden;
 }
 
+/* What SAGE understood before it answered. */
+.brief {
+  margin-top: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent, var(--border));
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.brief-title {
+  display: block;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-bottom: 4px;
+}
+
+.brief-parts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.brief-part {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2);
+}
+
+.brief-category {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-sm, 4px);
+  background: var(--surface);
+  color: var(--fg, inherit);
+}
+
+.brief-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.brief-flag {
+  flex: none;
+  color: var(--warn, var(--muted));
+}
+
+.brief-note {
+  margin: 4px 0 0;
+}
+
 .tool-card summary {
   display: flex;
   align-items: center;

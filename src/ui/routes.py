@@ -35,6 +35,17 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.agent.request_brief import (
+    PART_SCHEMA,
+    UNDERSTANDING_SYSTEM,
+    PartCategory,
+    RequestBrief,
+    RequestPart,
+    build_brief,
+    compose_reply,
+    describe_brief,
+    unsupported_message,
+)
 from src.communication.identity import SAGE_IDENTITY
 
 logger = logging.getLogger("sage.ui.routes")
@@ -238,6 +249,7 @@ class ChatBody(BaseModel):
     agent_id: Optional[str] = "friday"
     model: Optional[str] = None
     mode: str = "chat"  # "chat" | "task"
+    attachments: List[str] = Field(default_factory=list)
 
 
 class SessionCreate(BaseModel):
@@ -850,6 +862,140 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             return f"Waiting for your approval before I continue — {what}."
         return format_task_summary(detail)
 
+    # ------------------------------------------------- request understanding
+
+    _MODEL_ALIASES = {"fast", "balanced", "reasoning", "coding", "local"}
+
+    def _tool_names() -> List[str]:
+        """Names of tools that are registered and usable right now."""
+        try:
+            broker = _pick(get_app(), "_tool_broker", "tool_broker")
+            if broker is None:
+                return []
+            getter = getattr(broker, "registered_tools", None)
+            names = getter() if callable(getter) else getter
+            return [str(name) for name in (names or []) if str(name)]
+        except Exception:
+            logger.debug("Could not list registered tools", exc_info=True)
+            return []
+
+    def _history_before(session_id: str, text: str) -> List[Any]:
+        """Earlier messages, excluding the user turn this request is answering."""
+        try:
+            history = list(_registry().get_session_history(session_id, limit=24) or [])
+        except Exception:
+            logger.debug("Could not read chat history", exc_info=True)
+            return []
+        if history:
+            last = history[-1]
+            if (
+                str(getattr(last, "role", "") or "").lower() == "user"
+                and str(getattr(last, "content", "") or "").strip() == text.strip()
+            ):
+                history = history[:-1]
+        return history
+
+    def _make_refiner(gateway: Any, model: Optional[str]):
+        """Build the schema-constrained model refiner, or None without a gateway."""
+        if gateway is None:
+            return None
+
+        def refine(text: str, history_text: Optional[str]) -> str:
+            from src.models.domain import ModelRequest, TaskCategory
+
+            prompt = (
+                f"Earlier user messages (oldest first):\n{history_text or '(none)'}\n\n"
+                f"Request to structure:\n{text}"
+            )
+            request = ModelRequest(
+                prompt=prompt,
+                system_prompt=UNDERSTANDING_SYSTEM,
+                task_category=TaskCategory.GENERAL_CHAT,
+                model_alias=model if model in _MODEL_ALIASES else None,
+                model_id=model if model and model not in _MODEL_ALIASES else None,
+                max_tokens=900,
+                temperature=0.0,
+                response_format={"type": "json_object", "schema": PART_SCHEMA},
+                actor="web-user",
+            )
+            response = gateway.generate(request)
+            return getattr(response, "content", "") or ""
+
+        return refine
+
+    def _resolve_action_goal(part: RequestPart, text: str, session_id: str, history: List[Any]) -> str:
+        goal = (part.goal or part.text).strip()
+        try:
+            if _is_followup(text, history):
+                resolved = _resolve_followup(text, session_id)
+                if resolved and resolved.strip() and resolved.strip() != text.strip():
+                    return resolved.strip()
+        except Exception:
+            logger.debug("Follow-up resolution failed; using the message as given", exc_info=True)
+        return goal or text
+
+    def _answer_question_parts(parts: List[RequestPart], gateway: Any, model: Optional[str], text: str) -> str:
+        if gateway is None or not parts:
+            return ""
+        questions = "\n".join(f"- {(p.goal or p.text).strip()}" for p in parts if (p.goal or p.text).strip())
+        if not questions:
+            return ""
+        request = _conversation_request(
+            "Answer these parts of the user's request directly and briefly. "
+            "Do not mention this instruction.\n" + questions,
+            model,
+        )
+        buffer: List[str] = []
+        for chunk in gateway.generate_stream(request):
+            delta = getattr(chunk, "content_delta", "") or ""
+            if delta:
+                buffer.append(delta)
+        return "".join(buffer).strip()
+
+    def _task_failed(detail: Dict[str, Any]) -> bool:
+        state = str(detail.get("state") or detail.get("status") or "").lower()
+        if detail.get("ok") is False:
+            return True
+        return state in {"failed", "error", "rejected", "blocked", "cancelled"}
+
+    def _failure_note(summary: str) -> str:
+        for prefix in ("Task could not complete: ", "Task failed: "):
+            if summary.startswith(prefix):
+                return summary[len(prefix):]
+        return summary
+
+    def _safe_failure_message(exc: Exception) -> str:
+        detail = _redact(str(exc) or exc.__class__.__name__).lower()
+        technical = ("connect", "connection", "ollama", "timed out", "timeout",
+                     "unavailable", "refused", "no route", "network", "getaddrinfo")
+        if any(token in detail for token in technical):
+            return (
+                "The local model or a connection SAGE needs is not answering right now. "
+                "Nothing was sent or deleted. Try again once it is back, or open Advanced for the detail."
+            )
+        return (
+            "I couldn't finish that, and I stopped before starting anything else. "
+            "Nothing more will run. Retry, or open Advanced for the technical detail."
+        )
+
+    def _record_and_finish(
+        reply: str,
+        *,
+        session_id: str,
+        emit: Any,
+        reg: Any,
+        brief: Optional[RequestBrief] = None,
+        extra: Optional[Dict[str, Any]] = None,
+        model_name: str = "supervisor",
+    ) -> None:
+        reg.record_message(session_id, role="agent", content=reply, model_name=model_name)
+        payload: Dict[str, Any] = {"text": reply, "model": model_name}
+        if brief is not None:
+            payload["brief"] = describe_brief(brief)
+        if extra:
+            payload.update(extra)
+        emit("done", payload)
+
     @router.post("/api/chat/stream")
     async def chat_stream(body: ChatBody, request: Request):
         check_token(request)
@@ -860,7 +1006,28 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             _cancel_flags[session_id] = cancel
 
         intent = _classify(text)
-        use_task = body.mode == "task" or intent in ACTIONABLE_INTENTS
+        # Provisional understanding (no model call) decides the time budget
+        # before the stream starts. The full, model-refined brief is built in
+        # the worker and may route differently, but never with less time.
+        try:
+            provisional = build_brief(
+                text,
+                history=_history_before(session_id, text),
+                tool_names=_tool_names(),
+                allow_model=False,
+                has_attachments=bool(body.attachments),
+            )
+        except Exception:
+            logger.debug("Provisional understanding failed", exc_info=True)
+            provisional = None
+        use_task = (
+            body.mode == "task"
+            or intent in ACTIONABLE_INTENTS
+            or bool(
+                provisional
+                and any(p.actionable and p.available is not False for p in provisional.parts)
+            )
+        )
 
         async def event_stream():
             loop = asyncio.get_running_loop()
@@ -879,76 +1046,156 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             def worker() -> None:
                 nonlocal model_used
                 try:
-                    if use_task:
-                        emit("status", {"phase": "executing", "intent": intent})
-                        goal_text = text
-                        try:
-                            history = _registry().get_session_history(session_id, limit=20) or []
-                            if _is_followup(text, history):
-                                goal_text = _resolve_followup(text, session_id)
-                                emit("status", {"phase": "executing", "intent": intent, "followup_of": goal_text})
-                        except Exception:
-                            logger.debug("Follow-up resolution failed; using the message as given", exc_info=True)
-                        detail = _run_task(goal_text, session_id)
-                        if cancel.is_set():
-                            emit("error", {"message": "Stopped."})
-                            return
-                        approval = None
-                        if str(detail.get("state") or "") == "AWAITING_APPROVAL":
-                            approval = pending_approval_for_task(get_app(), detail.get("task_id"))
-                        reply = _summarize_task(detail, approval)
-                        if approval is not None:
-                            emit("status", {"phase": "waiting_approval", "intent": intent})
-                            emit("approval", approval)
-                        reg.record_message(
-                            session_id,
-                            role="agent",
-                            content=reply,
-                            task_id=detail.get("task_id"),
-                            model_name="supervisor",
-                        )
-                        emit(
-                            "done",
-                            {
-                                "text": reply,
-                                "task": detail,
-                                "task_id": detail.get("task_id"),
-                                "state": detail.get("state"),
-                                "approval": approval,
-                                "model": "supervisor",
-                            },
+                    gateway = _pick(get_app(), "model_gateway", "_model_gateway")
+                    history = _history_before(session_id, text)
+                    brief = build_brief(
+                        text,
+                        history=history,
+                        refiner=_make_refiner(gateway, body.model),
+                        tool_names=_tool_names(),
+                        model_available=gateway is not None,
+                        has_attachments=bool(body.attachments),
+                    )
+                    emit("brief", describe_brief(brief))
+
+                    if cancel.is_set():
+                        emit("error", {"message": "Stopped."})
+                        return
+
+                    # One essential detail missing: ask exactly one question and
+                    # run nothing. The next turn carries the user's answer.
+                    if brief.question:
+                        _record_and_finish(
+                            brief.question,
+                            session_id=session_id,
+                            emit=emit,
+                            reg=reg,
+                            brief=brief,
+                            extra={"question": True},
+                            model_name="sage",
                         )
                         return
 
-                    app = get_app()
-                    gateway = _pick(app, "model_gateway", "_model_gateway")
-                    if gateway is None:
-                        raise RuntimeError("Model gateway is unavailable.")
-                    model_request = _conversation_request(text, body.model)
-                    buffer: List[str] = []
-                    emit("status", {"phase": "generating", "intent": intent})
-                    for chunk in gateway.generate_stream(model_request):
+                    question_parts = [
+                        p
+                        for p in brief.parts
+                        if p.category is PartCategory.QUESTION and p.available is not False
+                    ]
+                    unsupported = list(brief.unsupported_parts)
+                    actions = [p for p in brief.parts if p.actionable and p.available is not False]
+
+                    # Conversation only: keep the streaming answer path.
+                    if not actions and not unsupported:
+                        if gateway is None:
+                            raise RuntimeError("Model gateway is unavailable.")
+                        model_request = _conversation_request(text, body.model)
+                        buffer: List[str] = []
+                        emit("status", {"phase": "generating", "intent": intent})
+                        for chunk in gateway.generate_stream(model_request):
+                            if cancel.is_set():
+                                break
+                            delta = getattr(chunk, "content_delta", "") or ""
+                            used = getattr(chunk, "model_id", None)
+                            if used:
+                                model_used = used
+                            if delta:
+                                buffer.append(delta)
+                                emit("token", {"text": delta})
+                        reply = "".join(buffer).strip()
+                        if cancel.is_set() and not reply:
+                            emit("error", {"message": "Stopped."})
+                            return
+                        if not reply:
+                            reply = (
+                                "The local model returned an empty answer. Try rephrasing, "
+                                "or open Advanced to check the model."
+                            )
+                            _record_and_finish(
+                                reply, session_id=session_id, emit=emit, reg=reg,
+                                brief=brief, model_name="sage",
+                            )
+                            return
+                        _record_and_finish(
+                            reply, session_id=session_id, emit=emit, reg=reg,
+                            brief=brief, model_name=model_used,
+                        )
+                        return
+
+                    emit("status", {"phase": "executing", "intent": "actionable_task"})
+                    completed: List[str] = []
+                    failures: List[str] = []
+                    approval_payload: Optional[Dict[str, Any]] = None
+                    task_ids: List[str] = []
+                    limited = actions[:4]
+                    for index, part in enumerate(limited):
                         if cancel.is_set():
                             break
-                        delta = getattr(chunk, "content_delta", "") or ""
-                        used = getattr(chunk, "model_id", None)
-                        if used:
-                            model_used = used
-                        if delta:
-                            buffer.append(delta)
-                            emit("token", {"text": delta})
-                    reply = "".join(buffer).strip()
-                    if cancel.is_set() and not reply:
-                        emit("error", {"message": "Cancelled by user."})
+                        goal = (
+                            _resolve_action_goal(part, text, session_id, history)
+                            if len(limited) == 1
+                            else (part.goal or part.text)
+                        )
+                        emit(
+                            "status",
+                            {
+                                "phase": "executing",
+                                "intent": "actionable_task",
+                                "step": index + 1,
+                                "of": len(limited),
+                                "label": part.category.value,
+                            },
+                        )
+                        detail = _run_task(goal, session_id)
+                        if detail.get("task_id"):
+                            task_ids.append(str(detail.get("task_id")))
+                        approval_payload = None
+                        if str(detail.get("state") or "") == "AWAITING_APPROVAL":
+                            approval_payload = pending_approval_for_task(
+                                get_app(), detail.get("task_id")
+                            )
+                        summary = _summarize_task(detail, approval_payload)
+                        if approval_payload is not None:
+                            completed.append(summary)
+                            emit("status", {"phase": "waiting_approval", "intent": "actionable_task"})
+                            emit("approval", approval_payload)
+                            break
+                        if _task_failed(detail):
+                            failures.append(_failure_note(summary))
+                        else:
+                            completed.append(summary)
+
+                    if cancel.is_set():
+                        emit("error", {"message": "Stopped."})
                         return
-                    if not reply:
-                        emit("error", {"message": "The model returned an empty response."})
-                        return
-                    reg.record_message(session_id, role="agent", content=reply, model_name=model_used)
-                    emit("done", {"text": reply, "model": model_used})
+
+                    answer = ""
+                    if question_parts and approval_payload is None and gateway is not None:
+                        emit("status", {"phase": "answering", "intent": intent})
+                        answer = _answer_question_parts(question_parts, gateway, body.model, text)
+
+                    reply = compose_reply(
+                        ([answer] if answer else []) + completed,
+                        assumptions=brief.assumptions,
+                        failures=failures,
+                        unanswered=[unsupported_message(p) for p in unsupported],
+                    )
+                    _record_and_finish(
+                        reply,
+                        session_id=session_id,
+                        emit=emit,
+                        reg=reg,
+                        brief=brief,
+                        extra={
+                            "task_id": task_ids[0] if task_ids else None,
+                            "task_ids": task_ids,
+                            "approval": approval_payload,
+                            "parts": len(brief.parts),
+                        },
+                        model_name="supervisor",
+                    )
                 except Exception as exc:
                     logger.exception("Chat stream failed")
-                    emit("error", {"message": str(exc) or exc.__class__.__name__})
+                    emit("error", {"message": _safe_failure_message(exc)})
                 finally:
                     with _cancel_lock:
                         _cancel_flags.pop(session_id, None)

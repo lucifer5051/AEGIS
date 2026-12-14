@@ -1,0 +1,22 @@
+[
+  {"id": "x01", "group": "question", "text": "What's 15% of 240?", "cats": ["question"], "question": false},
+  {"id": "x02", "group": "lookup", "text": "Who is the current prime minister of Japan?", "cats": ["information_lookup"], "question": false},
+  {"id": "x03", "group": "create", "text": "Give me three slogans for a solar company", "cats": ["create_edit"], "question": false},
+  {"id": "x04", "group": "create", "text": "Write a bash script that backs up my downloads folder", "cats": ["create_edit"], "question": false},
+  {"id": "x05", "group": "file", "text": "Move report.pdf into the archive folder", "cats": ["file_operation"], "question": false},
+  {"id": "x06", "group": "app", "text": "Open the calculator", "cats": ["app_web_media"], "question": false},
+  {"id": "x07", "group": "external", "text": "Email the signed contract to legal@example.com", "cats": ["external_effect"], "question": false},
+  {"id": "x08", "group": "schedule", "text": "Schedule a dentist appointment for next Tuesday at 10am", "cats": ["scheduled_task"], "question": false},
+  {"id": "x09", "group": "question", "text": "Turn off the living room lights", "cats": ["question"], "question": false},
+  {"id": "x10", "group": "lookup", "text": "What's the weather like in Delhi right now?", "cats": ["information_lookup"], "question": false},
+  {"id": "x11", "group": "file", "text": "Summarize the attached contract", "attachments": true, "cats": ["file_operation"], "question": false},
+  {"id": "x12", "group": "create", "text": "Translate this paragraph into Spanish", "cats": ["create_edit"], "question": false},
+  {"id": "x13", "group": "lookup", "text": "Find the cheapest flight to Goa next month", "cats": ["information_lookup"], "question": false},
+  {"id": "x14", "group": "file", "text": "Rename the file to final-report.docx", "cats": ["file_operation"], "question": false},
+  {"id": "x15", "group": "multi", "text": "Post the update to LinkedIn and email it to the team", "cats": ["external_effect", "external_effect"], "question": false},
+  {"id": "x16", "group": "app", "text": "Open the settings page and turn on dark mode", "cats": ["app_web_media"], "question": false},
+  {"id": "x17", "group": "schedule", "text": "Remind me tomorrow to submit the form", "cats": ["scheduled_task"], "question": false},
+  {"id": "x18", "group": "followup", "text": "Ignore that and continue with the last task", "history": ["Write a cover letter for a data analyst role"], "cats": ["question"], "question": false},
+  {"id": "x19", "group": "multi", "text": "Write a 300-word essay on climate change and save it as essay.md", "cats": ["create_edit", "file_operation"], "question": false},
+  {"id": "x20", "group": "question", "text": "Who are you and what can you do?", "cats": ["question"], "question": false}
+]

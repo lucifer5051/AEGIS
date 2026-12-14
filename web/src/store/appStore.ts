@@ -6,6 +6,7 @@ import {
   subscribeEvents,
   type ActivityEvent,
   type Approval,
+  type Brief,
   type ChatMessage,
   type SessionSummary,
   type StatusDetail,
@@ -29,6 +30,8 @@ export type ViewId =
 
 interface Message extends ChatMessage {
   localId: string;
+  /** What SAGE understood from the turn that produced this reply. */
+  brief?: Brief | null;
 }
 
 interface AppState {
@@ -58,6 +61,8 @@ interface AppState {
   approvals: Approval[];
   /** Approval raised by the current turn, shown inline in the chat. */
   liveApproval: Approval | null;
+  /** Structured understanding of the current turn, shown above the reply. */
+  liveBrief: Brief | null;
   pendingTask: unknown;
 
   setView: (view: ViewId) => void;
@@ -120,6 +125,7 @@ export const useApp = create<AppState>((set, get) => ({
   activity: [],
   approvals: [],
   liveApproval: null,
+  liveBrief: null,
   pendingTask: null,
 
   setView: (view) => set({ view, drawerOpen: false }),
@@ -219,6 +225,7 @@ export const useApp = create<AppState>((set, get) => ({
       streamSessionId: startedIn,
       streamText: "",
       phase: "starting",
+      liveBrief: null,
     });
 
     abortController = new AbortController();
@@ -255,26 +262,31 @@ export const useApp = create<AppState>((set, get) => ({
           onToken: (chunk) => {
             if (runId === streamRunId) set({ streamText: get().streamText + chunk });
           },
+          onBrief: (brief) => {
+            if (runId === streamRunId) set({ liveBrief: brief });
+          },
           onDone: (payload) => {
             if (runId !== streamRunId) return;
             const watching = get().activeSessionId === streamSession;
             const liveApproval = payload.approval ?? null;
+            const brief = get().liveBrief;
             set({
               streaming: false,
               streamSessionId: null,
               streamText: "",
               phase: liveApproval ? "waiting_approval" : "",
               liveApproval,
+              liveBrief: null,
               pendingTask: payload.task ?? null,
               ...(watching
                 ? {
                     messages: [
                       ...get().messages,
-                      toMessage({
+                      { ...toMessage({
                         role: "agent",
                         content: payload.text,
                         model_name: payload.model ?? null,
-                      }),
+                      }), brief },
                     ],
                   }
                 : {}),
