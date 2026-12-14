@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -532,6 +532,96 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Could not open artifact: {exc}")
         return {"status": "opened", "path": str(target)}
+
+    # ------------------------------------------------- unattended (24h mode)
+
+    @router.get("/api/unattended")
+    async def unattended_status(request: Request):
+        check_token(request)
+        runner = _unattended_runner()
+        if runner is None:
+            raise HTTPException(status_code=503, detail="Unattended mode is unavailable.")
+        return _dump(runner.status())
+
+    @router.post("/api/unattended/start")
+    async def unattended_start(request: Request):
+        check_token(request)
+        runner = _unattended_runner()
+        if runner is None:
+            raise HTTPException(status_code=503, detail="Unattended mode is unavailable.")
+        started = runner.start()
+        return _dump(runner.status()) | {"started": started}
+
+    @router.post("/api/unattended/stop")
+    async def unattended_stop(request: Request):
+        check_token(request)
+        runner = _unattended_runner()
+        if runner is None:
+            raise HTTPException(status_code=503, detail="Unattended mode is unavailable.")
+        runner.set_kill_switch(True)
+        runner.stop()
+        return _dump(runner.status())
+
+    @router.post("/api/unattended/kill-switch")
+    async def unattended_kill_switch(request: Request, body: Dict[str, Any] = Body(default={})):
+        check_token(request)
+        runner = _unattended_runner()
+        if runner is None:
+            raise HTTPException(status_code=503, detail="Unattended mode is unavailable.")
+        runner.set_kill_switch(bool(body.get("value", True)))
+        if body.get("value"):
+            runner.stop()
+        return _dump(runner.status())
+
+    def _unattended_runner():
+        """Build (or fetch) the unattended loop wired to the scheduler store."""
+        app = get_app()
+        runner = getattr(app, "_unattended_runner", None)
+        if runner is not None:
+            return runner
+        conn = _pick(app, "_state_db", "state_db", "db_conn") or _scheduler_conn()
+        store = _pick(app, "_scheduler_store", "scheduler_store")
+
+        def task_source():
+            if store is None or not hasattr(store, "list_schedules"):
+                return []
+            try:
+                schedules = store.list_schedules()
+            except Exception:
+                return []
+            return [
+                {"id": s.schedule_id, "kind": "schedule"}
+                for s in schedules
+                if getattr(s, "status", None) is not None and getattr(s, "enabled", True)
+            ][:20]
+
+        def execute_task(item):
+            return "handled by scheduler"
+
+        def approvals_pending():
+            try:
+                return len(getattr(app, "pending_approvals", []) or [])
+            except Exception:
+                return 0
+
+        if conn is None:
+            return None
+        from src.automation.unattended import UnattendedRunner
+
+        runner = UnattendedRunner(conn, task_source=task_source, execute_task=execute_task, approvals_pending=approvals_pending)
+        try:
+            app._unattended_runner = runner
+        except Exception:
+            pass
+        return runner
+
+    def _scheduler_conn():
+        try:
+            store = _pick(get_app(), "_scheduler_store", "scheduler_store")
+            conn = getattr(store, "_conn", None)
+            return conn if isinstance(conn, sqlite3.Connection) else None
+        except Exception:
+            return None
 
     # ------------------------------------------------------------- schedules
 

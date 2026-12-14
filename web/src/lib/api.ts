@@ -224,6 +224,16 @@ export interface BrowserOSStatus {
   detail: string;
 }
 
+export interface UnattendedStatus {
+  running: boolean;
+  kill_switch: boolean;
+  tick_seconds: number;
+  checkpoint: string | null;
+  completed_items: number;
+  pending_approvals: number;
+  last_event: Record<string, unknown> | null;
+}
+
 export interface WhatsAppStatus {
   state: "not_connected" | "waiting_for_qr" | "connecting" | "connected" | "error" | "simulation";
   detail: string;
@@ -269,6 +279,9 @@ export const api = {
       body: JSON.stringify({ name }),
     }),
   schedules: () => request<{ schedules: Record<string, unknown>[]; scheduler_running: boolean | null }>("/api/schedules"),
+  unattendedStatus: () => request<UnattendedStatus>("/api/unattended"),
+  unattendedStart: () => request<UnattendedStatus & { started?: boolean }>("/api/unattended/start", { method: "POST" }),
+  unattendedStop: () => request<UnattendedStatus>("/api/unattended/stop", { method: "POST" }),
   memory: (q = "", limit = 25) =>
     request<{ records: MemoryRecord[] }>(`/api/memory?q=${encodeURIComponent(q)}&limit=${limit}`),
   writeMemory: (content: string) =>

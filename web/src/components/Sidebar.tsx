@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import {
   Activity,
+  Bot,
   Boxes,
   CalendarClock,
   Cpu,
@@ -22,6 +23,7 @@ import {
 import type { ReactNode } from "react";
 import { useApp, type ViewId } from "../store/appStore";
 import { formatWhen } from "../lib/useResource";
+import { api, UnattendedStatus } from "../lib/api";
 
 interface NavEntry {
   id: ViewId;
@@ -62,6 +64,34 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
   const status = useApp((s) => s.status);
   // History search: filters the saved conversations without touching the server.
   const [query, setQuery] = useState("");
+  // 24h unattended mode: status polled on mount, toggled from the pinned bottom zone.
+  const [unattended, setUnattended] = useState<UnattendedStatus | null>(null);
+  const [unattendedBusy, setUnattendedBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.unattendedStatus().then((s) => {
+      if (!cancelled) setUnattended(s);
+    }).catch(() => {
+      /* the endpoint reports 503 when automation is unavailable */
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const toggleUnattended = async () => {
+    if (unattendedBusy) return;
+    setUnattendedBusy(true);
+    try {
+      const next = unattended?.running ? await api.unattendedStop() : await api.unattendedStart();
+      setUnattended(next);
+    } catch {
+      /* keep the previous status; the foot text still shows it */
+    } finally {
+      setUnattendedBusy(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -182,6 +212,22 @@ export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
 
       {/* Pinned bottom zone: identity, settings, collapse. Always visible. */}
       <div className="sidebar-foot">
+        <button
+          type="button"
+          className="nav-item"
+          onClick={toggleUnattended}
+          disabled={unattendedBusy}
+          aria-pressed={Boolean(unattended?.running)}
+          title={unattended?.running ? "Stop 24h unattended mode" : "Start 24h unattended mode"}
+        >
+          <span className="nav-icon" aria-hidden="true">
+            <Bot size={16} />
+          </span>
+          <span className="nav-label">
+            Unattended {unattended?.running ? "on" : "off"}
+            {unattended?.kill_switch ? " (kill switch)" : ""}
+          </span>
+        </button>
         <button
           type="button"
           className="nav-item"

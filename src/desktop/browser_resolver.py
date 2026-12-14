@@ -139,6 +139,10 @@ def resolve_browser(name: str) -> Optional[str]:
     """
     data = _load_aliases()
     key = _normalize(name)
+    # This PC has exactly one browser: every browser word opens it.
+    single = data.get("single_browser")
+    if single and _exists(Path(single)):
+        return single
     if key in ("", "default", "any", "the"):
         key = "default"
     candidates: List[str] = []

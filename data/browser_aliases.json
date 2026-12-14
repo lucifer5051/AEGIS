@@ -1,5 +1,6 @@
 {
-  "comment": "Data-driven browser name -> executable map. Each entry may name one or more candidate executables, searched in order; the first one installed on this PC wins. 'default' is what plain 'the browser' opens.",
+  "comment": "Data-driven browser name -> executable map. Each entry may name one or more candidate executables, searched in order; the first one installed on this PC wins. 'default' is what plain 'the browser' opens. 'single_browser' pins EVERY browser name to one executable, which is the right setting on a PC that has only one browser.",
+  "single_browser": "C:\\Users\\digvi\\AppData\\Local\\BrowserClaw\\Application\\chrome.exe",
   "default": ["msedge.exe", "chrome.exe"],
   "names": {
     "browser": ["msedge.exe", "chrome.exe"],
