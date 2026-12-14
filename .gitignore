@@ -95,3 +95,9 @@ live_pack_results/
 web/test-results/
 web/playwright-report/
 artifacts/
+
+# Scratch files from live checks
+.tmp_sse.txt
+livepack_gui_console.txt
+loop_example.py
+.tmp_live_check.py

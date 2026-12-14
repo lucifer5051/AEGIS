@@ -423,7 +423,19 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
         """Describe a pending approval from the validated step, never from model text."""
         from src.ui.routes import approval_payload as _describe_approval
 
-        return _describe_approval(_sage_app, a)
+        payload = _describe_approval(_sage_app, a)
+        try:
+            # The chat needs the approval's session so its card survives a reload.
+            if isinstance(payload, dict) and not payload.get("session_id"):
+                sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+                state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+                task_id = payload.get("task_id") or getattr(a, "task_id", None)
+                if state_store is not None and isinstance(task_id, str) and task_id:
+                    task = state_store.get_task(task_id)
+                    payload["session_id"] = getattr(task, "session_id", None)
+        except Exception:
+            logger.debug("Could not resolve the approval's chat session", exc_info=True)
+        return payload
 
     def _record_decision_message(task_id, text: str) -> None:
         """Append the approval outcome to the task's chat so the turn visibly ends."""

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Check, ShieldQuestion, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
 import { useResource, formatClock } from "../lib/useResource";
-import { api, type Brief } from "../lib/api";
+import { api, type Approval, type Brief } from "../lib/api";
 import { Markdown } from "../components/Markdown";
 import { Composer } from "../components/Composer";
 import { ErrorState } from "../components/ui";
@@ -67,17 +67,8 @@ function ToolTrail() {
   );
 }
 
-function PendingApproval() {
-  const liveApproval = useApp((s) => s.liveApproval);
-  const approvals = useApp((s) => s.approvals);
-  const messages = useApp((s) => s.messages);
+function ApprovalCard({ approval }: { approval: Approval }) {
   const decideApproval = useApp((s) => s.decideApproval);
-  // Mid-turn the approval arrives on the stream; after a reload the same task's
-  // pending approval is matched from the list, so the card stays with its turn.
-  const taskId = [...messages].reverse().find((m) => m.task_id)?.task_id ?? null;
-  const approval = liveApproval ?? (taskId ? approvals.find((a) => a.task_id === taskId) : undefined);
-  if (!approval) return null;
-
   return (
     <div className="approval" role="alert">
       <h3>
@@ -124,6 +115,59 @@ function PendingApproval() {
           <X size={15} aria-hidden="true" /> Reject
         </button>
       </div>
+    </div>
+  );
+}
+
+function PendingApproval() {
+  const liveApprovals = useApp((s) => s.liveApprovals);
+  const approvals = useApp((s) => s.approvals);
+  const messages = useApp((s) => s.messages);
+  const sessionId = useApp((s) => s.activeSessionId);
+  const decideApprovals = useApp((s) => s.decideApprovals);
+  // Mid-turn the approvals arrive on the stream; after a reload the pending
+  // approvals of this chat come from the list. A turn can queue several, so
+  // every pending request gets its own card.
+  const taskId = [...messages].reverse().find((m) => m.task_id)?.task_id ?? null;
+  const fromList = approvals.filter(
+    (a) => (sessionId && a.session_id === sessionId) || (taskId && a.task_id === taskId),
+  );
+  const seen = new Set(liveApprovals.map((a) => a.request_id));
+  const pending = [...liveApprovals, ...fromList.filter((a) => !seen.has(a.request_id))];
+  if (!pending.length) return null;
+
+  return (
+    <div className="approval-stack">
+      {pending.length > 1 ? (
+        <div className="approval" role="group" aria-label="All pending approvals">
+          <h3>
+            <ShieldQuestion size={14} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
+            {pending.length} steps are waiting for approval
+          </h3>
+          <p>Nothing runs until you decide. You can approve or reject them one by one, or all at once.</p>
+          <div className="approval-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
+              onClick={() => void decideApprovals(pending.map((a) => a.request_id), "approve")}
+            >
+              <Check size={15} aria-hidden="true" /> Approve all
+            </button>
+            <button
+              type="button"
+              className="btn"
+              style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
+              onClick={() => void decideApprovals(pending.map((a) => a.request_id), "reject")}
+            >
+              <X size={15} aria-hidden="true" /> Reject all
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {pending.map((approval) => (
+        <ApprovalCard approval={approval} key={approval.request_id} />
+      ))}
     </div>
   );
 }

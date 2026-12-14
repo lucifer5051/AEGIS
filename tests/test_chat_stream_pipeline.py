@@ -158,14 +158,24 @@ def test_parts_run_in_order_and_each_result_is_reported(sage):
     assert done.get("parts") == 2
 
 
-def test_approval_stops_before_the_next_part(sage, monkeypatch):
+def test_every_paused_part_gets_its_own_approval(sage, monkeypatch):
     app, client, gateway = sage
-    supervisor = _Supervisor([_result("Step 1 awaits approval.", state="AWAITING_APPROVAL")])
+    supervisor = _Supervisor(
+        [
+            _result("Step 1 awaits approval.", state="AWAITING_APPROVAL", task_id="task-1"),
+            _result("Step 2 awaits approval.", state="AWAITING_APPROVAL", task_id="task-2"),
+        ]
+    )
     app._supervisor = supervisor
     monkeypatch.setattr(
         routes,
         "pending_approval_for_task",
-        lambda app, task_id: {"action": "file_delete", "target": "notes.txt"},
+        lambda app, task_id: {
+            "request_id": f"req-{task_id}",
+            "task_id": task_id,
+            "action": "file_delete",
+            "target": f"{task_id}.txt",
+        },
     )
 
     text = "Create notes.txt with the shopping list. Create plan.md with the week plan."
@@ -173,10 +183,13 @@ def test_approval_stops_before_the_next_part(sage, monkeypatch):
     kinds = [kind for kind, _ in events]
     done = next(payload for kind, payload in events if kind == "done")
 
-    assert len(supervisor.goals) == 1, supervisor.goals
-    assert "approval" in kinds
+    # A pause on one part no longer cancels the parts after it: each paused part
+    # reports its own approval, and the UI gets a card for every one.
+    assert len(supervisor.goals) == 2, supervisor.goals
+    assert kinds.count("approval") == 2
     assert "waiting_approval" in _phases(events)
-    assert "approval" in done
+    assert [a["request_id"] for a in done["approvals"]] == ["req-task-1", "req-task-2"]
+    assert done["approval"]["request_id"] == "req-task-1"
     assert "Waiting for your approval" in done["text"]
 
 

@@ -431,8 +431,9 @@ def _approval_semantics(
         return (f"Save the open document as “{target}”", target or None, True,
                 "Undo by deleting the saved copy.")
     if tool == "windows.new_document":
-        target = str(args.get("title") or args.get("name") or "").strip()
-        return (f"Create a new document called “{target or 'untitled'}”", target or None, True,
+        # The macro opens a blank, unsaved editor buffer and takes no filename:
+        # never claim a name it cannot set.
+        return ("Open a new blank document in the editor", None, True,
                 "Undo by closing the document without saving.")
     if tool == "file_write":
         target = str(args.get("path", "")).strip()

@@ -235,3 +235,23 @@ def test_original_text_is_preserved():
     assert brief.original == text.strip()
     joined = " ".join(part.text for part in brief.parts).lower()
     assert "poem" in joined and "rain" in joined
+
+
+def test_delivering_here_in_chat_needs_no_recipient():
+    # "send it to me here in chat" is local delivery: the content belongs in
+    # the reply, so SAGE must not ask who or where to send it.
+    for text in (
+        "Write a short summary of our last chat and send it to me here in chat.",
+        "Draft the project update and send it to me here in chat.",
+    ):
+        brief = build_brief(text, tool_names=TOOLS)
+        assert not brief.question, (text, brief.question)
+        for part in brief.parts:
+            assert "who or where to send it" not in part.missing, (text, part.missing)
+            assert part.category is not PartCategory.EXTERNAL, text
+
+
+def test_a_real_outward_send_still_asks_its_destination():
+    brief = build_brief("Share the new pricing page.", tool_names=TOOLS)
+    assert brief.question and "who or where" in brief.question.lower()
+    assert any(part.category is PartCategory.EXTERNAL for part in brief.parts)

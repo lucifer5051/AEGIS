@@ -831,6 +831,29 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             return text
         return f"{previous} — {text}"
 
+    #: A filename with an extension inside a request ("notes.txt", "report.docx").
+    _FILE_NAME = re.compile(r"[\w.\-/\\ ]+\.[A-Za-z0-9]{1,8}\b")
+    #: Words that mean the user wants a document app, not a written file.
+    _EDITOR_WORDS = re.compile(
+        r"\b(notepad|editor|word|excel|powerpoint|app|application|programme|program|window)\b",
+        re.IGNORECASE,
+    )
+
+    def _goal_with_file_hint(text: str) -> str:
+        """Steer a create-with-filename request to the file tool, not Notepad.
+
+        ``windows.new_document`` opens a blank, unsaved editor buffer: it cannot
+        take the filename, so a request that names a file must be written with
+        ``file_write`` instead.
+        """
+        named = _FILE_NAME.search(text)
+        if not named or _EDITOR_WORDS.search(text):
+            return text
+        return (
+            f"{text}\n\nWrite the finished content straight to “{named.group(0).strip()}” "
+            "with file_write. Do not open an editor or a blank document."
+        )
+
     def _run_task(text: str, session_id: str) -> Dict[str, Any]:
         """Execute an actionable goal through the real supervisor agent loop."""
         app = get_app()
@@ -847,7 +870,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             except Exception:
                 logger.debug("Could not mirror the chat session for the supervisor", exc_info=True)
         try:
-            result = supervisor.execute_goal(text, actor="web-user", session_id=session_id)
+            result = supervisor.execute_goal(_goal_with_file_hint(text), actor="web-user", session_id=session_id)
         except Exception as exc:
             logger.exception("Goal execution failed")
             return {"ok": False, "error": _redact(str(exc) or type(exc).__name__)}
@@ -1125,6 +1148,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     completed: List[str] = []
                     failures: List[str] = []
                     approval_payload: Optional[Dict[str, Any]] = None
+                    approvals: List[Dict[str, Any]] = []
                     task_ids: List[str] = []
                     limited = actions[:4]
 
@@ -1179,10 +1203,14 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                             )
                         summary = _summarize_task(detail, approval_payload)
                         if approval_payload is not None:
-                            completed.append(summary)
+                            # Every part of the turn gets its own approval card;
+                            # the turn is not stopped at the first one.
+                            approvals.append(approval_payload)
+                            if not completed or completed[-1] != summary:
+                                completed.append(summary)
                             emit("status", {"phase": "waiting_approval", "intent": "actionable_task"})
                             emit("approval", approval_payload)
-                            break
+                            continue
                         if _task_failed(detail):
                             failures.append(_failure_note(summary))
                         else:
@@ -1193,7 +1221,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         return
 
                     answer = ""
-                    if question_parts and approval_payload is None and gateway is not None:
+                    if question_parts and not approvals and gateway is not None:
                         emit("status", {"phase": "answering", "intent": intent})
                         answer = _answer_question_parts(question_parts, gateway, body.model, text)
 
@@ -1212,7 +1240,8 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         extra={
                             "task_id": task_ids[0] if task_ids else None,
                             "task_ids": task_ids,
-                            "approval": approval_payload,
+                            "approval": approvals[0] if approvals else approval_payload,
+                            "approvals": approvals,
                             "parts": len(brief.parts),
                         },
                         model_name="supervisor",

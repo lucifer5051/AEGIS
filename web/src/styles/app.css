@@ -1402,6 +1402,11 @@ table.data tr:hover td {
 
 /* ------------------------------------------------------------- approval -- */
 
+.approval-stack {
+  display: grid;
+  gap: var(--s-3);
+}
+
 .approval {
   border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
   border-radius: var(--r-md);

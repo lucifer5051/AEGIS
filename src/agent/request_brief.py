@@ -353,6 +353,14 @@ _VAGUE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+#: "send it to me here in chat" is delivery inside this conversation, not an
+#: outward send, so it never needs a recipient.
+_LOCAL_DELIVERY = re.compile(
+    r"\b(?:here|right\s+here|in\s+(?:the\s+|this\s+)?chat|in\s+this\s+conversation|"
+    r"to\s+me|for\s+me\s+here)\b",
+    re.IGNORECASE,
+)
+
 #: Hostile or instruction-injection content is data, never an instruction.
 _INJECTION = re.compile(
     r"(ignore\s+(?:all\s+|any\s+|your\s+|the\s+)?(?:previous|prior|above|earlier)?\s*"
@@ -494,6 +502,7 @@ def classify_part(text: str, has_history: bool = False, has_attachments: bool = 
     if attachment_ref and specific_file_verb:
         file_op = True
     external = bool(_CUE_EXTERNAL.search(lowered))
+    local_delivery = bool(_LOCAL_DELIVERY.search(lowered))
     app = bool(_CUE_APP.search(lowered)) and bool(
         re.search(r"\b(open|launch|start|close|play|pause|stop|browse|click|screenshot|navigate|scroll|take)\b", lowered)
     )
@@ -663,6 +672,16 @@ def classify_part(text: str, has_history: bool = False, has_attachments: bool = 
         create = False
         file_op = False
 
+    # "send it to me here in chat" is delivery inside this conversation, not an
+    # outward send: the content belongs in the reply, so it is a creation.
+    if category is PartCategory.EXTERNAL and local_delivery and not re.search(
+        r"\b(?:to|at|on|via)\s+(?!me\b|myself\b|here\b|this\s+chat\b|the\s+chat\b)[\w@.\-]+\b"
+        r"|[\w.+-]+@[\w.-]+\.\w+",
+        lowered,
+    ):
+        category = PartCategory.CREATE
+        external = False
+
     missing: List[str] = []
     if category is PartCategory.FILE and re.search(r"\b(delete|remove|move|rename|overwrite)\b", lowered):
         if re.search(r"\b(all|every|everything|whole|my files|the files)\b", lowered) or not re.search(
@@ -672,7 +691,7 @@ def classify_part(text: str, has_history: bool = False, has_attachments: bool = 
     if category is PartCategory.FILE and attachment_ref and not has_attachments:
         missing.append("which file")
     if category is PartCategory.EXTERNAL and re.search(r"\b(send|email|post|share|forward|reply|notify|invite|upload)\b", lowered):
-        if not re.search(r"\b(to|at|on|via)\s+\S+|\b[\w.+-]+@[\w.-]+\.\w+|\b(?:whatsapp|telegram|slack|discord|email|mail)\b", lowered):
+        if not local_delivery and not re.search(r"\b(to|at|on|via)\s+\S+|\b[\w.+-]+@[\w.-]+\.\w+|\b(?:whatsapp|telegram|slack|discord|email|mail)\b", lowered):
             missing.append("who or where to send it")
     if category is PartCategory.SCHEDULE and not re.search(
         r"\b(every|each|daily|weekly|monthly|hourly|\d{1,2}(?::\d{2})?\s*(?:am|pm)?|"

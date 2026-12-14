@@ -59,8 +59,8 @@ interface AppState {
   errors: Record<string, string>;
   activity: ActivityEvent[];
   approvals: Approval[];
-  /** Approval raised by the current turn, shown inline in the chat. */
-  liveApproval: Approval | null;
+  /** Approvals raised by the current turn, shown inline in the chat — one card each. */
+  liveApprovals: Approval[];
   /** Structured understanding of the current turn, shown above the reply. */
   liveBrief: Brief | null;
   pendingTask: unknown;
@@ -80,6 +80,7 @@ interface AppState {
   send: (text: string, model?: string | null, mode?: "chat" | "task") => Promise<void>;
   stop: () => Promise<void>;
   decideApproval: (requestId: string, decision: "approve" | "reject", reason?: string) => Promise<string | null>;
+  decideApprovals: (requestIds: string[], decision: "approve" | "reject") => Promise<string | null>;
   dismissDraftError: () => void;
 }
 
@@ -124,7 +125,7 @@ export const useApp = create<AppState>((set, get) => ({
   errors: {},
   activity: [],
   approvals: [],
-  liveApproval: null,
+  liveApprovals: [],
   liveBrief: null,
   pendingTask: null,
 
@@ -256,7 +257,13 @@ export const useApp = create<AppState>((set, get) => ({
           },
           onApproval: (approval) => {
             if (runId !== streamRunId) return;
-            set({ liveApproval: approval, phase: "waiting_approval" });
+            set((state) => ({
+              // One card per pending approval: a turn can queue several.
+              liveApprovals: state.liveApprovals.some((a) => a.request_id === approval.request_id)
+                ? state.liveApprovals
+                : [...state.liveApprovals, approval],
+              phase: "waiting_approval",
+            }));
             void get().refreshApprovals();
           },
           onToken: (chunk) => {
@@ -268,14 +275,14 @@ export const useApp = create<AppState>((set, get) => ({
           onDone: (payload) => {
             if (runId !== streamRunId) return;
             const watching = get().activeSessionId === streamSession;
-            const liveApproval = payload.approval ?? null;
+            const liveApprovals = payload.approvals ?? (payload.approval ? [payload.approval] : []);
             const brief = get().liveBrief;
             set({
               streaming: false,
               streamSessionId: null,
               streamText: "",
-              phase: liveApproval ? "waiting_approval" : "",
-              liveApproval,
+              phase: liveApprovals.length ? "waiting_approval" : "",
+              liveApprovals,
               liveBrief: null,
               pendingTask: payload.task ?? null,
               ...(watching
@@ -293,7 +300,7 @@ export const useApp = create<AppState>((set, get) => ({
             });
             void get().refreshSessions();
             void get().refreshStatus();
-            if (liveApproval) void get().refreshApprovals();
+            if (liveApprovals.length) void get().refreshApprovals();
           },
           onError: (message) => {
             if (runId !== streamRunId) return;
@@ -339,13 +346,20 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   decideApproval: async (requestId, decision) => {
+    return get().decideApprovals([requestId], decision);
+  },
+
+  decideApprovals: async (requestIds, decision) => {
     try {
-      const result = decision === "approve" ? await api.approve(requestId) : await api.reject(requestId);
-      set({ liveApproval: null });
+      const results = await api.decideApprovals(requestIds, decision);
+      set((state) => ({
+        liveApprovals: state.liveApprovals.filter((a) => !requestIds.includes(a.request_id)),
+      }));
       await Promise.all([get().refreshApprovals(), get().refreshStatus()]);
       const sessionId = get().activeSessionId;
       if (sessionId) await get().openSession(sessionId);
-      return (result as { message?: string }).message ?? null;
+      const message = (results[results.length - 1] as { message?: string } | undefined)?.message;
+      return message ?? null;
     } catch (error) {
       return errorText(error);
     }

@@ -145,6 +145,7 @@ export interface ModelsResponse {
 export interface Approval {
   request_id: string;
   task_id?: string | null;
+  session_id?: string | null;
   step_id?: string | null;
   action_name?: string;
   target_resource?: string;
@@ -298,6 +299,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
+  decideApprovals: (ids: string[], decision: "approve" | "reject") =>
+    Promise.all(
+      ids.map((id) =>
+        decision === "approve"
+          ? request<Record<string, unknown>>(`/api/approval/${encodeURIComponent(id)}/approve`, {
+              method: "POST",
+              body: "{}",
+            })
+          : request<Record<string, unknown>>(`/api/approval/${encodeURIComponent(id)}/reject`, {
+              method: "POST",
+              body: JSON.stringify({ reason: "" }),
+            }),
+      ),
+    ),
   cancelTask: (id: string) => request<Record<string, unknown>>(`/api/task/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   cancelChat: (sessionId: string) =>
     request<{ status: string }>(`/api/chat/${encodeURIComponent(sessionId)}/cancel`, { method: "POST" }),
@@ -327,7 +342,7 @@ export interface StreamHandlers {
   onSession: (info: { session_id: string; agent_id: string; title: string }) => void;
   onToken: (text: string) => void;
   onStatus: (phase: string, intent?: string) => void;
-  onDone: (payload: { text: string; model?: string; task?: unknown; approval?: Approval | null }) => void;
+  onDone: (payload: { text: string; model?: string; task?: unknown; approval?: Approval | null; approvals?: Approval[] }) => void;
   onApproval?: (approval: Approval) => void;
   onBrief?: (brief: Brief) => void;
   onError: (message: string) => void;
@@ -422,7 +437,7 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
               handlers.onBrief?.(payload as unknown as Brief);
               break;
             case "done":
-              handlers.onDone(payload as { text: string; model?: string; task?: unknown; approval?: Approval | null });
+              handlers.onDone(payload as { text: string; model?: string; task?: unknown; approval?: Approval | null; approvals?: Approval[] });
               return;
             case "error":
               handlers.onError(String(payload.message ?? "Unknown backend error."));
