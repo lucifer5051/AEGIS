@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { useApp, type ViewId } from "./store/appStore";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Inspector } from "./components/Inspector";
+import { SettingsModal } from "./components/SettingsModal";
 import { ChatView } from "./views/ChatView";
 import { AgentsView } from "./views/AgentsView";
 import { SkillsView } from "./views/SkillsView";
@@ -17,9 +18,8 @@ import { CapabilitiesView } from "./views/CapabilitiesView";
 import { ConnectionsView } from "./views/ConnectionsView";
 import { ProposalsView } from "./views/ProposalsView";
 import { SetupView } from "./views/SetupView";
-import { SettingsView } from "./views/SettingsView";
 
-const VIEWS: Record<ViewId, () => ReactElement> = {
+const VIEWS: Partial<Record<Exclude<ViewId, "settings">, () => ReactElement>> = {
   chat: ChatView,
   agents: AgentsView,
   skills: SkillsView,
@@ -33,7 +33,6 @@ const VIEWS: Record<ViewId, () => ReactElement> = {
   connections: ConnectionsView,
   proposals: ProposalsView,
   setup: SetupView,
-  settings: SettingsView,
 };
 
 function viewFromHash(): ViewId {
@@ -53,6 +52,8 @@ export default function App() {
   const streaming = useApp((s) => s.streaming);
   const bootstrap = useApp((s) => s.bootstrap);
   const refreshApprovals = useApp((s) => s.refreshApprovals);
+  // Settings is a modal now; the hash view "settings" keeps deep links working.
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     void bootstrap();
@@ -74,12 +75,20 @@ export default function App() {
     if (window.location.hash !== target) window.history.replaceState(null, "", target);
   }, [view]);
 
-  const Current = VIEWS[view];
+  useEffect(() => {
+    // "#/settings" opens the modal and lands back on chat when it closes.
+    if (view === "settings") {
+      setSettingsOpen(true);
+      setView("chat");
+    }
+  }, [view, setView]);
+
+  const Current = VIEWS[view === "settings" ? "chat" : view] ?? ChatView;
   const showInspector = inspectorOpen;
 
   return (
     <div className="app" data-collapsed={collapsed} data-drawer={drawerOpen ? "open" : "closed"}>
-      <Sidebar />
+      <Sidebar onOpenSettings={() => setSettingsOpen(true)} />
       <button type="button" className="scrim" aria-label="Close navigation" onClick={() => setDrawer(false)} />
       <div className="shell">
         <TopBar />
@@ -96,6 +105,7 @@ export default function App() {
           {showInspector && (activity.length > 0 || approvals.length > 0 || streaming) ? <Inspector /> : null}
         </div>
       </div>
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }

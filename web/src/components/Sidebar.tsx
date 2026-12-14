@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import {
   Activity,
   Boxes,
@@ -30,7 +31,6 @@ interface NavEntry {
 
 const PRIMARY_ITEMS: NavEntry[] = [
   { id: "chat", label: "Chat", icon: <LayoutGrid size={16} /> },
-  { id: "settings", label: "Settings", icon: <Settings size={16} /> },
 ];
 
 const MORE_ITEMS: NavEntry[] = [
@@ -48,7 +48,7 @@ const MORE_ITEMS: NavEntry[] = [
   { id: "setup", label: "Setup", icon: <Gauge size={16} /> },
 ];
 
-export function Sidebar() {
+export function Sidebar({ onOpenSettings }: { onOpenSettings: () => void }) {
   const view = useApp((s) => s.view);
   const setView = useApp((s) => s.setView);
   const collapsed = useApp((s) => s.collapsed);
@@ -60,6 +60,18 @@ export function Sidebar() {
   const openSession = useApp((s) => s.openSession);
   const approvals = useApp((s) => s.approvals);
   const status = useApp((s) => s.status);
+  // History search: filters the saved conversations without touching the server.
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        (s.title || "").toLowerCase().includes(q) ||
+        String(s.last_activity || "").toLowerCase().includes(q),
+    );
+  }, [sessions, query]);
 
   const badgeFor = (id: ViewId) => {
     if (id === "proposals" && approvals.length) return approvals.length;
@@ -85,54 +97,51 @@ export function Sidebar() {
         </button>
       </div>
 
-      <div className="sidebar-section">
-        <span className="nav-group-label">History</span>
-        <div className="session-list">
-          {sessionsLoading && sessions.length === 0 ? (
-            <div className="skeleton skeleton-row" style={{ margin: "8px 12px" }} />
+      <div className="sidebar-scroll">
+        <div className="sidebar-section">
+          <span className="nav-group-label">History</span>
+          {!collapsed ? (
+            <input
+              type="search"
+              className="sidebar-search"
+              placeholder="Search chats…"
+              aria-label="Search chat history"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
           ) : null}
-          {!sessionsLoading && sessions.length === 0 ? (
-            <span style={{ fontSize: "var(--fs-2xs)", color: "var(--faint)", padding: "0 12px" }}>
-              No saved conversations yet.
-            </span>
-          ) : null}
-          {sessions.slice(0, 12).map((session) => (
-            <button
-              type="button"
-              key={session.session_id}
-              className="session-item"
-              data-active={session.session_id === activeSessionId}
-              onClick={() => void openSession(session.session_id)}
-              title={session.title}
-            >
-              <span>{session.title || "Untitled"}</span>
-              <span className="session-meta">{formatWhen(session.last_activity)}</span>
-            </button>
-          ))}
+          <div className="session-list">
+            {sessionsLoading && sessions.length === 0 ? (
+              <div className="skeleton skeleton-row" style={{ margin: "8px 12px" }} />
+            ) : null}
+            {!sessionsLoading && filtered.length === 0 ? (
+              <span style={{ fontSize: "var(--fs-2xs)", color: "var(--faint)", padding: "0 12px" }}>
+                {query ? "No chats match that search." : "No saved conversations yet."}
+              </span>
+            ) : null}
+            {filtered.slice(0, 12).map((session) => (
+              <button
+                type="button"
+                key={session.session_id}
+                className="session-item"
+                data-active={session.session_id === activeSessionId}
+                onClick={() => void openSession(session.session_id)}
+                title={session.title}
+              >
+                <span>{session.title || "Untitled"}</span>
+                <span className="session-meta">{formatWhen(session.last_activity)}</span>
+              </button>
+            ))}
+            {!query && sessions.length > 12 ? (
+              <span style={{ fontSize: "var(--fs-2xs)", color: "var(--faint)", padding: "0 12px" }}>
+                {sessions.length - 12} older chats not shown.
+              </span>
+            ) : null}
+          </div>
         </div>
-      </div>
 
-      <nav className="sidebar-nav" aria-label="Main navigation">
-        {PRIMARY_ITEMS.map((item) => (
-          <button
-            type="button"
-            key={item.id}
-            className="nav-item"
-            aria-current={view === item.id ? "page" : undefined}
-            onClick={() => setView(item.id)}
-            title={item.label}
-          >
-            <span className="nav-icon" aria-hidden="true">
-              {item.icon}
-            </span>
-            <span className="nav-label">{item.label}</span>
-          </button>
-        ))}
-        <details open={MORE_ITEMS.some((m) => m.id === view)}>
-          <summary className="nav-group-label" style={{ cursor: "pointer", listStyle: "none" }}>
-            More {approvals.length ? `(${approvals.length})` : ""}
-          </summary>
-          {MORE_ITEMS.map((item) => (
+        <nav className="sidebar-nav" aria-label="Main navigation">
+          {PRIMARY_ITEMS.map((item) => (
             <button
               type="button"
               key={item.id}
@@ -145,13 +154,46 @@ export function Sidebar() {
                 {item.icon}
               </span>
               <span className="nav-label">{item.label}</span>
-              {badgeFor(item.id) ? <span className="nav-badge">{badgeFor(item.id)}</span> : null}
             </button>
           ))}
-        </details>
-      </nav>
+          <details open={MORE_ITEMS.some((m) => m.id === view)}>
+            <summary className="nav-group-label" style={{ cursor: "pointer", listStyle: "none" }}>
+              More {approvals.length ? `(${approvals.length})` : ""}
+            </summary>
+            {MORE_ITEMS.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                className="nav-item"
+                aria-current={view === item.id ? "page" : undefined}
+                onClick={() => setView(item.id)}
+                title={item.label}
+              >
+                <span className="nav-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span className="nav-label">{item.label}</span>
+                {badgeFor(item.id) ? <span className="nav-badge">{badgeFor(item.id)}</span> : null}
+              </button>
+            ))}
+          </details>
+        </nav>
+      </div>
 
+      {/* Pinned bottom zone: identity, settings, collapse. Always visible. */}
       <div className="sidebar-foot">
+        <button
+          type="button"
+          className="nav-item"
+          onClick={onOpenSettings}
+          aria-haspopup="dialog"
+          title="Settings"
+        >
+          <span className="nav-icon" aria-hidden="true">
+            <Settings size={16} />
+          </span>
+          <span className="nav-label">Settings</span>
+        </button>
         <div className="sidebar-foot-text">
           <span>{status?.active_model && status.active_model !== "unavailable" ? status.active_model : "no model"}</span>
           <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
