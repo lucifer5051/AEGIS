@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -779,6 +780,45 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             model_id=model if model and model not in aliases else None,
         )
 
+    # Follow-up detection: a short correction such as "i said play not just open
+    # it" only makes sense against the previous request. Planning such a message
+    # on its own produces a bogus new goal (e.g. creating "untitled").
+    _FOLLOWUP_MAX_WORDS = 12
+    _FOLLOWUP_CUES = re.compile(
+        r"^(no|not|nope|yes|yeah|yep|i said|like i said|that's not|thats not|i meant|"
+        r"instead|actually|again|also|and |then |too |just |only |plus )",
+        re.IGNORECASE,
+    )
+
+    def _is_followup(text: str, history: List[Any]) -> bool:
+        if len(text.split()) > _FOLLOWUP_MAX_WORDS:
+            return False
+        if _FOLLOWUP_CUES.match(text):
+            return True
+        # Pronoun-only references ("play it", "open that") need prior context too.
+        lowered = text.lower().strip()
+        if len(lowered.split()) <= 6 and re.search(r"\b(it|that|them|this|those|there)\b", lowered):
+            return any(str(getattr(m, "role", "") or "") == "user" for m in history)
+        return False
+
+    def _resolve_followup(text: str, session_id: str) -> str:
+        """Rewrite a short follow-up against the previous user request.
+
+        If no earlier user request exists, return the message unchanged.
+        """
+        try:
+            history = _registry().get_session_history(session_id, limit=20) or []
+        except Exception:
+            logger.debug("Could not read session history for follow-up", exc_info=True)
+            return text
+        previous = next(
+            (str(m.content or "") for m in reversed(history) if str(getattr(m, "role", "") or "") == "user"),
+            "",
+        )
+        if not previous or previous.strip() == text.strip():
+            return text
+        return f"{previous} — {text}"
+
     def _run_task(text: str, session_id: str) -> Dict[str, Any]:
         """Execute an actionable goal through the real supervisor agent loop."""
         app = get_app()
@@ -841,7 +881,15 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 try:
                     if use_task:
                         emit("status", {"phase": "executing", "intent": intent})
-                        detail = _run_task(text, session_id)
+                        goal_text = text
+                        try:
+                            history = _registry().get_session_history(session_id, limit=20) or []
+                            if _is_followup(text, history):
+                                goal_text = _resolve_followup(text, session_id)
+                                emit("status", {"phase": "executing", "intent": intent, "followup_of": goal_text})
+                        except Exception:
+                            logger.debug("Follow-up resolution failed; using the message as given", exc_info=True)
+                        detail = _run_task(goal_text, session_id)
                         if cancel.is_set():
                             emit("error", {"message": "Stopped."})
                             return

@@ -84,11 +84,19 @@ export function EmptyState({
   );
 }
 
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorState({
+  message,
+  onRetry,
+  title,
+}: {
+  message: string;
+  onRetry?: () => void;
+  title?: string;
+}) {
   return (
     <div className="state" data-tone="error" role="alert">
       <AlertTriangle size={18} aria-hidden="true" />
-      <h3>The backend did not answer</h3>
+      <h3>{title || "The backend did not answer"}</h3>
       <p>{message}</p>
       {onRetry ? (
         <div className="state-actions">

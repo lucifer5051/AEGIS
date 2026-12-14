@@ -70,7 +70,13 @@ export function ConnectionsView() {
         report — it never shows a connected state that is not real.
       </ViewHead>
 
-      {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
+      {error ? (
+        <ErrorState
+          title={status ? "WhatsApp reported a problem" : "The backend did not answer"}
+          message={error}
+          onRetry={() => void load()}
+        />
+      ) : null}
       {!status && !error ? <Loading label="Reading bridge state…" /> : null}
 
       {status ? (

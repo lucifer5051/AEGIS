@@ -116,8 +116,7 @@ kbd {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
+  overflow: hidden;
   background: var(--bg-sunken);
   border-right: 1px solid var(--border);
 }
@@ -301,7 +300,8 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 30vh;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
 }

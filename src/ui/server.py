@@ -473,6 +473,21 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 return rec, task_state
 
             rec, task_state = await asyncio.to_thread(_do_approve)
+
+            def _task_failure_reason() -> str:
+                try:
+                    st = getattr(_sage_app, "_state_store", None)
+                    if st is None or not isinstance(rec.task_id, str) or not rec.task_id:
+                        return ""
+                    task = st.get_task(rec.task_id)
+                    return str(getattr(task, "error_summary", "") or "").strip()
+                except Exception:
+                    logger.debug("Could not read the failure reason for %s", rec.task_id, exc_info=True)
+                    return ""
+
+            failure_reason = ""
+            if task_state == "FAILED":
+                failure_reason = await asyncio.to_thread(_task_failure_reason)
             bus = get_event_bus()
             bus.emit(
                 EventType.APPROVAL_GRANTED,
@@ -489,7 +504,13 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
             elif task_state == "AWAITING_APPROVAL":
                 outcome = "Approved. The next step also needs your approval — see the new card."
             elif task_state == "FAILED":
-                outcome = "Approved, but the task then failed. Open the task for the reason."
+                if failure_reason:
+                    outcome = f"Approved, but the task then failed: {failure_reason}"
+                else:
+                    outcome = (
+                        "Approved, but the task then failed. The failure reason was not recorded; "
+                        "check the backend log for details."
+                    )
             else:
                 outcome = f"Approved. The task is now {task_state}."
             await asyncio.to_thread(_record_decision_message, rec.task_id, outcome)
