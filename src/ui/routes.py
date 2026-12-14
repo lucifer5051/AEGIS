@@ -1127,6 +1127,30 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     approval_payload: Optional[Dict[str, Any]] = None
                     task_ids: List[str] = []
                     limited = actions[:4]
+
+                    # A creation part with no file or send target is content for
+                    # the chat, not a supervisor goal; the model writes it here.
+                    content_parts = [
+                        p for p in limited
+                        if p.category is PartCategory.CREATE and not re.search(
+                            r"\b(file|save|export|path|folder|\."
+                            r"(?:md|txt|csv|json|html|py|js|ts|docx?|xlsx?|pptx?|pdf))\b",
+                            (p.goal or p.text).lower(),
+                        )
+                    ]
+                    if len(content_parts) == len(limited) and content_parts and gateway is not None:
+                        emit("status", {"phase": "answering", "intent": intent})
+                        answer = _answer_question_parts(content_parts, gateway, body.model, text)
+                        _record_and_finish(
+                            answer or "I drafted that, but the model returned nothing. Ask me again.",
+                            session_id=session_id,
+                            emit=emit,
+                            reg=reg,
+                            brief=brief,
+                            model_name=model_used,
+                        )
+                        return
+
                     for index, part in enumerate(limited):
                         if cancel.is_set():
                             break

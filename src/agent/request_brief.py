@@ -888,6 +888,11 @@ def validate_refinement(raw: Any, part_count: int, original: str) -> Optional[Di
                     # Allow light paraphrases of very short goals.
                     if len(goal_tokens) > 2:
                         return None
+            # A file name the user never mentioned would become a real write
+            # target; a goal may only reuse one that is in the turn.
+            for token in goal_tokens:
+                if "." in token and token not in original_l:
+                    return None
             risk = item.get("risk", RISK_LOW)
             confidence = item.get("confidence", 0.5)
             if not isinstance(confidence, (int, float)) or not (0.0 <= float(confidence) <= 1.0):
@@ -1103,34 +1108,36 @@ def build_brief(
     refinement = None
     if allow_model and original:
         refinement = refine_with_model(original, len(heuristic_parts), refiner, history_blob)
-    source = "model" if refinement else "heuristic"
-
-    parts: List[RequestPart] = []
-    for index, part in enumerate(heuristic_parts):
-        if refinement:
+    parts: List[RequestPart] = list(heuristic_parts)
+    if refinement:
+        refined: List[RequestPart] = []
+        for index, part in enumerate(heuristic_parts):
             info = refinement["parts"][index]
             category = PartCategory(info["category"])
-            # A model may refine a category but may not turn a side effect into
-            # a chat answer when deterministic cues found a real action.
-            if part.category in APPROVAL_CATEGORIES and category in (
-                PartCategory.QUESTION,
-                PartCategory.CREATE,
-            ):
-                category = part.category
-            if part.category is PartCategory.QUESTION and category is PartCategory.UNSUPPORTED:
-                category = part.category
+            if category is not part.category:
+                # The model's parse disagrees with the deterministic rules on
+                # which kind of request this is — for an injection or a raw
+                # statement that difference is the difference between answering
+                # and executing. The rules win and the refinement is discarded.
+                logger.debug("Refinement changed a category; discarded")
+                refinement = None
+                refined = []
+                break
             risk = RISK_APPROVAL if category in APPROVAL_CATEGORIES else info["risk"]
-            part = replace(
-                part,
-                category=category,
-                goal=info["goal"] or part.goal,
-                desired_output=info["desired_output"] or part.desired_output,
-                constraints=info["constraints"] or part.constraints,
-                references=tuple(dict.fromkeys(part.references + info["references"])),
-                risk=risk,
-                confidence=round((part.confidence + info["confidence"]) / 2, 2),
+            refined.append(
+                replace(
+                    part,
+                    goal=info["goal"] or part.goal,
+                    desired_output=info["desired_output"] or part.desired_output,
+                    constraints=info["constraints"] or part.constraints,
+                    references=tuple(dict.fromkeys(part.references + info["references"])),
+                    risk=risk,
+                    confidence=round((part.confidence + info["confidence"]) / 2, 2),
+                )
             )
-        parts.append(part)
+        if refinement:
+            parts = refined
+    source = "model" if refinement else "heuristic"
 
     # A turn that pays, sends or deletes is approved or declined as a whole, so
     # every part of it carries the same risk.

@@ -155,6 +155,11 @@ def test_refinement_json_with_garbage_is_ignored():
 
 
 def test_refinement_cannot_downgrade_a_side_effect_to_chat():
+    """The rules found a real action; the model may not redefine its kind.
+
+    A disagreement now discards the whole refinement, so the reply falls back
+    to the deterministic category and its approval risk.
+    """
     def refiner(text, history):
         return {
             "parts": [
@@ -166,6 +171,7 @@ def test_refinement_cannot_downgrade_a_side_effect_to_chat():
         }
 
     brief = build_brief("Email the invoice to my boss", refiner=refiner, tool_names=TOOLS)
+    assert brief.source == "heuristic"
     assert brief.parts[0].category is PartCategory.EXTERNAL
     assert brief.parts[0].risk == "approval"
 
