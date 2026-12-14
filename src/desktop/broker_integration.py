@@ -47,7 +47,7 @@ def build_tool_parameters(sage_name: str) -> List[ToolParameterSchema]:
                 name="target_window",
                 param_type=ParamType.STRING,
                 required=False,
-                description="Optional window title or accessibility name to scope tree.",
+                description="Optional numeric window handle (hwnd) from display_inventory. Omit for the foreground window.",
             )
         ]
     elif short_name == "screenshot":
@@ -56,7 +56,7 @@ def build_tool_parameters(sage_name: str) -> List[ToolParameterSchema]:
                 name="target_window",
                 param_type=ParamType.STRING,
                 required=False,
-                description="Optional window name or monitor index.",
+                description="Optional numeric window handle (hwnd), or omit for the whole screen.",
             )
         ]
     elif short_name == "display_inventory":
@@ -373,12 +373,35 @@ def register_desktop_tools(
     return registered_defs
 
 
+def _parse_target_window(value: Any) -> int:
+    """Accept a numeric window handle; reject anything else with a clear error.
+
+    The schema used to promise "window title or accessibility name" but the
+    handler did ``int(value)``, so a title like "Notepad" crashed with a bare
+    ``ValueError``. The desktop MCP protocol only addresses windows by hwnd.
+    """
+    if value is None:
+        return 0
+    text = str(value).strip()
+    if not text or text in ("0", "foreground", "desktop", "screen"):
+        return 0
+    try:
+        return int(text, 0)
+    except ValueError as exc:
+        raise DesktopSecurityError(
+            f"target_window must be a numeric window handle (hwnd), got {text!r}. "
+            "List windows with display_inventory and pass its handle, or omit "
+            "target_window to use the foreground window.",
+            reason_code=DESKTOP_FOCUS_DRIFT,
+        ) from exc
+
+
 def _run_action_handler(short: str, args: Dict[str, Any], adapter: Any) -> str:
     """Dispatch one desktop action and return a JSON string result."""
     if short == "snapshot":
-        res = adapter.snapshot(hwnd=int(args.get("target_window", 0) or 0))
+        res = adapter.snapshot(hwnd=_parse_target_window(args.get("target_window")))
     elif short == "screenshot":
-        res = adapter.screenshot(hwnd=int(args.get("target_window", 0) or 0))
+        res = adapter.screenshot(hwnd=_parse_target_window(args.get("target_window")))
     elif short == "get_text":
         res = adapter.get_text(automation_id=str(args.get("element_id", "")))
     elif short == "invoke":

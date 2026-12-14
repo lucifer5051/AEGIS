@@ -52,6 +52,11 @@ DEFAULT_ALLOWED_APPLICATIONS: List[str] = [
     "mspaint.exe",
     "msedge.exe",
     "chrome.exe",
+    "brave.exe",
+    "firefox.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "pio.exe",
     "spotify.exe",
     "antigravity.exe",
     "explorer.exe",
@@ -82,24 +87,6 @@ DEFAULT_ALLOWED_SHORTCUTS: List[str] = [
 
 DEFAULT_APPLICATION_ALIASES: Dict[str, str] = {
     "notepad": "notepad.exe",
-    "chrome": "chrome.exe",
-    "google chrome": "chrome.exe",
-    "edge": "msedge.exe",
-    "edge.exe": "msedge.exe",
-    "microsoft edge": "msedge.exe",
-    "msedge": "msedge.exe",
-    # The owner-facing default browser. Chrome keeps its alias because
-    # chrome.exe is allowlisted; Brave does not (brave.exe is not).
-    "browser": "msedge.exe",
-    "web browser": "msedge.exe",
-    "default browser": "msedge.exe",
-    "internet": "msedge.exe",
-    # Common typos and phrasings the model is likely to emit. Unknown names fail
-    # closed with the allowlist message; only the .exe names in
-    # allowed_applications can ever be launched.
-    "broswser": "msedge.exe",
-    "browser app": "msedge.exe",
-    "the browser": "msedge.exe",
     "file explorer": "explorer.exe",
     "explorer": "explorer.exe",
     "settings": "systemsettings.exe",

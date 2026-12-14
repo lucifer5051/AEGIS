@@ -279,6 +279,12 @@ class WindowsDesktopToolPolicy:
             for k, v in getattr(config, "application_aliases", {}).items()
             if k.strip() and v.strip()
         }
+        # Browser names resolve through the data-driven resolver instead of a
+        # hardcoded alias table, so Chrome/Neo/Brave open the browser the user
+        # named — as long as its exe is allowlisted and installed.
+        from src.desktop.browser_resolver import resolve_browser
+
+        self._resolve_browser = resolve_browser
         self._allowed_shortcuts_norm: Set[str] = {
             self._normalize_shortcut(s) for s in config.allowed_shortcuts if s.strip()
         }
@@ -530,12 +536,31 @@ class WindowsDesktopToolPolicy:
         if alias_key in self._app_aliases:
             base_name = self._app_aliases[alias_key]
         else:
-            base_name = Path(cleaned).name.lower()
+            resolved = self._resolve_browser(alias_key)
+            if resolved:
+                base_name = Path(resolved).name.lower()
+            else:
+                from src.desktop.browser_resolver import installed_browsers, known_browser_names
+
+                if alias_key in known_browser_names():
+                    raise DesktopSecurityError(
+                        f"'{cleaned}' is not installed on this PC. Browsers actually "
+                        f"installed: {', '.join(installed_browsers()) or 'none found'}.",
+                        reason_code=DESKTOP_FOREGROUND_DENIED,
+                    )
+                base_name = Path(cleaned).name.lower()
 
         if base_name not in self._allowed_apps_norm:
+            from src.desktop.browser_resolver import installed_browsers
+
             raise DesktopSecurityError(
                 f"Application '{base_name}' is not in the permitted application allowlist: "
-                f"{sorted(list(self._allowed_apps_norm))}",
+                f"{sorted(list(self._allowed_apps_norm))}."
+                + (
+                    f" Browsers actually installed on this PC: {', '.join(installed_browsers())}."
+                    if installed_browsers()
+                    else ""
+                ),
                 reason_code=DESKTOP_FOREGROUND_DENIED,
             )
 

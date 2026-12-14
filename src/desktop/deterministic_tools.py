@@ -58,6 +58,13 @@ OPEN_EXTENSIONS: Tuple[str, ...] = (".html", ".htm", ".txt", ".md", ".pdf", ".pn
 # Only these foreground processes may be driven by the save macro.
 EDITOR_PROCESSES: frozenset = frozenset({"notepad.exe"})
 
+def _open_app_choices() -> frozenset:
+    """Apps the ``open`` tool accepts: notepad plus every known browser name."""
+    from src.desktop.browser_resolver import known_browser_names
+
+    return frozenset({"browser", "notepad", *known_browser_names()})
+
+
 OPEN_APP_EXECUTABLES: Dict[str, str] = {
     "browser": "msedge.exe",
     "notepad": "notepad.exe",
@@ -332,12 +339,20 @@ class DeterministicDesktopTools:
             )
 
         app_key = (app or "browser").strip().lower()
-        executable = OPEN_APP_EXECUTABLES.get(app_key)
-        if executable is None:
-            raise DesktopSecurityError(
-                "Unsupported application for opening local files.",
-                reason_code=DESKTOP_EXTENSION_DENIED,
-            )
+        if app_key == "notepad":
+            executable = "notepad.exe"
+        else:
+            from src.desktop.browser_resolver import installed_browsers, resolve_browser
+
+            configured = self._policy.browser_executable
+            resolved = configured or resolve_browser(app_key)
+            if not resolved:
+                raise DesktopSecurityError(
+                    f"'{app_key}' is not an installed browser for opening local files. "
+                    f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
+                    reason_code=DESKTOP_EXTENSION_DENIED,
+                )
+            executable = Path(resolved).name.lower()
         # Fail closed unless the executable is on the desktop allowlist.
         executable = self._policy.validate_application_launch(executable)
 
@@ -380,12 +395,21 @@ class DeterministicDesktopTools:
         if configured:
             executable = configured
         else:
-            executable = OPEN_APP_EXECUTABLES.get(app_key) or self._policy.app_aliases.get(app_key)
+            # Resolve the browser the user named through the data-driven map;
+            # an unknown or not-installed name fails closed with the list of
+            # browsers that ARE installed.
+            from src.desktop.browser_resolver import resolve_browser
+
+            executable = resolve_browser(app_key)
             if not executable:
+                from src.desktop.browser_resolver import installed_browsers
+
                 raise DesktopSecurityError(
-                    f"No browser is configured for '{app_key}'.",
+                    f"'{app_key}' is not an installed browser on this PC. "
+                    f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
                     reason_code=DESKTOP_EXTENSION_DENIED,
                 )
+            executable = Path(executable).name.lower()
         # Fail closed: the browser must be on the desktop allowlist.
         executable = self._policy.validate_application_launch(executable)
 
@@ -442,7 +466,10 @@ def describe_open_preview(arguments: Dict[str, Any]) -> str:
     app = str(arguments.get("app", "browser") or "browser").strip().lower()
     if _is_web_url(path):
         return f"Open the web page {path} in the browser. Nothing on the page is clicked or typed."
-    executable = OPEN_APP_EXECUTABLES.get(app, "unsupported application")
+    from src.desktop.browser_resolver import resolve_browser
+
+    resolved = resolve_browser(app)
+    executable = Path(resolved).name if resolved else "its default application"
     return f"Open local file: {path} using {app} ({executable})"
 
 
@@ -515,7 +542,7 @@ def build_tool_definitions(
                 param_type=ParamType.STRING,
                 required=False,
                 description="Application to open the file with.",
-                allowed_values=frozenset(OPEN_APP_EXECUTABLES),
+                allowed_values=_open_app_choices(),
             ),
         ],
         scope=scope,

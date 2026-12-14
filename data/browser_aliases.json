@@ -1,0 +1,28 @@
+{
+  "comment": "Data-driven browser name -> executable map. Each entry may name one or more candidate executables, searched in order; the first one installed on this PC wins. 'default' is what plain 'the browser' opens.",
+  "default": ["msedge.exe", "chrome.exe"],
+  "names": {
+    "browser": ["msedge.exe", "chrome.exe"],
+    "web browser": ["msedge.exe", "chrome.exe"],
+    "default browser": ["msedge.exe", "chrome.exe"],
+    "the browser": ["msedge.exe", "chrome.exe"],
+    "internet": ["msedge.exe", "chrome.exe"],
+    "broswser": ["msedge.exe", "chrome.exe"],
+    "browser app": ["msedge.exe", "chrome.exe"],
+    "chrome": ["chrome.exe"],
+    "google chrome": ["chrome.exe"],
+    "googlechrome": ["chrome.exe"],
+    "edge": ["msedge.exe"],
+    "microsoft edge": ["msedge.exe"],
+    "msedge": ["msedge.exe"],
+    "brave": ["brave.exe"],
+    "firefox": ["firefox.exe"],
+    "opera": ["opera.exe"],
+    "vivaldi": ["vivaldi.exe"],
+    "browseros": ["chrome.exe"],
+    "browseros neo": ["chrome.exe"],
+    "neo": ["chrome.exe"],
+    "neo os": ["chrome.exe"],
+    "pio": ["pio.exe"]
+  }
+}

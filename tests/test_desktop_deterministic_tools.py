@@ -305,14 +305,26 @@ def test_open_local_file_routes_urls_to_the_browser(tmp_path: Path):
     assert calls == [(r"C:\Program Files\Edge\msedge.exe", "https://www.youtube.com")]
 
 
-def test_browser_names_resolve_to_an_allowlisted_executable(tmp_path: Path):
-    _, policy = _make_tools(tmp_path, _FakeNotepad(), allowed_apps=["notepad.exe", "msedge.exe", "chrome.exe"])
+def test_browser_names_resolve_to_the_browser_the_user_named(tmp_path: Path):
+    from src.desktop.browser_resolver import resolve_browser
 
+    _, policy = _make_tools(
+        tmp_path,
+        _FakeNotepad(),
+        allowed_apps=["notepad.exe", "msedge.exe", "chrome.exe"],
+    )
+
+    # Generic words open the default browser (Edge first in the alias map)...
     assert policy.validate_application_launch("browser") == "msedge.exe"
     assert policy.validate_application_launch("broswser") == "msedge.exe"
+    # ...but a named browser opens THAT browser, never a silent substitute.
     assert policy.validate_application_launch("Chrome") == "chrome.exe"
-    with pytest.raises(DesktopSecurityError):
-        policy.validate_application_launch("browseros")
+    if resolve_browser("chrome"):
+        assert policy.validate_application_launch("neo") == "chrome.exe"
+        assert policy.validate_application_launch("browseros") == "chrome.exe"
+    # An unknown name fails closed and names what is actually installed.
+    with pytest.raises(DesktopSecurityError, match="not in the permitted application allowlist"):
+        policy.validate_application_launch("notabrowser")
 
 
 def test_missing_browser_reports_the_configured_name(tmp_path: Path):
