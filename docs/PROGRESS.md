@@ -174,3 +174,13 @@ yt-dlp output.
    "Waiting for your approval." instead of a misleading policy denial.
    Tests: test_planner_argument_grounding.py (6), test_generate_file_types.py
    (10, docx/xlsx/pptx/pdf/csv/md + unsupported type) — 16 passed.
+
+10. **Item 2 — browsers all open neo.** `data/browser_aliases.json` points
+    every browser word (chrome, edge, firefox, brave, opera, misspellings,
+    vague words) at neo's own `%LOCALAPPDATA%\BrowserClaw\Application\chrome.exe`;
+    the resolver fallback and `_browser_launch_target` name that path in the
+    error when neo is missing and never start another browser; the policy
+    always allows neo's exe even with a custom allowlist; `open_web_page`
+    reports the exe actually started. Tests: test_browser_resolution.py (16),
+    test_desktop_deterministic_tools.py (24) — 40 passed. Verified on this PC:
+    every word above resolves to the installed neo.

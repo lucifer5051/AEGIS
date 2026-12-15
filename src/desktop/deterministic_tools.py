@@ -193,42 +193,39 @@ class DeterministicDesktopTools:
         return _read_foreground(self._client, self._policy, self._foreground_observer)
 
     def _browser_launch_target(self, app_key: str) -> Tuple[str, Optional[str]]:
-        """Resolve the browser word to ``(exe name, exact install path)``.
+        """Resolve any browser word to ``(exe name, exact install path)``.
 
-        A vague word ("browser") follows the configured browser, or the first
-        installed entry of the alias map's default list. A named browser follows
-        its own alias entry only, so "edge" never opens neo and "neo" never
-        opens Google Chrome; when it is not installed the error names the
-        browsers that are.
+        SAGE opens one browser only: BrowserOS neo. The Settings
+        ``browser_executable`` path wins when set; otherwise the alias map
+        resolves every browser word — vague, named or misspelled — to neo's own
+        ``chrome.exe``. When neo is installed nowhere the error names the path
+        it expected, and no other browser is started.
         """
         from src.desktop.browser_resolver import (
-            default_browser_name,
-            installed_browsers,
             is_generic_browser_word,
+            known_browser_names,
+            neo_path,
             resolve_browser,
         )
 
         key = (app_key or "browser").strip().lower()
-        if is_generic_browser_word(key):
-            configured = (self._policy.browser_executable or "").strip()
-            if configured:
-                return Path(configured).name.lower(), configured
-            name = default_browser_name()
-            if name:
-                return name, None
-            raise DesktopSecurityError(
-                f"No web browser is installed for '{key}'. "
-                f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
-                reason_code=DESKTOP_EXTENSION_DENIED,
-            )
+        configured = (self._policy.browser_executable or "").strip()
+        if configured:
+            return Path(configured).name.lower(), configured
         path = resolve_browser(key)
-        if not path:
+        if path:
+            return Path(path).name.lower(), path
+        if is_generic_browser_word(key) or key in known_browser_names():
             raise DesktopSecurityError(
-                f"'{key}' is not an installed browser on this PC. "
-                f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
+                f"BrowserOS neo was not found at {neo_path()}. Install neo there, or "
+                "set browser_executable in desktop_config.json to its chrome.exe; "
+                "SAGE opens no other browser.",
                 reason_code=DESKTOP_EXTENSION_DENIED,
             )
-        return Path(path).name.lower(), path
+        raise DesktopSecurityError(
+            f"'{key}' is not a browser SAGE opens. SAGE opens BrowserOS neo only.",
+            reason_code=DESKTOP_EXTENSION_DENIED,
+        )
 
     def _wait_for_title(
         self,
@@ -444,7 +441,8 @@ class DeterministicDesktopTools:
 
         # An already-running browser opens the page in a tab and reuses its window,
         # so there is no new window to wait for; the launch itself is the result.
-        return {"url": url, "browser": executable, "launched": True}
+        # Report the exe that was actually started, not the word the model used.
+        return {"url": url, "browser": Path(resolved).name.lower(), "launched": True}
 
     def _wait_for_launched_window(self, executable: str) -> Tuple[str, str]:
         expected = (executable or "").strip().lower()

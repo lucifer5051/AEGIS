@@ -1,18 +1,19 @@
 """Resolve a browser name the user or the model names to an installed exe.
 
-The old behaviour hardcoded every browser word to ``msedge.exe``, so asking
-for Chrome opened Edge and an unknown name ("Neo", "Pio") hard-failed with no
-hint. Resolution is data-driven from ``data/browser_aliases.json``:
+SAGE opens exactly one browser: BrowserOS neo. Resolution is data-driven from
+``data/browser_aliases.json``, where every browser word — vague ("browser"),
+named ("Chrome", "Edge", "Firefox", "Brave") or a misspelling — points at
+neo's own ``chrome.exe`` under ``%LOCALAPPDATA%\\BrowserClaw``:
 
-1. vague words ("browser", "the internet") mean the user's own browser and are
-   resolved from the ``default`` list, never from a named entry;
-2. any other word is matched to its own entry only — Chrome is Chrome, neo is
-   neo's own ``chrome.exe`` under ``%LOCALAPPDATA%\\BrowserClaw``;
+1. vague words mean "the browser SAGE opens" and are resolved from the
+   ``default`` list;
+2. any other word is matched to its own entry; every entry is neo, so a named
+   browser is never a silent substitute for another browser — it *is* neo;
 3. a candidate may be an exe name (PATH, App Paths, vendor install dirs) or a
-   full path with environment variables, so two Chromium builds that share the
-   file name ``chrome.exe`` are never confused;
-4. no silent fallback: a browser that is not installed returns ``None`` and the
-   caller must report which browsers *are* installed.
+   full path with environment variables;
+4. no silent fallback: when neo is not installed every browser word returns
+   ``None`` and the caller reports the path it expected, so the user can point
+   ``browser_executable`` at it. No other browser is ever started.
 """
 
 from __future__ import annotations
@@ -55,14 +56,23 @@ _VAGUE = ("", "default", "any", "the", "it")
 _CACHE: Optional[Dict[str, Any]] = None
 
 
+#: Where BrowserOS neo installs its own Chromium; the only browser SAGE opens.
+_NEO_ALIAS = r"%LOCALAPPDATA%\BrowserClaw\Application\chrome.exe"
+
+
+def neo_path() -> str:
+    """Full path where BrowserOS neo is expected, whether or not it is installed."""
+    return os.path.expandvars(_NEO_ALIAS)
+
+
 def _load_aliases() -> Dict[str, Any]:
     global _CACHE
     if _CACHE is None:
         try:
             _CACHE = json.loads(ALIAS_FILE.read_text(encoding="utf-8"))
         except Exception:
-            logger.warning("browser_aliases.json unreadable; falling back to defaults")
-            _CACHE = {"default": ["msedge.exe", "chrome.exe"], "names": {}, "generic": []}
+            logger.warning("browser_aliases.json unreadable; falling back to neo only")
+            _CACHE = {"default": [_NEO_ALIAS], "names": {}, "generic": []}
     return _CACHE
 
 

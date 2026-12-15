@@ -1,9 +1,13 @@
-"""A named browser opens that browser and nothing else (SAGE testing item 2).
+"""Every browser word opens BrowserOS neo and nothing else (SAGE fix item 2).
 
-The regression these cover: the alias map once pinned every browser word to one
-executable, so "edge", "firefox" and "brave" all opened neo's ``chrome.exe``.
-Resolution is exercised against a fake alias file so the assertions do not
-depend on which browsers this machine happens to have installed.
+The regression these cover: there was a time when each browser word resolved to
+its own install, so "chrome" launched Google Chrome and an unknown name
+hard-failed. SAGE opens exactly one browser — neo's own ``chrome.exe`` — so
+every word (vague, named or misspelled) must resolve to it, a custom
+``browser_executable`` wins, and a missing neo reports the path it expected
+instead of silently starting another browser. Resolution is exercised against a
+fake alias file so the assertions do not depend on which browsers this machine
+happens to have installed.
 """
 
 from __future__ import annotations
@@ -34,26 +38,31 @@ def _touch(path: Path) -> Path:
 
 @pytest.fixture()
 def fake_browsers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Path]:
-    """Point the alias map at fake installs that all end in chrome.exe."""
+    """Fake installs: a real Google Chrome and Edge exist, and neo too."""
     google = _touch(tmp_path / "Program Files" / "Google" / "Chrome" / "Application" / "chrome.exe")
     neo = _touch(tmp_path / "Local" / "BrowserClaw" / "Application" / "chrome.exe")
     edge = _touch(tmp_path / "Edge" / "msedge.exe")
-    brave = _touch(tmp_path / "Brave" / "brave.exe")
 
     alias_file = tmp_path / "browser_aliases.json"
     alias_file.write_text(
         json.dumps(
             {
                 "generic": ["browser", "the browser", "web browser", "internet", "the internet"],
-                "default": [str(edge)],
+                "default": [str(neo)],
                 "names": {
-                    "chrome": [str(google)],
-                    "google chrome": [str(google)],
+                    "chrome": [str(neo)],
+                    "google chrome": [str(neo)],
+                    "chorme": [str(neo)],
                     "neo": [str(neo)],
                     "browseros": [str(neo)],
-                    "edge": [str(edge)],
-                    "brave": [str(brave)],
-                    "firefox": ["firefox.exe"],
+                    "edge": [str(neo)],
+                    "msedge": [str(neo)],
+                    "brave": [str(neo)],
+                    "firefox": [str(neo)],
+                    "mozilla firefox": [str(neo)],
+                    "opera": [str(neo)],
+                    "vivaldi": [str(neo)],
+                    "pio": [str(neo)],
                 },
             }
         ),
@@ -61,7 +70,7 @@ def fake_browsers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, 
     )
     monkeypatch.setattr(resolver_mod, "ALIAS_FILE", alias_file)
     monkeypatch.setattr(resolver_mod, "_CACHE", None)
-    return {"google": google, "neo": neo, "edge": edge, "brave": brave}
+    return {"google": google, "neo": neo, "edge": edge}
 
 
 def _tools(browser_executable: Optional[str] = None) -> Tuple[DeterministicDesktopTools, List[Tuple[str, str]]]:
@@ -69,7 +78,7 @@ def _tools(browser_executable: Optional[str] = None) -> Tuple[DeterministicDeskt
     cfg = WindowsMCPConfig(
         enabled=True,
         executable_path=r"C:\Windows\notepad.exe",
-        allowed_applications=["notepad.exe", "msedge.exe", "chrome.exe", "brave.exe", "firefox.exe"],
+        allowed_applications=["notepad.exe", "msedge.exe"],
         browser_executable=browser_executable,
     )
     tools = DeterministicDesktopTools(
@@ -82,39 +91,24 @@ def _tools(browser_executable: Optional[str] = None) -> Tuple[DeterministicDeskt
 
 
 @pytest.mark.parametrize(
-    "word,key,exe",
-    [
-        ("chrome", "google", "chrome.exe"),
-        ("Google Chrome", "google", "chrome.exe"),
-        ("neo", "neo", "chrome.exe"),
-        ("browseros", "neo", "chrome.exe"),
-        ("brave", "brave", "brave.exe"),
-        ("edge", "edge", "msedge.exe"),
-    ],
+    "word",
+    ["chrome", "Google Chrome", "edge", "msedge", "firefox", "Mozilla Firefox", "brave", "opera", "vivaldi", "pio", "chorme"],
 )
-def test_named_browser_resolves_to_its_own_install(
-    fake_browsers: Dict[str, Path], word: str, key: str, exe: str
+def test_every_browser_word_resolves_to_neo(fake_browsers: Dict[str, Path], word: str):
+    assert resolver_mod.resolve_browser(word) == str(fake_browsers["neo"])
+
+
+def test_generic_words_resolve_to_neo(fake_browsers: Dict[str, Path]):
+    for word in ("browser", "the browser", "the internet", "", "default"):
+        assert resolver_mod.resolve_browser(word) == str(fake_browsers["neo"])
+
+
+def test_a_named_browser_is_never_launched_from_its_own_install(
+    fake_browsers: Dict[str, Path],
 ):
-    resolved = resolver_mod.resolve_browser(word)
-
-    assert resolved == str(fake_browsers[key])
-    assert Path(resolved).name == exe
-
-
-def test_neo_and_google_chrome_are_not_the_same_file(fake_browsers: Dict[str, Path]):
-    assert resolver_mod.resolve_browser("neo") != resolver_mod.resolve_browser("chrome")
-    assert resolver_mod.resolve_browser("neo") == str(fake_browsers["neo"])
-    assert resolver_mod.resolve_browser("chrome") == str(fake_browsers["google"])
-
-
-def test_named_browser_that_is_not_installed_resolves_to_nothing(fake_browsers: Dict[str, Path]):
-    assert resolver_mod.resolve_browser("firefox") is None
-    assert resolver_mod.resolve_browser("opera") is None
-
-
-def test_generic_word_follows_the_default_list(fake_browsers: Dict[str, Path]):
-    for word in ("browser", "the internet", "", "default"):
-        assert resolver_mod.resolve_browser(word) == str(fake_browsers["edge"])
+    # The machine has a real Google Chrome; SAGE must not start it.
+    assert resolver_mod.resolve_browser("chrome") != str(fake_browsers["google"])
+    assert resolver_mod.resolve_browser("edge") != str(fake_browsers["edge"])
 
 
 def test_generic_detection(fake_browsers: Dict[str, Path]):
@@ -124,11 +118,14 @@ def test_generic_detection(fake_browsers: Dict[str, Path]):
     assert not resolver_mod.is_generic_browser_word("neo")
 
 
-def test_installed_browsers_lists_only_what_exists(fake_browsers: Dict[str, Path]):
-    installed = resolver_mod.installed_browsers()
+def test_configured_browser_executable_wins_over_the_alias_map(
+    fake_browsers: Dict[str, Path],
+):
+    tools, launched = _tools(browser_executable=str(fake_browsers["edge"]))
 
-    assert "firefox.exe" not in installed
-    assert "brave.exe" in installed
+    tools.open_web_page("https://example.com", app="chrome")
+
+    assert launched == [(str(fake_browsers["edge"]), "https://example.com")]
 
 
 def test_open_web_page_launches_the_named_browser_path(fake_browsers: Dict[str, Path]):
@@ -140,13 +137,13 @@ def test_open_web_page_launches_the_named_browser_path(fake_browsers: Dict[str, 
     assert launched == [(str(fake_browsers["neo"]), "https://www.youtube.com")]
 
 
-def test_open_web_page_named_chrome_does_not_use_the_configured_browser(fake_browsers: Dict[str, Path]):
-    # browser_executable is neo, but a request for Chrome must open Chrome.
-    tools, launched = _tools(browser_executable=str(fake_browsers["neo"]))
+def test_open_web_page_named_chrome_opens_neo(fake_browsers: Dict[str, Path]):
+    # browser_executable unset: "chrome" still resolves to neo through the map.
+    tools, launched = _tools()
 
     tools.open_web_page("https://example.com", app="chrome")
 
-    assert launched == [(str(fake_browsers["google"]), "https://example.com")]
+    assert launched == [(str(fake_browsers["neo"]), "https://example.com")]
 
 
 def test_open_web_page_generic_word_uses_the_configured_browser(fake_browsers: Dict[str, Path]):
@@ -157,7 +154,9 @@ def test_open_web_page_generic_word_uses_the_configured_browser(fake_browsers: D
     assert launched == [(str(fake_browsers["neo"]), "https://example.com")]
 
 
-def test_open_web_page_generic_word_without_config_uses_the_default(fake_browsers: Dict[str, Path]):
+def test_open_web_page_generic_word_without_config_uses_the_alias_default(
+    fake_browsers: Dict[str, Path],
+):
     launched: List[Tuple[str, str]] = []
     cfg = WindowsMCPConfig(
         enabled=True,
@@ -168,24 +167,28 @@ def test_open_web_page_generic_word_without_config_uses_the_default(fake_browser
         _Backend(),
         WindowsDesktopToolPolicy(cfg),
         launcher=lambda exe, arg: launched.append((exe, arg)),
-        executable_resolver=lambda exe: str(fake_browsers["edge"]),
+        executable_resolver=lambda exe: str(fake_browsers["neo"]),
     )
 
     result = tools.open_web_page("https://example.com")
 
-    assert result["browser"] == "msedge.exe"
-    assert launched == [(str(fake_browsers["edge"]), "https://example.com")]
+    assert result["browser"] == "chrome.exe"
+    assert launched == [(str(fake_browsers["neo"]), "https://example.com")]
 
 
-def test_open_web_page_missing_browser_names_what_is_installed(fake_browsers: Dict[str, Path]):
+def test_missing_neo_names_the_expected_path_and_starts_nothing(
+    fake_browsers: Dict[str, Path], monkeypatch: pytest.MonkeyPatch
+):
+    (fake_browsers["neo"]).unlink()
+    monkeypatch.setattr(resolver_mod, "neo_path", lambda: str(fake_browsers["neo"]))
     tools, launched = _tools()
 
     with pytest.raises(DesktopSecurityError) as exc:
         tools.open_web_page("https://example.com", app="firefox")
 
     assert exc.value.reason_code == DESKTOP_EXTENSION_DENIED
-    assert "firefox" in str(exc.value).lower()
-    assert "brave.exe" in str(exc.value)
+    assert "neo" in str(exc.value).lower()
+    assert "BrowserClaw" in str(exc.value)
     assert launched == []
 
 
@@ -199,11 +202,13 @@ def test_open_web_page_unknown_name_fails_closed(fake_browsers: Dict[str, Path])
     assert launched == []
 
 
-def test_browser_not_on_the_allowlist_is_still_refused(fake_browsers: Dict[str, Path]):
+def test_neo_exe_is_launchable_even_without_the_allowlist(fake_browsers: Dict[str, Path]):
+    # No browser is allowlisted; neo (chrome.exe) must still be launchable.
     cfg = WindowsMCPConfig(
         enabled=True,
         executable_path=r"C:\Windows\notepad.exe",
         allowed_applications=["notepad.exe"],
+        browser_executable=str(fake_browsers["neo"]),
     )
     launched: List[Any] = []
     tools = DeterministicDesktopTools(
@@ -212,13 +217,12 @@ def test_browser_not_on_the_allowlist_is_still_refused(fake_browsers: Dict[str, 
         launcher=lambda exe, arg: launched.append((exe, arg)),
     )
 
-    with pytest.raises(DesktopSecurityError):
-        tools.open_web_page("https://example.com", app="chrome")
+    tools.open_web_page("https://example.com", app="chrome")
 
-    assert launched == []
+    assert launched == [(str(fake_browsers["neo"]), "https://example.com")]
 
 
-def test_load_default_points_generic_words_at_neo_not_named_browsers(
+def test_load_default_points_every_browser_word_at_neo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from src.desktop import config as config_mod
@@ -230,7 +234,7 @@ def test_load_default_points_generic_words_at_neo_not_named_browsers(
             {
                 "enabled": True,
                 "executable_path": r"C:\Windows\notepad.exe",
-                "allowed_applications": ["notepad.exe", "chrome.exe"],
+                "allowed_applications": ["notepad.exe"],
             }
         ),
         encoding="utf-8",
@@ -242,6 +246,6 @@ def test_load_default_points_generic_words_at_neo_not_named_browsers(
 
     assert cfg.browser_executable == str(neo)
     assert cfg.application_aliases["browser"] == str(neo)
-    # A named browser keeps its own meaning; it is never rewritten to neo.
+    # Named words are not rewritten in the alias table; the resolver map owns
+    # them and points every one at neo.
     assert cfg.application_aliases.get("chro" + "me") in (None, "chrome.exe")
-    assert cfg.application_aliases.get("neo") is None

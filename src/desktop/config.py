@@ -165,8 +165,9 @@ class WindowsMCPConfig(BaseModel):
     browser_executable: Optional[str] = Field(
         default=None,
         description=(
-            "Browser used when SAGE opens a web page (for example chrome.exe or an "
-            "absolute path). Defaults to BrowserOS neo in load_default() if installed, else the 'browser' alias."
+            "The browser SAGE opens pages in. SAGE opens BrowserOS neo only; set this "
+            "to neo's chrome.exe when it lives somewhere other than the default. "
+            "load_default() fills it in when neo is installed."
         ),
     )
     allowed_tools: List[str] = Field(
@@ -214,9 +215,9 @@ class WindowsMCPConfig(BaseModel):
             if not cfg.browser_executable:
                 neo = find_browseros_neo_executable()
                 if neo:
-                    # Vague words only. "neo" / "browseros" keep their own
-                    # alias entries, so naming a different browser is never
-                    # silently redirected to neo.
+                    # Every browser word means the one browser SAGE opens:
+                    # BrowserOS neo. Named words resolve through the alias map,
+                    # which points them all at neo's own chrome.exe.
                     aliases = dict(cfg.application_aliases)
                     for k in ("browser", "web browser", "default browser", "internet", "broswser", "browser app", "the browser"):
                         aliases[k] = neo

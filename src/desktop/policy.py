@@ -279,12 +279,13 @@ class WindowsDesktopToolPolicy:
             for k, v in getattr(config, "application_aliases", {}).items()
             if k.strip() and v.strip()
         }
-        # Browser names resolve through the data-driven resolver instead of a
-        # hardcoded alias table, so Chrome/Neo/Brave open the browser the user
-        # named — as long as its exe is allowlisted and installed.
-        from src.desktop.browser_resolver import resolve_browser
+        # Browser names resolve through the data-driven resolver; every word
+        # opens the one browser SAGE uses (BrowserOS neo), so its exe is always
+        # launchable regardless of a custom allowlist.
+        from src.desktop.browser_resolver import neo_path, resolve_browser
 
         self._resolve_browser = resolve_browser
+        self._allowed_apps_norm.add(Path(neo_path()).name.lower())
         self._allowed_shortcuts_norm: Set[str] = {
             self._normalize_shortcut(s) for s in config.allowed_shortcuts if s.strip()
         }

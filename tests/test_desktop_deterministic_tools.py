@@ -80,11 +80,13 @@ def _make_tools(
     launcher=None,
     resolver=None,
     observer=None,
+    browser_executable: Optional[str] = None,
 ) -> Tuple[DeterministicDesktopTools, WindowsDesktopToolPolicy]:
     cfg = WindowsMCPConfig(
         enabled=True,
         executable_path=r"C:\Windows\notepad.exe",
         allowed_applications=allowed_apps or ["notepad.exe", "msedge.exe"],
+        browser_executable=browser_executable,
         workspace_roots=[str(tmp_path)],
     )
     policy = WindowsDesktopToolPolicy(cfg)
@@ -112,7 +114,11 @@ def _make_tools(
 
 def test_save_macro_success_writes_file(tmp_path: Path):
     backend = _FakeNotepad()
-    tools, _ = _make_tools(tmp_path, backend)
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        browser_executable=r"C:\fake\BrowserClaw\Application\chrome.exe",
+    )
     target = tmp_path / "note2.txt"
 
     result = tools.save_document_as(str(target))
@@ -202,24 +208,31 @@ def test_open_local_file_refuses_missing_and_unknown_app(tmp_path: Path):
     assert launched == []
 
 
-def test_open_local_file_defaults_to_edge_browser(tmp_path: Path):
+def test_open_local_file_defaults_to_the_configured_browser(tmp_path: Path):
     backend = _FakeNotepad()
     launched: List[Tuple[str, str]] = []
+    neo = tmp_path / "BrowserClaw" / "Application" / "chrome.exe"
+    neo.parent.mkdir(parents=True, exist_ok=True)
+    neo.write_bytes(b"MZ")
 
     def _launcher(exe: str, path: str) -> None:
         launched.append((exe, path))
-        backend.process = "msedge.exe"
-        backend.title = "page.html - Microsoft Edge"
+        backend.process = "chrome.exe"
+        backend.title = "page.html - BrowserOS"
 
     tools, _ = _make_tools(
-        tmp_path, backend, launcher=_launcher, resolver=lambda exe: f"C:\\fake\\{exe}"
+        tmp_path,
+        backend,
+        launcher=_launcher,
+        resolver=lambda exe: "C:\\fake\\" + exe,
+        browser_executable=str(neo),
     )
     page = tmp_path / "page.html"
     page.write_text("<html><title>ok</title></html>", encoding="utf-8")
 
     result = tools.open_local_file(str(page))
-    assert launched == [(r"C:\fake\msedge.exe", str(page))]
-    assert result["process"] == "msedge.exe"
+    assert launched == [(str(neo), str(page))]
+    assert result["process"] == "chrome.exe"
 
 
 def test_tools_register_with_broker_and_previews_are_explicit(tmp_path: Path):
@@ -227,7 +240,11 @@ def test_tools_register_with_broker_and_previews_are_explicit(tmp_path: Path):
     ta = build_trust_authority(conn)
     broker = ToolBroker(ta)
     backend = _FakeNotepad()
-    tools, _ = _make_tools(tmp_path, backend)
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        browser_executable=r"C:\fake\BrowserClaw\Application\chrome.exe",
+    )
 
     registered = register_deterministic_desktop_tools(broker, tools)
     names = {d.name for d in registered}
@@ -243,7 +260,7 @@ def test_tools_register_with_broker_and_previews_are_explicit(tmp_path: Path):
     assert "overwrites existing file" in describe_save_preview(
         {"path": str(tmp_path / "note2.txt"), "overwrite": True}
     )
-    assert "msedge.exe" in describe_open_preview({"path": str(tmp_path / "page.html")})
+    assert "chrome.exe" in describe_open_preview({"path": str(tmp_path / "page.html")})
     conn.close()
 
 
@@ -259,6 +276,7 @@ def test_open_web_page_launches_browser_with_url(tmp_path: Path):
         backend,
         launcher=lambda exe, arg: calls.append((exe, arg)),
         resolver=lambda exe: r"C:\Program Files\Edge\msedge.exe",
+        browser_executable=r"C:\Program Files\Edge\msedge.exe",
     )
 
     result = tools.open_web_page("https://www.youtube.com")
@@ -298,6 +316,7 @@ def test_open_local_file_routes_urls_to_the_browser(tmp_path: Path):
         backend,
         launcher=lambda exe, arg: calls.append((exe, arg)),
         resolver=lambda exe: r"C:\Program Files\Edge\msedge.exe",
+        browser_executable=r"C:\Program Files\Edge\msedge.exe",
     )
 
     tools.open_local_file("https://www.youtube.com", app="browser")
@@ -305,29 +324,45 @@ def test_open_local_file_routes_urls_to_the_browser(tmp_path: Path):
     assert calls == [(r"C:\Program Files\Edge\msedge.exe", "https://www.youtube.com")]
 
 
-def test_browser_names_resolve_to_the_browser_the_user_named(tmp_path: Path):
+def test_browser_names_resolve_to_the_one_browser(tmp_path: Path):
     from src.desktop.browser_resolver import resolve_browser
 
     _, policy = _make_tools(
         tmp_path,
         _FakeNotepad(),
-        allowed_apps=["notepad.exe", "msedge.exe", "chrome.exe"],
+        allowed_apps=["notepad.exe", "msedge.exe"],
+        browser_executable=r"C:\fake\BrowserClaw\Application\chrome.exe",
     )
 
-    # Generic words open the default browser (Edge first in the alias map)...
-    assert policy.validate_application_launch("browser") == "msedge.exe"
-    assert policy.validate_application_launch("broswser") == "msedge.exe"
-    # ...but a named browser opens THAT browser, never a silent substitute.
+    # Every browser word — vague or named — means the one browser SAGE opens.
+    assert policy.validate_application_launch("browser") == "chrome.exe"
+    assert policy.validate_application_launch("broswser") == "chrome.exe"
     assert policy.validate_application_launch("Chrome") == "chrome.exe"
     if resolve_browser("chrome"):
         assert policy.validate_application_launch("neo") == "chrome.exe"
         assert policy.validate_application_launch("browseros") == "chrome.exe"
-    # An unknown name fails closed and names what is actually installed.
+        assert policy.validate_application_launch("Firefox") == "chrome.exe"
+    # An unknown name fails closed and names the one browser.
     with pytest.raises(DesktopSecurityError, match="not in the permitted application allowlist"):
         policy.validate_application_launch("notabrowser")
 
 
-def test_missing_browser_reports_the_configured_name(tmp_path: Path):
+def test_missing_browser_reports_the_configured_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import json
+
+    import src.desktop.browser_resolver as resolver_mod
+
+    missing = tmp_path / "missing" / "BrowserClaw" / "chrome.exe"
+    alias_file = tmp_path / "browser_aliases.json"
+    alias_file.write_text(
+        json.dumps({"generic": ["browser"], "default": [str(missing)], "names": {}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(resolver_mod, "ALIAS_FILE", alias_file)
+    monkeypatch.setattr(resolver_mod, "_CACHE", None)
+
     backend = _FakeNotepad()
     tools, _ = _make_tools(
         tmp_path,
@@ -340,6 +375,7 @@ def test_missing_browser_reports_the_configured_name(tmp_path: Path):
         tools.open_web_page("https://www.youtube.com")
 
     assert "browser_executable" in str(exc.value)
+    assert "neo" in str(exc.value).lower()
 
 
 def test_find_browseros_neo_executable_respects_env(tmp_path: Path, monkeypatch):
