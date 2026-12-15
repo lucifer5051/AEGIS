@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -137,6 +138,15 @@ class BaileysSidecarSupervisor(WhatsAppTransport):
             self.start()
 
     @property
+    def is_alive(self) -> bool:
+        """Whether the sidecar child process exists, connected or still pairing.
+
+        A bridge that is showing a QR code has not connected yet, so liveness
+        must not be inferred from the connection state; treat only a dead child
+        as a crash.
+        """
+        return self._process is not None and self._process.poll() is None
+
     def is_connected(self) -> bool:
         """Whether the sidecar process is active and the connection is established."""
         if self._process is None or self._process.poll() is not None:

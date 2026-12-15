@@ -184,3 +184,14 @@ yt-dlp output.
     reports the exe actually started. Tests: test_browser_resolution.py (16),
     test_desktop_deterministic_tools.py (24) — 40 passed. Verified on this PC:
     every word above resolves to the installed neo.
+
+11. **Item 3 — WhatsApp QR now reaches the UI.** Three real causes: the
+    runtime looked for `bridge/index.js` when the sidecar lives at
+    `bridge/src/index.js`; the supervisor's QR re-emitter crashed with
+    `NameError: sys is not defined` before writing the `[SAGE_QR_JSON]`
+    marker; and the poll loop treated a bridge waiting for a scan as crashed.
+    Fixed all three (`whatsapp_runtime.py`, `baileys_sidecar.py`), tightened
+    allowed_jids validation, and cleaned pydantic URL noise from surfaced
+    errors. Verified live: the API returns a 7538-char QR PNG and the page
+    shows "Scan to pair". Tests: connections 12, wiring 18 (incl. new QR
+    marker regression), runtime + security + contact-memory suites — all pass.

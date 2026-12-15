@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -27,6 +28,31 @@ _QR_CHARS = set("▄▀█ ░▒▓")
 
 #: Marker line the sidecar writes to stderr when WhatsApp emits a pairing QR.
 _QR_MARKER = "[SAGE_QR_JSON]"
+
+_PYDANTIC_URL = re.compile(r"\s*For further information visit https?://errors\.pydantic\.dev/\S+")
+
+
+def _plain_error(text: str) -> str:
+    """Turn a raw exception dump into one readable line for the Connections page.
+
+    The page once showed "For further information visit
+    https://errors.pydantic.dev/..." instead of the actual missing setting, so
+    the URL is dropped and the validation message kept.
+    """
+    cleaned = _PYDANTIC_URL.sub("", text or "")
+    parts: List[str] = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("Traceback", "File \"", "pydantic_core", "^")):
+            continue
+        if line.startswith("Value error,"):
+            line = line.split(",", 1)[1].strip()
+        elif line.startswith("validation error"):
+            line = line.split(" for ", 1)[0].strip()
+        if line and line not in parts:
+            parts.append(line)
+    joined = "; ".join(parts) if parts else cleaned.strip()
+    return joined[:500] or "The WhatsApp runtime reported an error without a message."
 
 # Windows: keep the child from opening a console window.
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -219,7 +245,7 @@ class WhatsAppConnectionManager:
                 continue
             lowered = text.lower()
             if "error" in lowered or "refus" in lowered or "traceback" in lowered:
-                self._last_error = text
+                self._last_error = _plain_error(text)
 
     def _qr_block(self) -> str:
         """Return the latest contiguous QR / pairing block from the output tail."""
@@ -348,8 +374,8 @@ class WhatsAppConnectionManager:
             return self.status()
         try:
             self._spawn()
-        except Exception as exc:  # surfaced verbatim, never hidden
-            self._last_error = str(exc)
+        except Exception as exc:  # cleaned up, never hidden
+            self._last_error = _plain_error(str(exc))
             return self.status()
 
         # Give the runtime a moment to either draw a QR or fail loudly.

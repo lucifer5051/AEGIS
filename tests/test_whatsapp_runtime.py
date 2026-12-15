@@ -58,7 +58,8 @@ def fake_bridge_dir(tmp_path: Path) -> Path:
     (b_dir / "package.json").write_text(
         json.dumps({"name": "bridge", "engines": {"node": ">=22"}}), encoding="utf-8"
     )
-    (b_dir / "index.js").write_text("// stub bridge", encoding="utf-8")
+    (b_dir / "src").mkdir(parents=True, exist_ok=True)
+    (b_dir / "src" / "index.js").write_text("// stub bridge", encoding="utf-8")
     return b_dir
 
 

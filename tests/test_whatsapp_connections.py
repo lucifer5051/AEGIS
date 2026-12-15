@@ -141,3 +141,45 @@ def test_zero_contacts_pairs_but_allowlist_stays_empty(tmp_path):
     payload = json.loads(Path(out).read_text(encoding="utf-8"))
     entries = payload["allowed"] if isinstance(payload, dict) else payload
     assert entries == []
+
+
+def test_gateway_enables_without_contacts_or_owner():
+    """Linking never needs an allowlist or an owner number (SAGE fix item 3)."""
+    from src.config.models import WhatsAppConfig
+
+    cfg = WhatsAppConfig(enabled=True, allowed_jids=[], owner_jid=None)
+
+    assert cfg.enabled is True
+    assert cfg.allowed_jids == []
+    assert cfg.owner_jid is None
+
+
+def test_bad_jid_still_rejected_when_given():
+    import pydantic
+    import pytest
+
+    from src.config.models import WhatsAppConfig
+
+    with pytest.raises(pydantic.ValidationError):
+        WhatsAppConfig(enabled=True, allowed_jids=["not a jid"])
+
+
+def test_pydantic_url_is_stripped_from_surfaced_errors():
+    from src.ui.whatsapp_connections import _plain_error
+
+    raw = (
+        "Traceback (most recent call last):\n"
+        '  File "x.py", line 1, in <module>\n'
+        "1 validation error for WhatsAppConfig\n"
+        "allowed_jids.0\n"
+        "  Value error, 'not a jid' is not a valid WhatsApp JID "
+        "[type=value_error, input_value='not a jid', input_type=str]\n"
+        "    For further information visit https://errors.pydantic.dev/2.5/v/value_error\n"
+    )
+
+    cleaned = _plain_error(raw)
+
+    assert "errors.pydantic.dev" not in cleaned
+    assert "Traceback" not in cleaned
+    assert "not a jid" in cleaned
+    assert len(cleaned) <= 500
