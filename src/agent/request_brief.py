@@ -28,6 +28,8 @@ import json
 import logging
 import re
 
+from src.agent.conversation_memory import estimate_tokens
+
 logger = logging.getLogger(__name__)
 
 
@@ -1065,6 +1067,34 @@ def probe_capability(
     return replace(part, available=True, capability=ranked[0], alternative="")
 
 
+#: Tokens the model refiner may spend on earlier turns of this chat.
+REFINE_HISTORY_TOKENS = 512
+
+
+def _turn_blob(history: Sequence[Any], *, budget_tokens: int) -> str:
+    """Recent turns of this chat, newest first kept, oldest first rendered.
+
+    Both roles are kept: the refiner needs what SAGE answered, not only what
+    was asked. The blob is cut by measured tokens, not characters, so it is
+    comparable with the prompt budget the chat path uses.
+    """
+    lines: List[str] = []
+    used = 0
+    for message in reversed(list(history or ())):
+        role = str(getattr(message, "role", "") or "").lower()
+        content = _normalize(str(getattr(message, "content", "") or ""))
+        if role not in ("user", "assistant", "agent") or not content:
+            continue
+        line = f"{'User' if role == 'user' else 'Assistant'}: {content}"
+        cost = estimate_tokens(line)
+        if used + cost > budget_tokens:
+            break
+        lines.append(line)
+        used += cost
+    lines.reverse()
+    return "\n".join(lines)
+
+
 def build_brief(
     text: str,
     history: Optional[Sequence[Any]] = None,
@@ -1077,7 +1107,8 @@ def build_brief(
     """Understand one turn end to end.
 
     *history* is any sequence of message-like objects with a ``role`` and
-    ``content``; only earlier user messages are used as references.
+    ``content``; earlier user messages feed the follow-up heuristics and recent
+    turns of both roles feed the model refiner.
     """
     original = (text or "").strip()
     history = list(history or ())
@@ -1088,7 +1119,7 @@ def build_brief(
     ]
     earlier_user = [m for m in earlier_user if m][-6:]
     has_history = bool(earlier_user)
-    history_blob = "\n".join(earlier_user)[-2000:]
+    history_blob = _turn_blob(history, budget_tokens=REFINE_HISTORY_TOKENS)
 
     pieces = segment_request(original) or ((original,) if original else ())
     if len(pieces) > 12:

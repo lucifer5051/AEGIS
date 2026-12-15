@@ -18,6 +18,9 @@ DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_NUM_CTX = 8192
 MAX_NUM_CTX = 16384
 WARN_ABOVE = 8192
+#: Share of the context window one chat prompt may spend on memory, turns and
+#: the new message; the rest stays for the model's reply.
+PROMPT_BUDGET_SHARE = 0.75
 
 # arch key -> suffix used by Ollama's /api/show model_info payload
 _CONTEXT_KEYS = ("context_length", "context_size")
@@ -77,7 +80,7 @@ def read_model_context_limit(
 
 
 def configured_num_ctx() -> int:
-    """Owner-configured num_ctx (env SAGE_NUM_CTX), default 4096."""
+    """Owner-configured num_ctx (env SAGE_NUM_CTX), default 8192."""
     raw = os.environ.get("SAGE_NUM_CTX", "").strip()
     if raw:
         try:
@@ -102,6 +105,15 @@ def resolve_num_ctx(configured: Optional[int] = None, model_limit: Optional[int]
     if isinstance(model_limit, int) and model_limit > 0:
         ceiling = min(ceiling, model_limit)
     return max(512, min(value, ceiling))
+
+
+def prompt_token_budget(configured: Optional[int] = None, model_limit: Optional[int] = None) -> int:
+    """Tokens one chat prompt may spend on memory, turns and the new message.
+
+    Measured against the num_ctx the model actually reports, not a constant, so
+    a model with a smaller real window gets a smaller prompt budget.
+    """
+    return int(resolve_num_ctx(configured, model_limit) * PROMPT_BUDGET_SHARE)
 
 
 def context_report(model: str, base_url: str = DEFAULT_BASE_URL, caller=None) -> Dict[str, Any]:

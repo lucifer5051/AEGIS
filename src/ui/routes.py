@@ -930,7 +930,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         prompt = text
         if session_id:
             try:
-                from src.agent.context_window import resolve_num_ctx
+                from src.agent.context_window import prompt_token_budget
 
                 reg = _registry()
                 history_rows = reg.get_session_history(session_id, limit=40) or []
@@ -939,7 +939,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     for row in history_rows
                 ]
                 history = history[:-1] if history and history[-1].get("content") == text else history
-                budget = int(resolve_num_ctx() * 0.75)
+                budget = prompt_token_budget()
                 summary, _covered = reg.get_summary(session_id)
                 facts = reg.search_facts(session_id, text, limit=5)
                 prompt = conversation_memory.build_prompt(
@@ -1184,7 +1184,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         reg.record_message(session_id, role="agent", content=reply, model_name=model_name)
         try:
             from src.agent import conversation_memory
-            from src.agent.context_window import resolve_num_ctx
+            from src.agent.context_window import prompt_token_budget
 
             rows = reg.get_session_history(session_id, limit=40) or []
             history = [
@@ -1192,7 +1192,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 for row in rows
             ]
             conversation_memory.update_memory(
-                reg, session_id, history, int(resolve_num_ctx() * 0.75)
+                reg, session_id, history, prompt_token_budget()
             )
         except Exception:
             logger.debug("Rolling summary update failed", exc_info=True)
