@@ -214,9 +214,12 @@ class WindowsMCPConfig(BaseModel):
             if not cfg.browser_executable:
                 neo = find_browseros_neo_executable()
                 if neo:
+                    # Vague words only. "neo" / "browseros" keep their own
+                    # alias entries, so naming a different browser is never
+                    # silently redirected to neo.
                     aliases = dict(cfg.application_aliases)
-                    for k in ("browser", "web browser", "default browser", "internet", "broswser", "browser app", "the browser", "browseros", "browseros neo", "neo"):
-                        aliases[k] = "chrome.exe"
+                    for k in ("browser", "web browser", "default browser", "internet", "broswser", "browser app", "the browser"):
+                        aliases[k] = neo
                     cfg = cfg.model_copy(update={"browser_executable": neo, "application_aliases": aliases})
             return cfg
         except Exception as exc:

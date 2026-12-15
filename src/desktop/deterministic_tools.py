@@ -104,7 +104,9 @@ def _default_executable_resolver(executable: str) -> Optional[str]:
     if p.is_absolute():
         return str(p) if p.is_file() else None
     candidates = [
-        Path(os.environ.get("LOCALAPPDATA", "")) / "BrowserClaw" / "Application",
+        # BrowserClaw (neo) is not searched by exe name: it ships a chrome.exe
+        # of its own and would answer for "Google Chrome". neo is reached
+        # through its full path in the browser alias map.
         Path(os.environ.get("PROGRAMFILES", "")) / "Google" / "Chrome" / "Application",
         Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Microsoft" / "Edge" / "Application",
         Path(os.environ.get("PROGRAMFILES", "")) / "Microsoft" / "Edge" / "Application",
@@ -189,6 +191,44 @@ class DeterministicDesktopTools:
 
     def _foreground(self) -> Tuple[str, str]:
         return _read_foreground(self._client, self._policy, self._foreground_observer)
+
+    def _browser_launch_target(self, app_key: str) -> Tuple[str, Optional[str]]:
+        """Resolve the browser word to ``(exe name, exact install path)``.
+
+        A vague word ("browser") follows the configured browser, or the first
+        installed entry of the alias map's default list. A named browser follows
+        its own alias entry only, so "edge" never opens neo and "neo" never
+        opens Google Chrome; when it is not installed the error names the
+        browsers that are.
+        """
+        from src.desktop.browser_resolver import (
+            default_browser_name,
+            installed_browsers,
+            is_generic_browser_word,
+            resolve_browser,
+        )
+
+        key = (app_key or "browser").strip().lower()
+        if is_generic_browser_word(key):
+            configured = (self._policy.browser_executable or "").strip()
+            if configured:
+                return Path(configured).name.lower(), configured
+            name = default_browser_name()
+            if name:
+                return name, None
+            raise DesktopSecurityError(
+                f"No web browser is installed for '{key}'. "
+                f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
+                reason_code=DESKTOP_EXTENSION_DENIED,
+            )
+        path = resolve_browser(key)
+        if not path:
+            raise DesktopSecurityError(
+                f"'{key}' is not an installed browser on this PC. "
+                f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
+                reason_code=DESKTOP_EXTENSION_DENIED,
+            )
+        return Path(path).name.lower(), path
 
     def _wait_for_title(
         self,
@@ -339,24 +379,15 @@ class DeterministicDesktopTools:
             )
 
         app_key = (app or "browser").strip().lower()
+        exact_path: Optional[str] = None
         if app_key == "notepad":
             executable = "notepad.exe"
         else:
-            from src.desktop.browser_resolver import installed_browsers, resolve_browser
-
-            configured = self._policy.browser_executable
-            resolved = configured or resolve_browser(app_key)
-            if not resolved:
-                raise DesktopSecurityError(
-                    f"'{app_key}' is not an installed browser for opening local files. "
-                    f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
-                    reason_code=DESKTOP_EXTENSION_DENIED,
-                )
-            executable = Path(resolved).name.lower()
+            executable, exact_path = self._browser_launch_target(app_key)
         # Fail closed unless the executable is on the desktop allowlist.
         executable = self._policy.validate_application_launch(executable)
 
-        resolved = self._executable_resolver(executable)
+        resolved = exact_path if exact_path and Path(exact_path).is_file() else self._executable_resolver(executable)
         if not resolved:
             raise DesktopSecurityError(
                 f"Allowlisted executable '{executable}' could not be located.",
@@ -391,29 +422,11 @@ class DeterministicDesktopTools:
             )
 
         app_key = (app or "browser").strip().lower()
-        configured = self._policy.browser_executable
-        if configured:
-            executable = configured
-        else:
-            # Resolve the browser the user named through the data-driven map;
-            # an unknown or not-installed name fails closed with the list of
-            # browsers that ARE installed.
-            from src.desktop.browser_resolver import resolve_browser
-
-            executable = resolve_browser(app_key)
-            if not executable:
-                from src.desktop.browser_resolver import installed_browsers
-
-                raise DesktopSecurityError(
-                    f"'{app_key}' is not an installed browser on this PC. "
-                    f"Browsers actually installed: {', '.join(installed_browsers()) or 'none found'}.",
-                    reason_code=DESKTOP_EXTENSION_DENIED,
-                )
-            executable = Path(executable).name.lower()
+        executable, exact_path = self._browser_launch_target(app_key)
         # Fail closed: the browser must be on the desktop allowlist.
         executable = self._policy.validate_application_launch(executable)
 
-        resolved = self._executable_resolver(executable)
+        resolved = exact_path if exact_path and Path(exact_path).is_file() else self._executable_resolver(executable)
         if not resolved:
             raise DesktopSecurityError(
                 f"The browser '{executable}' is not installed or could not be found. "
