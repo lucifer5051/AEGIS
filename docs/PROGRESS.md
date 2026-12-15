@@ -195,3 +195,9 @@ yt-dlp output.
     errors. Verified live: the API returns a 7538-char QR PNG and the page
     shows "Scan to pair". Tests: connections 12, wiring 18 (incl. new QR
     marker regression), runtime + security + contact-memory suites — all pass.
+
+12. **Item 4 — settings window scrolls.** `.settings-layout` had no bounded
+    grid row (`grid-template-rows: minmax(0, 1fr)`) and `.settings-content`
+    missed `min-height: 0`, so the pane grew past the modal instead of
+    scrolling. Checked at 1366x768: Connections tab fully reachable, no
+    clipped text or overlaps, QR panel visible. Web tests 28 passed, tsc clean.
