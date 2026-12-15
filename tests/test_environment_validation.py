@@ -201,6 +201,9 @@ def test_13_no_unexpected_application_source():
         "agent",
         # Prompt 28 Phase 1: integration catalog and connect flow.
         "integrations",
+        # 24h unattended mode with kill switch (src/automation/unattended.py),
+        # wired into the UI routes.
+        "automation",
         "__pycache__",
     }
     for child in src_dir.iterdir():

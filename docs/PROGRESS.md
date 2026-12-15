@@ -215,3 +215,11 @@ yt-dlp output.
     from item 2 (guard test pinned edge.exe -> msedge.exe; updated to the
     one-browser rule). Affected suites after the fix: 115 passed. Web:
     tsc clean, 29/29, build ok.
+
+15. **Pre-existing suite failures fixed.** Three were real, not noise:
+    (a) test_environment_validation flagged src/automation — a real, used
+    package (24h unattended mode, wired at src/ui/routes.py:655) missing from
+    the allowlist; added with the reason. (b)+(c) two num_ctx assertions in
+    test_whatsapp_ollama_integration.py still expected the old 4096 default
+    after cbec46e deliberately raised it to 8192; assertions updated to the
+    intended value. The three suites now pass together (34 tests).
