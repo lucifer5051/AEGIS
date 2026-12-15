@@ -166,8 +166,10 @@ def test_alias_resolution_and_allowlist_before_approval(tmp_path):
         allowed_apps=["notepad.exe", "chrome.exe", "msedge.exe", "explorer.exe", "systemsettings.exe"],
     )
     assert policy.validate_application_launch('"Notepad"') == "notepad.exe"
+    # Every browser word — named or vague — resolves to the one browser SAGE
+    # opens, BrowserOS neo (its exe is chrome.exe), never another browser.
     assert policy.validate_application_launch("Google Chrome") == "chrome.exe"
-    assert policy.validate_application_launch("edge.exe") == "msedge.exe"
+    assert policy.validate_application_launch("edge.exe") == "chrome.exe"
     assert policy.validate_application_launch("File Explorer") == "explorer.exe"
     assert policy.validate_application_launch("Settings") == "systemsettings.exe"
 
