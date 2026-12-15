@@ -223,3 +223,5 @@ yt-dlp output.
     test_whatsapp_ollama_integration.py still expected the old 4096 default
     after cbec46e deliberately raised it to 8192; assertions updated to the
     intended value. The three suites now pass together (34 tests).
+
+    Full suite after the fixes: **1756 passed, 1 skipped, 0 failed.**
