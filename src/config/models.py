@@ -627,15 +627,18 @@ class WhatsAppConfig(AegisBaseConfig):
                     f"Invalid owner_jid '{clean_owner}'. Must match canonical format: <digits>@s.whatsapp.net"
                 )
         if self.enabled:
-            if not self.allowed_jids:
-                raise ValueError(
-                    "WhatsApp remote gateway is enabled but 'allowed_jids' is empty. "
-                    "At least one WhatsApp JID or phone number must be allowlisted."
-                )
+            # Linking is independent of the allowlist: pairing never needs an
+            # approved contact or an owner number, and an empty allowlist simply
+            # means nobody may message the agent yet. Validate what is given.
             for jid in self.allowed_jids:
-                if not jid or not jid.strip():
+                clean = jid.strip().lower()
+                if not clean:
                     raise ValueError("Empty or whitespace JID in allowed_jids is prohibited.")
-                if "@g.us" in jid or "@broadcast" in jid or "group" in jid.lower():
+                if not re.fullmatch(r"\d+@s\.whatsapp\.net", clean):
+                    raise ValueError(
+                        f"Invalid allowed_jid '{clean}'. Must match canonical format: <digits>@s.whatsapp.net"
+                    )
+                if "@g.us" in clean or "@broadcast" in clean or "group" in clean:
                     raise ValueError(
                         f"Invalid allowed_jid '{jid}'. Group and broadcast destinations "
                         "are strictly prohibited."

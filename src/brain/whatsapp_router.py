@@ -10,6 +10,7 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.brain.models import BrainIntent, IntentClassification
+from src.communication.identity import SAGE_IDENTITY
 from src.models.domain import ModelRequest, TaskCategory
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,8 @@ class WhatsAppContactRouter:
         else:
             # Process via small local model directly
             sys_prompt = (
-                f"You are SAGE WhatsApp Assistant responding to {sender_name or 'contact'}. "
+                SAGE_IDENTITY
+                + f"\n\nYou are SAGE WhatsApp Assistant responding to {sender_name or 'contact'}. "
                 "Keep responses polite, brief, and helpful. "
                 "If asked to run commands or perform deep technical tasks, explain that you can escalate."
             )

@@ -777,3 +777,29 @@ def test_16_unknown_sender_no_key_or_memory_storage(test_db_conn):
     assert key_store.get_key(STRANGER_PN) is None
     assert test_db_conn.execute("SELECT COUNT(*) FROM contact_memory_records WHERE contact_jid = ?", (STRANGER_PN,)).fetchone()[0] == 0
     assert test_db_conn.execute("SELECT COUNT(*) FROM whatsapp_drafts").fetchone()[0] == 0
+
+
+def test_qr_png_marker_reaches_stderr(capsys):
+    """The QR must be re-emitted on stderr so the UI manager can show it."""
+    import io as _io
+
+    from src.gateway.baileys_sidecar import BaileysSidecarSupervisor
+    from src.gateway.sidecar_protocol import SidecarEnvelope, SidecarEventType
+
+    sup = BaileysSidecarSupervisor(node_script_path="")
+    envelope = SidecarEnvelope(
+        type=SidecarEventType.CONNECTION_UPDATE,
+        payload={"status": "qr", "qr": "data:image/png;base64,AAAA"},
+    )
+
+    class _Proc:
+        stdout = _io.StringIO(envelope.model_dump_json() + "\n")
+
+    sup._process = _Proc()
+    sup._stop_event = __import__("threading").Event()
+    sup._stdout_reader_loop()
+
+    err = capsys.readouterr().err
+    assert "[SAGE_QR_JSON]" in err
+    assert "data:image/png;base64,AAAA" in err
+    assert sup._qr_png == "data:image/png;base64,AAAA"

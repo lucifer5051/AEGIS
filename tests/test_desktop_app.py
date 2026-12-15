@@ -392,3 +392,48 @@ def test_import_all_desktop_modules():
     from src.ui.desktop import activity_widget, approval_widget  # noqa: F401
     from src.ui.desktop import chat_widget, main_window, plan_widget  # noqa: F401
     from src.ui.desktop import service, sidebar_widget, theme  # noqa: F401
+
+# ===========================================================================
+# Markdown -> rich text for message bubbles
+# ===========================================================================
+
+
+def test_code_block_uses_closed_block_element():
+    """A fenced code block must end at </pre>.
+
+    Qt's rich text engine does not close a <div> block, so a code block emitted
+    as <div> swallowed every following line into one empty coloured box — the
+    "empty boxes and lines" rendering bug in the desktop conversation view.
+    """
+    from src.ui.desktop.chat_widget import _format_markdown_to_html
+
+    html = _format_markdown_to_html("Written.\n\n```\nhello from SAGE\n```\n\n- 14 bytes\n- UTF-8")
+
+    assert "<pre" in html and "</pre>" in html
+    assert "</div>hello" not in html
+    # The text after the code block stays outside it.
+    tail = html.split("</pre>", 1)[1]
+    assert "14 bytes" in tail and "UTF-8" in tail
+    assert "hello from SAGE" in html.split("</pre>", 1)[0]
+
+
+def test_code_block_separators_do_not_leave_empty_lines():
+    """No <br/> pile-up directly around the block element."""
+    from src.ui.desktop.chat_widget import _format_markdown_to_html
+
+    html = _format_markdown_to_html("before\n\n```\ncode\n```\n\nafter")
+
+    assert html.count("<pre") == 1
+    assert "<br/><pre" not in html and "</pre><br/>" not in html
+    assert "before" in html and "after" in html
+
+
+def test_markdown_text_is_escaped_and_still_formatted():
+    """Existing inline formatting and HTML escaping are unchanged."""
+    from src.ui.desktop.chat_widget import _format_markdown_to_html
+
+    html = _format_markdown_to_html("**bold** and `code` and <script>x</script>")
+
+    assert "<b>bold</b>" in html
+    assert "&lt;script&gt;" in html
+    assert "<script>" not in html

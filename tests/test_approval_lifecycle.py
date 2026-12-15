@@ -173,6 +173,23 @@ def test_trust_authority_rejects_mismatched_action_approval(
         )
 
 
+def test_approval_preview_never_invents_a_document_name() -> None:
+    from src.tools.builtin import _approval_semantics
+
+    # windows.new_document opens a blank, unsaved buffer: it takes no filename,
+    # so the approval must not claim "untitled" or any other invented name.
+    text, target, _reversible, _undo = _approval_semantics("windows.new_document", {})
+    assert "untitled" not in text.lower()
+    assert target is None
+
+    # A file write keeps its real path and name in the approval text.
+    text, target, _reversible, _undo = _approval_semantics(
+        "file_write", {"path": "notes.txt", "content": "shopping list"}
+    )
+    assert "notes.txt" in text
+    assert target == "notes.txt" or "notes.txt" in text
+
+
 def test_trust_authority_rejects_rejected_approval(
     trust_authority: TrustAuthority,
     approval_store: ApprovalStore,

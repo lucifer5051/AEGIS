@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "_comment": "SAGE integration catalog. Owner-extendable: add entries with the same fields. 'required_env' lists environment variable NAMES only, never values. Status must be one of IMPLEMENTED_TESTED, IMPLEMENTED_NOT_LIVE, PLANNED and must be honest: PLANNED means the code does not exist yet.",
+  "integrations": [
+    {
+      "id": "demo-mcp",
+      "name": "Bundled demo MCP server",
+      "enables": "A tiny local MCP server used for demos and tests; proves the MCP client works end to end.",
+      "type": "mcp",
+      "required_env": [],
+      "setup_steps": [
+        "Nothing to install: the demo server ships with SAGE under src/mcp/demo_server.py.",
+        "Run: python -m src.cli doctor and check the mcp_demo_server line.",
+        "Start SAGE and ask it to use a demo MCP tool."
+      ],
+      "verify": {"kind": "self_check", "self_check": "demo_mcp"},
+      "risk_notes": "Runs locally, no network. Tools are still gated by the Trust Core like any other tool.",
+      "status": "IMPLEMENTED_TESTED"
+    },
+    {
+      "id": "windows-mcp",
+      "name": "windows-mcp",
+      "enables": "Extra Windows desktop automation tools exposed over MCP (experimental).",
+      "type": "mcp",
+      "required_env": [],
+      "setup_steps": [
+        "Install windows-mcp on your system (outside SAGE; SAGE does not download anything).",
+        "Make sure the 'windows-mcp' command is on PATH ('windows-mcp --help' works in a terminal).",
+        "Add it to SAGE's MCP registry (config/mcp_servers.example.json shows the shape).",
+        "Run: python -m src.cli doctor and check the windows_mcp line."
+      ],
+      "verify": {"kind": "self_check", "self_check": "on_path", "arg": "windows-mcp"},
+      "risk_notes": "EXPERIMENTAL. Desktop automation in SAGE is not fully verified live; type-into-app results may vary.",
+      "status": "IMPLEMENTED_NOT_LIVE"
+    },
+    {
+      "id": "whatsapp",
+      "name": "WhatsApp (bridge)",
+      "enables": "Owner commands and draft approvals over WhatsApp via the local Node bridge.",
+      "type": "qr_pairing",
+      "required_env": [],
+      "setup_steps": [
+        "Install the bridge dependencies: in the bridge/ folder run npm install (manual owner step).",
+        "Start the bridge and link it as a device: WhatsApp > Linked devices > Link a device, then scan the QR the bridge shows.",
+        "Run: python -m src.cli whatsapp status to check the session.",
+        "Never tested with a real account by the developers; treat the first live session as the real test."
+      ],
+      "verify": {"kind": "self_check", "self_check": "whatsapp_bridge"},
+      "risk_notes": "QR pairing links SAGE to your WhatsApp account as a linked device. NOT TESTED LIVE. Drafts only: nothing is sent without your approval.",
+      "status": "IMPLEMENTED_NOT_LIVE"
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram gateway",
+      "enables": "Owner commands and task updates over a Telegram bot.",
+      "type": "api_key",
+      "required_env": ["SAGE_TELEGRAM_TOKEN"],
+      "setup_steps": [
+        "In Telegram, talk to @BotFather and create a bot (/newbot).",
+        "Copy the bot token into an environment variable named SAGE_TELEGRAM_TOKEN (never paste it into any file SAGE reads).",
+        "Restart SAGE so the gateway can read the variable."
+      ],
+      "verify": {"kind": "env_only"},
+      "risk_notes": "Messages go through Telegram's servers (not local-only). The gateway is not tested live with a real bot.",
+      "status": "PLANNED"
+    },
+    {
+      "id": "email-smtp",
+      "name": "Email sending (SMTP)",
+      "enables": "The email_send tool: SAGE can send an email from your account after asking you every time.",
+      "type": "api_key",
+      "required_env": ["SAGE_SMTP_HOST", "SAGE_SMTP_PORT", "SAGE_SMTP_USER", "SAGE_SMTP_PASSWORD", "SAGE_OWNER_EMAIL"],
+      "setup_steps": [
+        "In your mail provider, create an app password (for Gmail: account > Security > 2-Step Verification > App passwords).",
+        "Set environment variables: SAGE_SMTP_HOST (e.g. smtp.gmail.com), SAGE_SMTP_PORT (e.g. 465), SAGE_SMTP_USER (your address), SAGE_SMTP_PASSWORD (the app password), SAGE_OWNER_EMAIL (the one allowed recipient).",
+        "Restart SAGE. Credentials are read only from these variables, never stored.",
+        "Try: ask SAGE to email you a short note; it must show an approval card first."
+      ],
+      "verify": {"kind": "env_only"},
+      "risk_notes": "CRITICAL tool: always asks for approval. Recipients are restricted to SAGE_OWNER_EMAIL; max 3 recipients; 10 emails/day; no real send has been tested live.",
+      "status": "IMPLEMENTED_NOT_LIVE"
+    },
+    {
+      "id": "google-workspace",
+      "name": "Google Workspace",
+      "enables": "Gmail, Calendar and Drive access over OAuth (not built yet).",
+      "type": "oauth",
+      "required_env": [],
+      "setup_steps": [
+        "Not built yet. When it lands it will need a Google Cloud project, an OAuth client ID and a browser sign-in flow.",
+        "No setup is possible today; SAGE will refuse any Google Workspace task honestly."
+      ],
+      "verify": {"kind": "none"},
+      "risk_notes": "PLANNED only. Nothing in SAGE talks to Google today.",
+      "status": "PLANNED"
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "enables": "Reading and writing Notion pages and databases via MCP or API key (not built yet).",
+      "type": "mcp",
+      "required_env": ["SAGE_NOTION_TOKEN"],
+      "setup_steps": [
+        "Not built yet. When it lands: create a Notion integration, copy the token into SAGE_NOTION_TOKEN, and register the Notion MCP server in the registry."
+      ],
+      "verify": {"kind": "env_only"},
+      "risk_notes": "PLANNED only.",
+      "status": "PLANNED"
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "enables": "Issues, pull requests and file edits through the GitHub API or an MCP server.",
+      "type": "api_key",
+      "required_env": ["GITHUB_TOKEN"],
+      "setup_steps": [
+        "Create a personal access token on GitHub (Settings > Developer settings > Personal access tokens) with the smallest scopes you need.",
+        "Set it as the environment variable GITHUB_TOKEN.",
+        "Planned: an api_key tool and/or a GitHub MCP server registration in SAGE. The tools themselves are not built yet, so a token alone changes nothing today."
+      ],
+      "verify": {"kind": "env_only"},
+      "risk_notes": "PLANNED only. A token in the environment does not enable anything until the tools exist.",
+      "status": "PLANNED"
+    },
+    {
+      "id": "filesystem-mcp",
+      "name": "Filesystem MCP server",
+      "enables": "Extra file tools (search, move, archive) exposed over MCP in folders you allow.",
+      "type": "mcp",
+      "required_env": [],
+      "setup_steps": [
+        "Pick a filesystem MCP server implementation you trust and install it yourself (SAGE does not download anything).",
+        "Register it in SAGE's MCP registry (see config/mcp_servers.example.json).",
+        "Run: python -m src.cli doctor and check mcp_registry."
+      ],
+      "verify": {"kind": "self_check", "self_check": "mcp_registry"},
+      "risk_notes": "File tools from MCP are gated by the Trust Core, but they run outside SAGE's own workspace confinement - only allow folders you accept risk on.",
+      "status": "IMPLEMENTED_NOT_LIVE"
+    },
+    {
+      "id": "blender-mcp",
+      "name": "Blender MCP",
+      "enables": "Driving Blender scenes from SAGE through the Blender MCP add-on (not wired yet).",
+      "type": "mcp",
+      "required_env": [],
+      "setup_steps": [
+        "Not wired yet. When it lands it will need: Blender installed, its MCP add-on enabled, and 'uv' on PATH to run the MCP bridge."
+      ],
+      "verify": {"kind": "none"},
+      "risk_notes": "PLANNED only.",
+      "status": "PLANNED"
+    },
+    {
+      "id": "local-documents",
+      "name": "Local documents and PDF",
+      "enables": "make_pdf / make_docx / make_xlsx / make_markdown / make_csv document creation and read_document reading, entirely offline inside your workspace.",
+      "type": "cli",
+      "required_env": [],
+      "setup_steps": [
+        "Nothing to set up: the tools ship with SAGE and are pure standard library.",
+        "Ask SAGE in chat, e.g. 'make a one page PDF summary of this text'."
+      ],
+      "verify": {"kind": "self_check", "self_check": "document_tools"},
+      "risk_notes": "Outputs are confined to workspace roots and never overwrite existing files. read_document results are treated as untrusted external content.",
+      "status": "IMPLEMENTED_TESTED"
+    }
+  ]
+}

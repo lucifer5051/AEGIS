@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DESKTOP_CONFIG_PATH = Path.home() / ".aegis" / "desktop_config.json"
 
 DEFAULT_ALLOWED_TOOLS: List[str] = [
     "Snapshot",
@@ -46,6 +52,11 @@ DEFAULT_ALLOWED_APPLICATIONS: List[str] = [
     "mspaint.exe",
     "msedge.exe",
     "chrome.exe",
+    "brave.exe",
+    "firefox.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "pio.exe",
     "spotify.exe",
     "antigravity.exe",
     "explorer.exe",
@@ -76,18 +87,6 @@ DEFAULT_ALLOWED_SHORTCUTS: List[str] = [
 
 DEFAULT_APPLICATION_ALIASES: Dict[str, str] = {
     "notepad": "notepad.exe",
-    "chrome": "chrome.exe",
-    "google chrome": "chrome.exe",
-    "edge": "msedge.exe",
-    "edge.exe": "msedge.exe",
-    "microsoft edge": "msedge.exe",
-    "msedge": "msedge.exe",
-    # The owner-facing default browser. Chrome keeps its alias because
-    # chrome.exe is allowlisted; Brave does not (brave.exe is not).
-    "browser": "msedge.exe",
-    "web browser": "msedge.exe",
-    "default browser": "msedge.exe",
-    "internet": "msedge.exe",
     "file explorer": "explorer.exe",
     "explorer": "explorer.exe",
     "settings": "systemsettings.exe",
@@ -111,6 +110,15 @@ def _default_workspace_roots() -> List[str]:
             return [str(Path(p).expanduser()) for p in entries]
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return [str(Path(base) / "SAGE" / "workspace")]
+
+
+def find_browseros_neo_executable() -> Optional[str]:
+    """Locate BrowserOS neo executable from SAGE_BROWSER_EXE or standard install path."""
+    override = os.environ.get("SAGE_BROWSER_EXE", "").strip()
+    if override:
+        return override
+    neo = Path(os.environ.get("LOCALAPPDATA", "")) / "BrowserClaw" / "Application" / "chrome.exe"
+    return str(neo) if neo.is_file() else None
 
 
 class WindowsMCPConfig(BaseModel):
@@ -154,6 +162,14 @@ class WindowsMCPConfig(BaseModel):
         default_factory=lambda: dict(DEFAULT_APPLICATION_ALIASES),
         description="Data-driven friendly application name aliases mapped to .exe names.",
     )
+    browser_executable: Optional[str] = Field(
+        default=None,
+        description=(
+            "The browser SAGE opens pages in. SAGE opens BrowserOS neo only; set this "
+            "to neo's chrome.exe when it lives somewhere other than the default. "
+            "load_default() fills it in when neo is installed."
+        ),
+    )
     allowed_tools: List[str] = Field(
         default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS),
         description="Strict whitelist of allowed tool names.",
@@ -183,6 +199,33 @@ class WindowsMCPConfig(BaseModel):
             "write inside. Override with SAGE_WORKSPACE_ROOTS (path-separated)."
         ),
     )
+
+    @classmethod
+    def load_default(cls) -> "WindowsMCPConfig":
+        """Load the desktop config the user saved, or a disabled default.
+
+        Nothing enabled in the file means no desktop tools are registered, so a
+        broken or absent file can never widen what SAGE may do.
+        """
+        path = DEFAULT_DESKTOP_CONFIG_PATH
+        if not path.is_file():
+            return cls(enabled=False)
+        try:
+            cfg = cls.model_validate(json.loads(path.read_text(encoding="utf-8")))
+            if not cfg.browser_executable:
+                neo = find_browseros_neo_executable()
+                if neo:
+                    # Every browser word means the one browser SAGE opens:
+                    # BrowserOS neo. Named words resolve through the alias map,
+                    # which points them all at neo's own chrome.exe.
+                    aliases = dict(cfg.application_aliases)
+                    for k in ("browser", "web browser", "default browser", "internet", "broswser", "browser app", "the browser"):
+                        aliases[k] = neo
+                    cfg = cfg.model_copy(update={"browser_executable": neo, "application_aliases": aliases})
+            return cfg
+        except Exception as exc:
+            logger.warning("Ignoring unreadable desktop config %s: %s", path, exc)
+            return cls(enabled=False)
 
     @field_validator("executable_path")
     @classmethod

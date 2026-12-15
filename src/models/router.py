@@ -71,6 +71,13 @@ class ModelRouter:
         if explicit_target:
             resolved_id = self._registry.resolve_alias(explicit_target)
             desc = self._registry.get_model(resolved_id)
+            if not desc and "/" in resolved_id:
+                # Discovery lists local models provider-qualified (ollama/qwen3.5:4b)
+                # while the gateway registers them bare; accept both spellings.
+                unprefixed = resolved_id.split("/", 1)[1]
+                alt = self._registry.get_model(unprefixed)
+                if alt is not None:
+                    resolved_id, desc = unprefixed, alt
             if not desc:
                 raise ModelRoutingError(
                     f"Requested model or alias '{explicit_target}' (resolved to '{resolved_id}') not found in registry."

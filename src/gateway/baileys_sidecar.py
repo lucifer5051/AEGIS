@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -124,6 +125,8 @@ class BaileysSidecarSupervisor(WhatsAppTransport):
         self._inbound_queue: List[Dict[str, Any]] = []
         self._queue_lock = threading.Lock()
         self._connected: bool = False
+        self._last_status: str = ""
+        self._qr_png: str = ""
         self._reader_thread: Optional[threading.Thread] = None
         self._stderr_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -135,6 +138,15 @@ class BaileysSidecarSupervisor(WhatsAppTransport):
             self.start()
 
     @property
+    def is_alive(self) -> bool:
+        """Whether the sidecar child process exists, connected or still pairing.
+
+        A bridge that is showing a QR code has not connected yet, so liveness
+        must not be inferred from the connection state; treat only a dead child
+        as a crash.
+        """
+        return self._process is not None and self._process.poll() is None
+
     def is_connected(self) -> bool:
         """Whether the sidecar process is active and the connection is established."""
         if self._process is None or self._process.poll() is not None:
@@ -242,7 +254,20 @@ class BaileysSidecarSupervisor(WhatsAppTransport):
 
             if envelope.type == SidecarEventType.CONNECTION_UPDATE:
                 status = envelope.payload.get("status", "")
-                self._connected = status in ("open", "connected")
+                self._connected = status in ("open", "connected") and bool(
+                    envelope.payload.get("registered", True)
+                )
+                self._last_status = status
+                qr_png = envelope.payload.get("qr")
+                if qr_png:
+                    self._qr_png = qr_png
+                    # The UI manager watches this process's stderr; the QR must
+                    # reach it as a parseable marker, not as raw stdout traffic.
+                    try:
+                        sys.stderr.write("[SAGE_QR_JSON]" + json.dumps({"qr_png": qr_png}) + "\n")
+                        sys.stderr.flush()
+                    except Exception:
+                        logger.debug("Could not emit QR marker to stderr", exc_info=True)
                 logger.info("Sidecar connection status updated: %s", status)
             elif envelope.type == SidecarEventType.INBOUND_MESSAGE:
                 with self._queue_lock:

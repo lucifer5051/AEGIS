@@ -87,10 +87,11 @@ def attach(sage_app: Any) -> None:
     if tool_broker and not _already_patched(tool_broker, "invoke"):
         _orig_invoke = tool_broker.invoke
 
-        def _invoke_patched(tool_name: str, arguments: Any = None, **kwargs):
+        def _invoke_patched(*call_args, **kwargs):
+            tool_name = call_args[0] if call_args else kwargs.get("tool_name", "unknown")
             bus.emit(EventType.TOOL_STARTED, message=f"→ {tool_name}", component="tool_broker", status="RUNNING", tool=tool_name)
             try:
-                result = _orig_invoke(tool_name, arguments, **kwargs)
+                result = _orig_invoke(*call_args, **kwargs)
                 status = getattr(getattr(result, "status", None), "value", str(getattr(result, "status", "ok")))
                 if "DENIED" in status.upper():
                     bus.emit(EventType.TOOL_DENIED, message=f"✗ {tool_name} denied", component="tool_broker", status="DENIED", tool=tool_name)

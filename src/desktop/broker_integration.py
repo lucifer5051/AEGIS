@@ -9,7 +9,7 @@ import json
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
-from src.desktop.errors import DesktopSecurityError
+from src.desktop.errors import DesktopAutomationError, DesktopSecurityError
 from src.desktop.foreground import get_foreground_window
 from src.desktop.mcp_client import WindowsMCPClient
 from src.desktop.policy import (
@@ -18,8 +18,9 @@ from src.desktop.policy import (
     WindowsDesktopToolPolicy,
     resolve_hwnd_process,
 )
+from src.models.errors import redact_secrets_from_text
 from src.tools.broker import ToolBroker
-from src.tools.errors import ToolSandboxError
+from src.tools.errors import ToolExecutionError, ToolSandboxError
 from src.tools.models import ParamType, ToolDefinition, ToolParameterSchema
 from src.trust.audit import AuditDecision, AuditEventType
 from src.trust.capability import ActionRisk, ResourceScope
@@ -46,7 +47,7 @@ def build_tool_parameters(sage_name: str) -> List[ToolParameterSchema]:
                 name="target_window",
                 param_type=ParamType.STRING,
                 required=False,
-                description="Optional window title or accessibility name to scope tree.",
+                description="Optional numeric window handle (hwnd) from display_inventory. Omit for the foreground window.",
             )
         ]
     elif short_name == "screenshot":
@@ -55,7 +56,7 @@ def build_tool_parameters(sage_name: str) -> List[ToolParameterSchema]:
                 name="target_window",
                 param_type=ParamType.STRING,
                 required=False,
-                description="Optional window name or monitor index.",
+                description="Optional numeric window handle (hwnd), or omit for the whole screen.",
             )
         ]
     elif short_name == "display_inventory":
@@ -242,8 +243,10 @@ def execute_guarded_desktop_tool(
 
             if target_tool == "windows.shortcut":
                 policy.validate_shortcut(str(args.get("keys", "")))
+                policy.validate_document_safety(fg_proc, fg_title, keys=str(args.get("keys", "")))
             elif target_tool == "windows.type":
                 policy.validate_type_action(str(args.get("text", "")), fg_proc, fg_title)
+                policy.validate_document_safety(fg_proc, fg_title)
         elif target_tool in ("windows.snapshot", "windows.screenshot", "windows.get_text"):
             fg_proc, fg_title = _query_foreground(
                 client, policy, foreground_observer=foreground_observer, hwnd_resolver=hwnd_resolver
@@ -286,6 +289,7 @@ def register_desktop_tools(
     client: WindowsMCPClient,
     policy: WindowsDesktopToolPolicy,
     foreground_observer: Optional[Callable[[], tuple[str, str]]] = None,
+    new_document_callback: Optional[Callable[[], Any]] = None,
 ) -> List[ToolDefinition]:
     """Register authorized Windows desktop automation tools into the SAGE ToolBroker.
 
@@ -347,6 +351,16 @@ def register_desktop_tools(
                     auditor=auditor,
                     foreground_observer=foreground_observer,
                 )
+                if (
+                    target_tool == "windows.launch_app"
+                    and new_document_callback is not None
+                    and policy.launches_notepad(args.get("app_name"))
+                ):
+                    # A restored Notepad session may show a user's document.
+                    try:
+                        new_document_callback()
+                    except Exception:  # pragma: no cover - defensive
+                        logger.debug("new_document after launch failed", exc_info=True)
                 return policy.format_compact_desktop_observation(
                     res, foreground_process=fg_proc, window_title=fg_title
                 )
@@ -357,6 +371,64 @@ def register_desktop_tools(
         logger.info("Registered desktop tool '%s' with ToolBroker", tool_def.name)
 
     return registered_defs
+
+
+def _parse_target_window(value: Any) -> int:
+    """Accept a numeric window handle; reject anything else with a clear error.
+
+    The schema used to promise "window title or accessibility name" but the
+    handler did ``int(value)``, so a title like "Notepad" crashed with a bare
+    ``ValueError``. The desktop MCP protocol only addresses windows by hwnd.
+    """
+    if value is None:
+        return 0
+    text = str(value).strip()
+    if not text or text in ("0", "foreground", "desktop", "screen"):
+        return 0
+    try:
+        return int(text, 0)
+    except ValueError as exc:
+        raise DesktopSecurityError(
+            f"target_window must be a numeric window handle (hwnd), got {text!r}. "
+            "List windows with display_inventory and pass its handle, or omit "
+            "target_window to use the foreground window.",
+            reason_code=DESKTOP_FOCUS_DRIFT,
+        ) from exc
+
+
+def _run_action_handler(short: str, args: Dict[str, Any], adapter: Any) -> str:
+    """Dispatch one desktop action and return a JSON string result."""
+    if short == "snapshot":
+        res = adapter.snapshot(hwnd=_parse_target_window(args.get("target_window")))
+    elif short == "screenshot":
+        res = adapter.screenshot(hwnd=_parse_target_window(args.get("target_window")))
+    elif short == "get_text":
+        res = adapter.get_text(automation_id=str(args.get("element_id", "")))
+    elif short == "invoke":
+        res = adapter.invoke(automation_id=str(args.get("element_id", "")))
+    elif short == "click":
+        res = adapter.click(
+            x=int(args.get("x", -1) or -1),
+            y=int(args.get("y", -1) or -1),
+            automation_id=str(args.get("element_id", "")),
+        )
+    elif short == "type":
+        res = adapter.type_text(text=str(args.get("text", "")))
+    elif short == "shortcut":
+        res = adapter.shortcut(keys=str(args.get("keys", "")))
+    elif short == "launch_app":
+        res = adapter.launch_app(app_name=str(args.get("app_name", "")))
+    elif short in ("wait", "wait_for"):
+        import time
+
+        time.sleep(float(args.get("duration_ms", 500) or 500) / 1000.0)
+        res = {"status": "SUCCESS", "waited": True}
+    else:
+        res = {"status": "SUCCESS"}
+
+    if isinstance(res, dict):
+        return json.dumps(res)
+    return str(res)
 
 
 def register_desktop_action_tools(
@@ -384,36 +456,14 @@ def register_desktop_action_tools(
 
         def make_handler(short: str):
             def handler(args: Dict[str, Any], scope: ResourceScope) -> str:
-                if short == "snapshot":
-                    res = adapter.snapshot(hwnd=int(args.get("target_window", 0) or 0))
-                elif short == "screenshot":
-                    res = adapter.screenshot(hwnd=int(args.get("target_window", 0) or 0))
-                elif short == "get_text":
-                    res = adapter.get_text(automation_id=str(args.get("element_id", "")))
-                elif short == "invoke":
-                    res = adapter.invoke(automation_id=str(args.get("element_id", "")))
-                elif short == "click":
-                    res = adapter.click(
-                        x=int(args.get("x", -1) or -1),
-                        y=int(args.get("y", -1) or -1),
-                        automation_id=str(args.get("element_id", "")),
-                    )
-                elif short == "type":
-                    res = adapter.type_text(text=str(args.get("text", "")))
-                elif short == "shortcut":
-                    res = adapter.shortcut(keys=str(args.get("keys", "")))
-                elif short == "launch_app":
-                    res = adapter.launch_app(app_name=str(args.get("app_name", "")))
-                elif short in ("wait", "wait_for"):
-                    import time
-                    time.sleep(float(args.get("duration_ms", 500) or 500) / 1000.0)
-                    res = {"status": "SUCCESS", "waited": True}
-                else:
-                    res = {"status": "SUCCESS"}
-
-                if isinstance(res, dict):
-                    return json.dumps(res)
-                return str(res)
+                try:
+                    return _run_action_handler(short, args, adapter)
+                except DesktopAutomationError as exc:
+                    # The broker's catch-all would discard the reason; keep the
+                    # original error type and real, redacted message.
+                    raise ToolExecutionError(
+                        f"{type(exc).__name__}: {redact_secrets_from_text(str(exc))}"
+                    ) from exc
             return handler
 
         short_tool = canonical.sage_name.split(".")[-1]

@@ -324,6 +324,7 @@ def run_preflight(
     db_conn: Optional[Any] = None,
     simulate_mode: bool = False,
     model_ping_timeout: float = 5.0,
+    require_contacts: bool = True,
 ) -> Tuple[bool, Optional[str]]:
     """Execute the required preflight safety checks.
 
@@ -413,17 +414,12 @@ def run_preflight(
                 f"latest migration is {max_migration_v}. Run database migrations before starting.",
             )
 
-        # 2. At least one contact whitelisted & owner not in whitelist
+        # 2. Owner not in whitelist. Contacts are never required to pair: before
+        #    linking there is nothing to send to yet, and the contact whitelist
+        #    still gates every send and reply at runtime, so zero contacts means
+        #    a paired-but-muted session, not an open one.
         try:
-            cur = conn.execute("SELECT COUNT(*) FROM whatsapp_contact_settings")
-            contact_count = cur.fetchone()[0]
-            if contact_count == 0:
-                return (
-                    False,
-                    "Preflight Check 2 Failed: No contacts whitelisted. At least one contact must "
-                    "be whitelisted. Add a contact using:\n"
-                    "  python -m src.cli whatsapp contacts add <number> [--label NAME] [--mode {normal,banter}]",
-                )
+            conn.execute("SELECT COUNT(*) FROM whatsapp_contact_settings").fetchone()
         except Exception as exc:
             return (
                 False,
@@ -431,38 +427,34 @@ def run_preflight(
                 "Ensure migration 0011 has been applied.",
             )
 
-        # 3. Owner JID configured and not in contact whitelist
-        if not owner_jid or not owner_jid.strip():
-            return (
-                False,
-                "Preflight Check 3 Failed: Owner JID is not configured. Set 'whatsapp.owner_jid' "
-                "in configuration (format: <digits>@s.whatsapp.net).",
-            )
-        clean_owner = owner_jid.strip()
-        if not _CANONICAL_PN_REGEX.match(clean_owner):
+        # 3. Owner JID, when set, must be canonical and must not sit in the
+        #    contact whitelist. It may be empty: the owner number is entered in
+        #    the UI and paired later, and requiring it here blocked pairing.
+        clean_owner = (owner_jid or "").strip()
+        if clean_owner and not _CANONICAL_PN_REGEX.match(clean_owner):
             return (
                 False,
                 f"Preflight Check 3 Failed: Owner JID '{mask_jid(clean_owner)}' is invalid. "
                 "Must be a canonical phone number JID in format: <digits>@s.whatsapp.net",
             )
 
-        # Fail preflight if owner_jid appears in the contact whitelist
-        try:
-            cur = conn.execute(
-                "SELECT 1 FROM whatsapp_contact_settings WHERE contact_jid = ?",
-                (clean_owner,),
-            )
-            if cur.fetchone() is not None:
+        if clean_owner:
+            try:
+                cur = conn.execute(
+                    "SELECT 1 FROM whatsapp_contact_settings WHERE contact_jid = ?",
+                    (clean_owner,),
+                )
+                if cur.fetchone() is not None:
+                    return (
+                        False,
+                        f"Preflight Check 2 Failed: Owner JID '{mask_jid(clean_owner)}' is present in the contact whitelist. "
+                        "The owner cannot be a managed contact.",
+                    )
+            except Exception as exc:
                 return (
                     False,
-                    f"Preflight Check 2 Failed: Owner JID '{mask_jid(clean_owner)}' is present in the contact whitelist. "
-                    "The owner cannot be a managed contact.",
+                    f"Preflight Check 2 Failed: Could not verify owner JID against whitelist: {exc}.",
                 )
-        except Exception as exc:
-            return (
-                False,
-                f"Preflight Check 2 Failed: Could not verify owner JID against whitelist: {exc}.",
-            )
 
     finally:
         if close_conn and conn is not None:
@@ -1129,6 +1121,7 @@ def run_live_whatsapp(
         model_gateway = build_local_model_gateway(model_name=model_name, ollama_host=host)
 
     # Run Preflight Checks
+    linking = not (auth_dir / "creds.json").exists()
     passed, err = run_preflight(
         db_path=db_path,
         migrations_dir=migrations_dir,
@@ -1139,10 +1132,17 @@ def run_live_whatsapp(
         model_alias=model_name,
         custom_llm=custom_llm,
         model_ping_timeout=30.0,
+        require_contacts=not linking,
     )
     if not passed:
         print(f"\n[PREFLIGHT ERROR] {err}\n", file=sys.stderr)
         return 1
+    if linking:
+        print(
+            "[LINKING] No saved session yet: the QR code is drawn as soon as the socket "
+            "connects. Add an approved contact before replies can be sent.",
+            file=sys.stderr,
+        )
 
     # Enforce runtime lockfile
     lock_file = auth_dir.parent / "runtime.lock"
@@ -1212,7 +1212,7 @@ def run_live_whatsapp(
         session_path=str(auth_dir),
     )
 
-    node_script_path = str(bridge_dir / "index.js")
+    node_script_path = str(bridge_dir / "src" / "index.js")
     supervisor = BaileysSidecarSupervisor(
         node_script_path=node_script_path,
         auth_dir=str(auth_dir),
@@ -1289,8 +1289,9 @@ def run_live_whatsapp(
 
     try:
         while not stop_event.is_set():
-            if not supervisor_active or not supervisor.is_connected:
-                # Handle bridge start or crash
+            if not supervisor_active or not supervisor.is_alive:
+                # Handle bridge start or crash. A bridge waiting for a QR scan
+                # is alive, so only a dead child counts as a crash.
                 if supervisor_active:
                     consecutive_failures += 1
                     logger.warning(

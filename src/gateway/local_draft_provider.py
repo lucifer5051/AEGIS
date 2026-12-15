@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.config.models import NetworkMode
 from src.config.policy_models import NetworkPolicy, SecurityPolicy
+from src.agent.context_window import resolve_num_ctx
 from src.gateway.drafts import DraftContext, DraftResult
 from src.memory.contact_memory import EncryptedContactMemoryStore
 from src.models.domain import ModelRequest, TaskCategory
@@ -630,7 +631,7 @@ class LocalDraftProvider:
         banned_terms_path: Optional[str] = None,
         protected_topics_path: Optional[str] = None,
         num_predict: int = 160,
-        num_ctx: int = 4096,
+        num_ctx: Optional[int] = None,
         keep_alive: str = "60m",
         timeout_seconds: float = 60.0,
         initial_timeout_seconds: float = 30.0,
@@ -648,7 +649,9 @@ class LocalDraftProvider:
         self._protected_topics = load_protected_topics(protected_topics_path)
         self._marathi_markers = load_marathi_markers(language_markers_path)
         self._num_predict = num_predict
-        self._num_ctx = num_ctx
+        # One num_ctx value everywhere: the configured value clamped by
+        # resolve_num_ctx (env SAGE_NUM_CTX, model limit, 16384 ceiling).
+        self._num_ctx = resolve_num_ctx(num_ctx)
         self._keep_alive = keep_alive
         self._timeout_seconds = timeout_seconds
         self._initial_timeout_seconds = initial_timeout_seconds

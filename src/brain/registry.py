@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -178,6 +179,122 @@ class AgentRegistry:
                 ON session_messages(session_id, timestamp)
             """)
             self._conn.commit()
+            self._init_memory_db()
+
+    def _init_memory_db(self) -> None:
+        """Long-chat memory tables: one rolling summary per chat, durable facts.
+
+        Created with IF NOT EXISTS on the app's own connection, so no migration
+        file and no second key is needed. Fact search uses FTS5 when this SQLite
+        build has it, else a LIKE scan.
+        """
+        cur = self._conn.cursor()
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS conversation_summaries ("
+            "session_id TEXT PRIMARY KEY, summary TEXT NOT NULL, "
+            "covered_until TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS conversation_facts ("
+            "fact_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, fact TEXT NOT NULL, "
+            "created_at TEXT NOT NULL)"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversation_facts_session "
+            "ON conversation_facts(session_id, created_at)"
+        )
+        self._fts_available = False
+        try:
+            cur.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS conversation_facts_fts "
+                "USING fts5(fact, session_id UNINDEXED)"
+            )
+            self._fts_available = True
+        except Exception:
+            self._fts_available = False
+        self._conn.commit()
+
+    def save_summary(self, session_id: str, summary: str, covered_until: str) -> None:
+        """Store the rolling summary of a chat, replacing the previous one."""
+        if not self._conn:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO conversation_summaries(session_id, summary, covered_until, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET "
+                "summary=excluded.summary, covered_until=excluded.covered_until, updated_at=excluded.updated_at",
+                (session_id, summary, covered_until, now),
+            )
+            self._conn.commit()
+
+    def get_summary(self, session_id: str) -> tuple[str, str]:
+        """Return (summary, covered_until) for a chat, or ("", "")."""
+        if not self._conn:
+            return "", ""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT summary, covered_until FROM conversation_summaries WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        return (str(row[0]), str(row[1])) if row else ("", "")
+
+    def add_fact(self, session_id: str, fact: str) -> str:
+        """Keep one durable fact about this chat."""
+        fact_id = f"fact-{uuid4().hex[:16]}"
+        if not self._conn:
+            return fact_id
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO conversation_facts(fact_id, session_id, fact, created_at) VALUES (?, ?, ?, ?)",
+                (fact_id, session_id, fact, now),
+            )
+            if getattr(self, "_fts_available", False):
+                try:
+                    self._conn.execute(
+                        "INSERT INTO conversation_facts_fts(rowid, fact, session_id) "
+                        "SELECT rowid, fact, session_id FROM conversation_facts WHERE fact_id = ?",
+                        (fact_id,),
+                    )
+                except Exception:
+                    logger.debug("FTS insert failed; LIKE search still covers this fact", exc_info=True)
+            self._conn.commit()
+        return fact_id
+
+    def search_facts(self, session_id: str, query: str, limit: int = 5) -> List[str]:
+        """Top-k facts for this chat matching the query (FTS5, else LIKE)."""
+        if not self._conn:
+            return []
+        terms = [t for t in re.findall(r"[a-z0-9]+", (query or "").lower()) if len(t) > 2][:8]
+        with self._lock:
+            if not terms:
+                rows = self._conn.execute(
+                    "SELECT fact FROM conversation_facts WHERE session_id = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (session_id, limit),
+                ).fetchall()
+                return [str(r[0]) for r in rows]
+            if getattr(self, "_fts_available", False):
+                match = " OR ".join(terms)
+                try:
+                    rows = self._conn.execute(
+                        "SELECT f.fact FROM conversation_facts_fts s "
+                        "JOIN conversation_facts f ON f.rowid = s.rowid "
+                        "WHERE conversation_facts_fts MATCH ? AND s.session_id = ? LIMIT ?",
+                        (match, session_id, limit),
+                    ).fetchall()
+                    return [str(r[0]) for r in rows]
+                except Exception:
+                    logger.debug("FTS fact search failed; falling back to LIKE", exc_info=True)
+            clause = " OR ".join("fact LIKE ?" for _ in terms)
+            params: List[Any] = [session_id] + [f"%{t}%" for t in terms] + [limit]
+            rows = self._conn.execute(
+                f"SELECT fact FROM conversation_facts WHERE session_id = ? AND ({clause}) "
+                "ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [str(r[0]) for r in rows]
 
     def _load_from_db(self) -> None:
         with self._lock:

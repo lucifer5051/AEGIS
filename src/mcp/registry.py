@@ -120,6 +120,20 @@ class MCPRegistry:
                 except Exception as exc:
                     raise MCPConfigError(f"Invalid MCP server entry in '{cfg_file}': {exc}") from exc
                 _validate_command_path(sc.command, allowed_dirs)
+                args = list(sc.args)
+                for idx, arg in enumerate(args):
+                    if not arg or arg.startswith("-"):
+                        continue
+                    candidate = Path(arg)
+                    if candidate.is_absolute():
+                        continue
+                    if ".." in candidate.parts:
+                        raise MCPConfigError(f"Relative MCP argument path cannot contain '..': {arg!r}")
+                    resolved = (root / candidate).resolve()
+                    if resolved.exists() and resolved.is_file():
+                        args[idx] = str(resolved)
+                if args != list(sc.args):
+                    sc = sc.model_copy(update={"args": args})
                 servers[sc.name] = sc
         return cls(servers)
 

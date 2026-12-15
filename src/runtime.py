@@ -146,6 +146,15 @@ class SageApplication:
             trustcore_tier = TrustCoreAutonomyTier.STRICT_MANUAL
 
         self._trust_authority = build_trust_authority(self._conn, autonomy_tier=trustcore_tier)
+
+        # Prompt 28 Phase 3.1: an owner-set permission level wins over the config tier.
+        try:
+            from src.agent.permissions import apply_level_to_authority, level_file_path
+
+            if level_file_path().exists():
+                self._permission_level = apply_level_to_authority(self._trust_authority)
+        except Exception:  # pragma: no cover - missing/corrupt level file keeps config tier
+            pass
         self._approval_store = ApprovalStore(self._conn)
 
         # =====================================================================
@@ -180,6 +189,27 @@ class SageApplication:
                 registry.register_provider(local_adapter)
             except Exception as exc:
                 logger.info("Local reasoning model not initialized: %s", exc)
+
+            # Prefer the real local Ollama model when Ollama is answering
+            # (Prompt 28 Phase 5.1: Skill Forge needs a real model, not the offline stub).
+            try:
+                import json as _json
+                import urllib.request as _urllib
+
+                _opener = _urllib.build_opener(_urllib.ProxyHandler({}))
+                with _opener.open("http://127.0.0.1:11434/api/tags", timeout=1.5) as _resp:
+                    _json.loads(_resp.read().decode("utf-8", errors="replace"))
+                from src.models.adapters.ollama import OllamaProviderAdapter
+
+                _ollama = OllamaProviderAdapter(
+                    default_model=os.environ.get("SAGE_MODEL", "").strip() or "qwen3.5:4b"
+                )
+                registry.register_provider(_ollama)
+                for _alias in ("local", "fast", "balanced", "coding"):
+                    registry.set_alias(_alias, _ollama.default_model)
+                logger.info("Registered OllamaProviderAdapter (%s) from 127.0.0.1:11434", _ollama.default_model)
+            except Exception as exc:
+                logger.info("Ollama adapter not registered: %s", exc)
 
             # Ensure an authoritative local offline fallback exists if no weights are resident
             if not registry.list_models():
@@ -219,9 +249,28 @@ class SageApplication:
         self._desktop_client = desktop_client
         self._desktop_policy: Optional[WindowsDesktopToolPolicy] = None
         self._deterministic_desktop_tools: Optional[DeterministicDesktopTools] = None
-        if self._desktop_client is None and windows_mcp_config is not None and windows_mcp_config.enabled:
-            self._desktop_policy = WindowsDesktopToolPolicy(windows_mcp_config)
-            self._desktop_client = WindowsMCPClient(windows_mcp_config, policy=self._desktop_policy)
+        if self._desktop_client is None:
+            if windows_mcp_config is None:
+                windows_mcp_config = WindowsMCPConfig.load_default()
+            if windows_mcp_config.enabled:
+                from src.desktop.client import DEFAULT_WATCHER_EXE_PATH
+
+                watcher = DEFAULT_WATCHER_EXE_PATH
+                if Path(watcher).is_file():
+                    # The observer gives the action adapter its launch/click tools.
+                    self._desktop_client = DesktopObserverClient(executable_path=watcher)
+                elif windows_mcp_config.executable_path and Path(
+                    windows_mcp_config.executable_path
+                ).is_file():
+                    self._desktop_policy = WindowsDesktopToolPolicy(windows_mcp_config)
+                    self._desktop_client = WindowsMCPClient(
+                        windows_mcp_config, policy=self._desktop_policy
+                    )
+                else:
+                    logger.warning(
+                        "Desktop tools are enabled but neither the watcher nor the "
+                        "windows-mcp executable exists; desktop tools stay off."
+                    )
 
         if self._desktop_client is not None:
             config = getattr(self._desktop_client, "_config", None) or windows_mcp_config or WindowsMCPConfig(enabled=True)
@@ -230,12 +279,17 @@ class SageApplication:
             if isinstance(self._desktop_client, DesktopObserverClient):
                 adapter = DesktopActionAdapter(client=self._desktop_client, policy=policy)
                 register_desktop_action_tools(self._tool_broker, adapter, policy)
-            else:
-                register_desktop_tools(self._tool_broker, self._desktop_client, policy)
             self._deterministic_desktop_tools = DeterministicDesktopTools(
                 client=self._desktop_client,
                 policy=policy,
             )
+            if not isinstance(self._desktop_client, DesktopObserverClient):
+                register_desktop_tools(
+                    self._tool_broker,
+                    self._desktop_client,
+                    policy,
+                    new_document_callback=self._deterministic_desktop_tools.new_document,
+                )
             register_deterministic_desktop_tools(
                 self._tool_broker, self._deterministic_desktop_tools
             )
@@ -294,6 +348,8 @@ class SageApplication:
         else:
             self._forge_enabled = True
         self._supervisor._forge_enabled = self._forge_enabled
+        if self._desktop_policy is not None:
+            self._supervisor.on_goal_start = self._desktop_policy.begin_task
         self._forge_startup_report: Dict[str, Any] = {"loaded": [], "skipped": []}
 
         def _local_research(q: str) -> str:

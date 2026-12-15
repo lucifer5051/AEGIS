@@ -420,7 +420,7 @@ def test_smoke_test_end_to_end_real_adapter_with_stub(ollama_stub):
     assert first_req.get("think") is False
     assert first_req.get("keep_alive") == "60m"
     assert first_req.get("options", {}).get("num_predict") == 160
-    assert first_req.get("options", {}).get("num_ctx") == 4096
+    assert first_req.get("options", {}).get("num_ctx") == 8192
 
 
 def test_smoke_test_with_thinking_model_output(ollama_stub):
@@ -493,7 +493,7 @@ def test_non_drafting_ollama_call_unaffected(ollama_stub):
     chat_requests = [r for r in ollama_stub["handler"].received_requests if r["path"] == "/api/chat"]
     assert len(chat_requests) == 1
     assert chat_requests[0]["payload"]["think"] is False
-    assert chat_requests[0]["payload"]["options"]["num_ctx"] == 4096
+    assert chat_requests[0]["payload"]["options"]["num_ctx"] == 8192
     assert chat_requests[0]["payload"]["keep_alive"] == "60m"
 
 

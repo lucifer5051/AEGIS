@@ -98,6 +98,42 @@ function randomHumanDelay() {
 
 let connectionHandle = null;
 
+// One send at a time, in arrival order: parallel sends break WhatsApp's
+// per-chat ordering and trip the rate limiter.
+const sendQueue = { running: Promise.resolve() };
+
+// Inbound message ids already forwarded, so a WhatsApp redelivery (common
+// around reconnects) does not reach SAGE twice.
+const seenMessageIds = new Set();
+const SEEN_MESSAGE_CAP = 2048;
+
+function isDuplicateMessage(messageId) {
+  if (!messageId) return false;
+  if (seenMessageIds.has(messageId)) return true;
+  if (seenMessageIds.size >= SEEN_MESSAGE_CAP) {
+    // Drop the oldest quarter instead of failing to dedupe forever.
+    const drop = Math.floor(SEEN_MESSAGE_CAP / 4);
+    let i = 0;
+    for (const id of seenMessageIds) {
+      seenMessageIds.delete(id);
+      if (++i >= drop) break;
+    }
+  }
+  seenMessageIds.add(messageId);
+  return false;
+}
+
+/** Wait until the socket is open AND the device is registered before sending. */
+async function waitForConnectedSocket(timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const sock = connectionHandle ? connectionHandle.getSocket() : null;
+    if (sock && sock.user && sock.authState?.creds?.registered) return sock;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return null;
+}
+
 async function handleOutboundSend(payload, correlationId) {
   const recipientJid = payload.recipient_jid || payload.target_jid || payload.recipient;
   const text = payload.text;
@@ -136,11 +172,11 @@ async function handleOutboundSend(payload, correlationId) {
     return;
   }
 
-  const sock = connectionHandle ? connectionHandle.getSocket() : null;
+  const sock = await waitForConnectedSocket();
   if (!sock) {
     sendEnvelope(EventTypes.ERROR, {
       code: 'NOT_CONNECTED',
-      error: 'WhatsApp socket is not connected'
+      error: 'WhatsApp socket is not connected (or the device is not yet registered)'
     }, correlationId);
     return;
   }
@@ -239,7 +275,16 @@ rl.on('line', async (line) => {
       break;
 
     case EventTypes.OUTBOUND_SEND:
-      await handleOutboundSend(payload, correlation_id);
+      // Serialized: each send waits for the previous one to finish.
+      sendQueue.running = sendQueue.running
+        .then(() => handleOutboundSend(payload, correlation_id))
+        .catch((err) => {
+          logDiagnostic('SEND_ERROR', `Queued send failed: ${err.message}`);
+          sendEnvelope(EventTypes.ERROR, {
+            code: 'SEND_FAILED',
+            error: err.message
+          }, correlation_id);
+        });
       break;
 
     default:
@@ -284,6 +329,10 @@ async function main() {
           });
 
           if (normalized) {
+            if (isDuplicateMessage(normalized.message_id)) {
+              logDiagnostic('DEDUPE', `Dropped redelivered message ${normalized.message_id}`);
+              continue;
+            }
             sendEnvelope(EventTypes.INBOUND_MESSAGE, normalized);
           }
         }

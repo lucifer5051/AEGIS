@@ -1,0 +1,32 @@
+{
+  "comment": "Data-driven browser name -> executable map. SAGE opens exactly one browser: BrowserOS neo. Every known browser word (and every vague word in 'generic') resolves to neo's own chrome.exe, so asking for Chrome, Edge, Firefox, Brave, opera or a misspelling still opens neo and never another browser. A candidate is an exe name (searched on PATH, App Paths and the vendor install dirs) or a full path with %VARS%. The Settings path desktop_config.json browser_executable overrides the file path. When neo is not installed nothing resolves and the caller reports the path it expected.",
+  "generic": ["browser", "web browser", "default browser", "the browser", "internet", "the internet", "broswser", "browser app"],
+  "default": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+  "names": {
+    "chrome": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "google chrome": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "googlechrome": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "chrome browser": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "chorme": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "chrom": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "googel chrome": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "edge": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "microsoft edge": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "msedge": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "ms edge": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "edge browser": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "brave": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "brave browser": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "firefox": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "mozilla firefox": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "firefox browser": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "fire fox": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "opera": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "vivaldi": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "browseros": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "browseros neo": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "neo": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "neo os": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"],
+    "pio": ["%LOCALAPPDATA%\\BrowserClaw\\Application\\chrome.exe"]
+  }
+}

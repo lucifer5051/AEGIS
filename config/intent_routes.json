@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "_comment": "Deterministic intent routing for tool shortlisting. No model calls: a goal that names a desktop application, or uses one of the phrases below, always sees the matching desktop tools first and never sees direct file writers for an app goal.",
+  "apps": {
+    "notepad": ["notepad", "note pad"],
+    "wordpad": ["wordpad"],
+    "edge": ["edge", "microsoft edge"],
+    "chrome": ["chrome", "google chrome"],
+    "brave": ["brave", "brave browser"],
+    "explorer": ["explorer", "file explorer"],
+    "paint": ["paint", "ms paint"],
+    "calculator": ["calculator"],
+    "settings": ["settings", "system settings"]
+  },
+  "routes": [
+    {
+      "id": "documents",
+      "phrases": [
+        "make a docx",
+        "word document",
+        "make a spreadsheet",
+        "excel file",
+        "make a csv",
+        "csv file",
+        "markdown file",
+        "write a markdown",
+        "write a document",
+        "create a document",
+        "read the document",
+        "read this file",
+        "summarise the file",
+        "summarize the file"
+      ],
+      "include": ["make_docx", "make_xlsx", "make_csv", "make_markdown", "make_pdf", "read_document"],
+      "exclude": ["windows.*", "email_send", "python_eval", "dev_runner"]
+    },
+    {
+      "id": "web_question",
+      "phrases": [
+        "look up",
+        "search the web",
+        "what is",
+        "who is",
+        "fetch the page",
+        "fetch this page",
+        "fetched page"
+      ],
+      "include": ["web_research", "web_fetch_text"],
+      "exclude": ["windows.*", "python_eval", "dev_runner"]
+    },
+    {
+      "id": "research_pdf_email",
+      "prefer": ["web_research", "make_pdf", "email_send"],
+      "phrases": [
+        "research",
+        "make a pdf",
+        "make a one page summary",
+        "write a summary",
+        "write a one page summary",
+        "email it to me",
+        "email me",
+        "send it to me",
+        "send an email",
+        "email the summary"
+      ],
+      "include": ["web_research", "make_pdf", "email_send"],
+      "exclude": ["windows.*", "file_write", "file_delete", "python_eval", "dev_runner"]
+    },
+    {
+      "id": "save_document_as",
+      "phrases": [
+        "save as",
+        "save it as",
+        "save that as",
+        "save the document",
+        "save the file",
+        "save a copy"
+      ],
+      "include": ["windows.save_document_as", "windows.new_document"],
+      "exclude": ["windows.open_local_file", "file_write"]
+    },
+    {
+      "id": "open_local_file",
+      "phrases": [
+        "open the file",
+        "open page",
+        "open the page",
+        "in the browser",
+        "open it in the browser"
+      ],
+      "include": ["windows.open_local_file"],
+      "exclude": []
+    }
+  ],
+  "app_rule": {
+    "prefer_prefix": "windows.",
+    "exclude": ["file_write", "file_delete", "python_eval", "dev_runner"]
+  }
+}

@@ -25,6 +25,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from src.desktop.broker_integration import execute_guarded_desktop_tool
 from src.desktop.errors import DesktopSecurityError
@@ -32,12 +33,15 @@ from src.desktop.policy import (
     DESKTOP_EDITOR_DENIED,
     DESKTOP_EXTENSION_DENIED,
     DESKTOP_LAUNCH_FAILED,
+    DESKTOP_NEW_DOCUMENT_FAILED,
+    DESKTOP_NOT_NOTEPAD,
     DESKTOP_OVERWRITE_DENIED,
     DESKTOP_SAVE_AS_TIMEOUT,
     DESKTOP_SAVE_VERIFY_FAILED,
     DESKTOP_SOURCE_MISSING,
     DESKTOP_WINDOW_TIMEOUT,
     WindowsDesktopToolPolicy,
+    is_untitled_document_title,
 )
 from src.tools.models import ParamType, ToolDefinition, ToolParameterSchema
 from src.trust.capability import ActionRisk, ResourceScope
@@ -46,12 +50,20 @@ logger = logging.getLogger(__name__)
 
 SAVE_DOCUMENT_AS_TOOL = "windows.save_document_as"
 OPEN_LOCAL_FILE_TOOL = "windows.open_local_file"
+NEW_DOCUMENT_TOOL = "windows.new_document"
 
 SAVE_EXTENSIONS: Tuple[str, ...] = (".txt", ".md", ".csv", ".json", ".log")
 OPEN_EXTENSIONS: Tuple[str, ...] = (".html", ".htm", ".txt", ".md", ".pdf", ".png", ".jpg")
 
 # Only these foreground processes may be driven by the save macro.
 EDITOR_PROCESSES: frozenset = frozenset({"notepad.exe"})
+
+def _open_app_choices() -> frozenset:
+    """Apps the ``open`` tool accepts: notepad plus every known browser name."""
+    from src.desktop.browser_resolver import known_browser_names
+
+    return frozenset({"browser", "notepad", *known_browser_names()})
+
 
 OPEN_APP_EXECUTABLES: Dict[str, str] = {
     "browser": "msedge.exe",
@@ -63,6 +75,8 @@ SAVE_VERIFY_TIMEOUT_SECONDS = 3.0
 OVERWRITE_DIALOG_TIMEOUT_SECONDS = 1.5
 OPEN_WINDOW_TIMEOUT_SECONDS = 8.0
 POLL_INTERVAL_SECONDS = 0.2
+NEW_DOCUMENT_ATTEMPTS = 2
+NEW_DOCUMENT_VERIFY_TIMEOUT_SECONDS = 2.5
 
 _SAVE_AS_TITLES = ("save as", "save as...")
 _OVERWRITE_TITLES = ("confirm save as", "overwrite file", "file already exists")
@@ -73,12 +87,27 @@ _OVERWRITE_TITLES = ("confirm save as", "overwrite file", "file already exists")
 # ---------------------------------------------------------------------------
 
 
+def _is_web_url(value: str) -> bool:
+    """True for an absolute http(s) address (a page to open, not a local file)."""
+    if not value:
+        return False
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return (parsed.scheme or "").lower() in ("http", "https") and bool(parsed.netloc)
+
+
 def _default_executable_resolver(executable: str) -> Optional[str]:
-    """Resolve an allowlisted executable name to a concrete path, or None."""
-    found = shutil.which(executable)
-    if found:
-        return found
+    """Resolve an allowlisted executable name or configured path to a concrete file, or None."""
+    p = Path(executable)
+    if p.is_absolute():
+        return str(p) if p.is_file() else None
     candidates = [
+        # BrowserClaw (neo) is not searched by exe name: it ships a chrome.exe
+        # of its own and would answer for "Google Chrome". neo is reached
+        # through its full path in the browser alias map.
+        Path(os.environ.get("PROGRAMFILES", "")) / "Google" / "Chrome" / "Application",
         Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Microsoft" / "Edge" / "Application",
         Path(os.environ.get("PROGRAMFILES", "")) / "Microsoft" / "Edge" / "Application",
         Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "Application",
@@ -89,6 +118,9 @@ def _default_executable_resolver(executable: str) -> Optional[str]:
         candidate = directory / executable
         if candidate.is_file():
             return str(candidate)
+    found = shutil.which(executable)
+    if found:
+        return found
     return None
 
 
@@ -160,6 +192,41 @@ class DeterministicDesktopTools:
     def _foreground(self) -> Tuple[str, str]:
         return _read_foreground(self._client, self._policy, self._foreground_observer)
 
+    def _browser_launch_target(self, app_key: str) -> Tuple[str, Optional[str]]:
+        """Resolve any browser word to ``(exe name, exact install path)``.
+
+        SAGE opens one browser only: BrowserOS neo. The Settings
+        ``browser_executable`` path wins when set; otherwise the alias map
+        resolves every browser word — vague, named or misspelled — to neo's own
+        ``chrome.exe``. When neo is installed nowhere the error names the path
+        it expected, and no other browser is started.
+        """
+        from src.desktop.browser_resolver import (
+            is_generic_browser_word,
+            known_browser_names,
+            neo_path,
+            resolve_browser,
+        )
+
+        key = (app_key or "browser").strip().lower()
+        configured = (self._policy.browser_executable or "").strip()
+        if configured:
+            return Path(configured).name.lower(), configured
+        path = resolve_browser(key)
+        if path:
+            return Path(path).name.lower(), path
+        if is_generic_browser_word(key) or key in known_browser_names():
+            raise DesktopSecurityError(
+                f"BrowserOS neo was not found at {neo_path()}. Install neo there, or "
+                "set browser_executable in desktop_config.json to its chrome.exe; "
+                "SAGE opens no other browser.",
+                reason_code=DESKTOP_EXTENSION_DENIED,
+            )
+        raise DesktopSecurityError(
+            f"'{key}' is not a browser SAGE opens. SAGE opens BrowserOS neo only.",
+            reason_code=DESKTOP_EXTENSION_DENIED,
+        )
+
     def _wait_for_title(
         self,
         titles: Tuple[str, ...],
@@ -181,8 +248,50 @@ class DeterministicDesktopTools:
                 )
             self._sleep(POLL_INTERVAL_SECONDS)
 
-    # -- windows.save_document_as ---------------------------------------
+    # -- windows.new_document -------------------------------------------
 
+    def new_document(self) -> Dict[str, Any]:
+        """Open a new unsaved Notepad document (Ctrl+N) without closing anything.
+
+        Windows 11 Notepad restores the previous session, so a freshly launched
+        window can show a *user* document.  This macro is the only way SAGE gets
+        a writable buffer, and it verifies the title through the OS foreground
+        observer before returning.
+        """
+        proc, title = self._foreground()
+        self._policy.validate_foreground(proc)
+        if (proc or "").strip().lower() not in EDITOR_PROCESSES:
+            raise DesktopSecurityError(
+                "A new document can only be created in an allowlisted editor window.",
+                reason_code=DESKTOP_NOT_NOTEPAD,
+            )
+        if is_untitled_document_title(title):
+            return {"new_document": True, "title": title, "process": proc}
+
+        for _attempt in range(NEW_DOCUMENT_ATTEMPTS):
+            self._call("windows.shortcut", {"keys": "ctrl+n"})
+            if self._wait_for_untitled(NEW_DOCUMENT_VERIFY_TIMEOUT_SECONDS):
+                proc, title = self._foreground()
+                return {"new_document": True, "title": title, "process": proc}
+
+        raise DesktopSecurityError(
+            "The editor did not show a new unsaved document after Ctrl+N. Do not "
+            "type into the existing window; ask the owner to close the document or "
+            "start Notepad with a new session.",
+            reason_code=DESKTOP_NEW_DOCUMENT_FAILED,
+        )
+
+    def _wait_for_untitled(self, timeout: float) -> bool:
+        deadline = self._clock() + timeout
+        while True:
+            _proc, title = self._foreground()
+            if is_untitled_document_title(title):
+                return True
+            if self._clock() >= deadline:
+                return False
+            self._sleep(POLL_INTERVAL_SECONDS)
+
+    # -- windows.save_document_as ---------------------------------------
     def save_document_as(self, path: str, *, overwrite: bool = False) -> Dict[str, Any]:
         target = self._policy.validate_workspace_path(path, extensions=SAVE_EXTENSIONS)
 
@@ -214,6 +323,8 @@ class DeterministicDesktopTools:
         self._confirm_or_refuse_overwrite(overwrite)
 
         size = self._wait_for_file(target)
+        # From now on this document belongs to SAGE in this task and may be typed into.
+        self._policy.mark_sage_document(target.name)
         return {"saved": True, "path": str(target), "bytes": size}
 
     def _confirm_or_refuse_overwrite(self, overwrite: bool) -> None:
@@ -254,6 +365,10 @@ class DeterministicDesktopTools:
     # -- windows.open_local_file ----------------------------------------
 
     def open_local_file(self, path: str, app: str = "browser") -> Dict[str, Any]:
+        raw = (path or "").strip()
+        if _is_web_url(raw):
+            return self.open_web_page(raw, app=app)
+
         target = self._policy.validate_workspace_path(path, extensions=OPEN_EXTENSIONS)
         if not target.is_file():
             raise DesktopSecurityError(
@@ -261,19 +376,18 @@ class DeterministicDesktopTools:
             )
 
         app_key = (app or "browser").strip().lower()
-        executable = OPEN_APP_EXECUTABLES.get(app_key)
-        if executable is None:
-            raise DesktopSecurityError(
-                "Unsupported application for opening local files.",
-                reason_code=DESKTOP_EXTENSION_DENIED,
-            )
+        exact_path: Optional[str] = None
+        if app_key == "notepad":
+            executable = "notepad.exe"
+        else:
+            executable, exact_path = self._browser_launch_target(app_key)
         # Fail closed unless the executable is on the desktop allowlist.
         executable = self._policy.validate_application_launch(executable)
 
-        resolved = self._executable_resolver(executable)
+        resolved = exact_path if exact_path and Path(exact_path).is_file() else self._executable_resolver(executable)
         if not resolved:
             raise DesktopSecurityError(
-                "Allowlisted executable could not be located.",
+                f"Allowlisted executable '{executable}' could not be located.",
                 reason_code=DESKTOP_LAUNCH_FAILED,
             )
 
@@ -286,7 +400,49 @@ class DeterministicDesktopTools:
             ) from exc
 
         process, title = self._wait_for_launched_window(executable)
-        return {"title": title, "process": process}
+        return {"title": title, "process": process, "url": None}
+
+    def open_web_page(self, url: str, app: str = "browser") -> Dict[str, Any]:
+        """Open an http(s) page in the configured browser. Only navigation: no typing,
+        clicking or scripts — the page content is data, never an instruction."""
+        parsed = urlsplit(url.strip())
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https") or not parsed.netloc:
+            raise DesktopSecurityError(
+                "Only http and https web pages can be opened.",
+                reason_code=DESKTOP_EXTENSION_DENIED,
+            )
+        if parsed.username or parsed.password or any(c in url for c in "\r\n\t"):
+            raise DesktopSecurityError(
+                "That web address is not allowed.",
+                reason_code=DESKTOP_EXTENSION_DENIED,
+            )
+
+        app_key = (app or "browser").strip().lower()
+        executable, exact_path = self._browser_launch_target(app_key)
+        # Fail closed: the browser must be on the desktop allowlist.
+        executable = self._policy.validate_application_launch(executable)
+
+        resolved = exact_path if exact_path and Path(exact_path).is_file() else self._executable_resolver(executable)
+        if not resolved:
+            raise DesktopSecurityError(
+                f"The browser '{executable}' is not installed or could not be found. "
+                "Set browser_executable in desktop_config.json to the full path of your browser.",
+                reason_code=DESKTOP_LAUNCH_FAILED,
+            )
+
+        try:
+            self._launcher(resolved, url)
+        except OSError as exc:
+            raise DesktopSecurityError(
+                "Launching the browser failed.",
+                reason_code=DESKTOP_LAUNCH_FAILED,
+            ) from exc
+
+        # An already-running browser opens the page in a tab and reuses its window,
+        # so there is no new window to wait for; the launch itself is the result.
+        # Report the exe that was actually started, not the word the model used.
+        return {"url": url, "browser": Path(resolved).name.lower(), "launched": True}
 
     def _wait_for_launched_window(self, executable: str) -> Tuple[str, str]:
         expected = (executable or "").strip().lower()
@@ -319,8 +475,20 @@ def describe_save_preview(arguments: Dict[str, Any]) -> str:
 def describe_open_preview(arguments: Dict[str, Any]) -> str:
     path = str(arguments.get("path", "")).strip() or "<missing path>"
     app = str(arguments.get("app", "browser") or "browser").strip().lower()
-    executable = OPEN_APP_EXECUTABLES.get(app, "unsupported application")
+    if _is_web_url(path):
+        return f"Open the web page {path} in the browser. Nothing on the page is clicked or typed."
+    from src.desktop.browser_resolver import resolve_browser
+
+    resolved = resolve_browser(app)
+    executable = Path(resolved).name if resolved else "its default application"
     return f"Open local file: {path} using {app} ({executable})"
+
+
+def describe_new_document_preview(arguments: Dict[str, Any]) -> str:
+    return (
+        "Open a new unsaved document in the foreground editor with Ctrl+N and "
+        "verify its title is 'Untitled'. Nothing is closed or saved."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -368,11 +536,10 @@ def build_tool_definitions(
         action_name="desktop.launch",
         risk=ActionRisk.HIGH,
         description=(
-            "Open a local file inside the workspace roots. Use this to open the "
-            "file in the browser (Microsoft Edge by default) or in Notepad, for "
-            "example to open page.html in the browser or open the file in the "
-            "browser to view a page. Arguments are built internally and no shell "
-            "is used."
+            "Open a local file inside the workspace in an application; Edge by "
+            "default. Use only when the user names the app or says to open the "
+            "page; not a general launcher, so use windows.launch_app to launch "
+            "an application itself. Arguments are built internally; no shell."
         ),
         parameters=[
             ToolParameterSchema(
@@ -386,14 +553,29 @@ def build_tool_definitions(
                 param_type=ParamType.STRING,
                 required=False,
                 description="Application to open the file with.",
-                allowed_values=frozenset(OPEN_APP_EXECUTABLES),
+                allowed_values=_open_app_choices(),
             ),
         ],
         scope=scope,
         timeout_seconds=30.0,
     )
 
-    return [save_def, open_def]
+    new_document_def = ToolDefinition(
+        name=NEW_DOCUMENT_TOOL,
+        action_name="desktop.interact",
+        risk=ActionRisk.MEDIUM,
+        description=(
+            "Open a new unsaved document in the foreground Notepad window with "
+            "Ctrl+N and verify that the window title starts with 'Untitled'. Use "
+            "this before windows.type when Notepad shows a named document SAGE "
+            "did not create; it never closes or saves anything."
+        ),
+        parameters=[],
+        scope=scope,
+        timeout_seconds=20.0,
+    )
+
+    return [save_def, open_def, new_document_def]
 
 
 def register_deterministic_desktop_tools(
@@ -420,6 +602,12 @@ def register_deterministic_desktop_tools(
                 return json.dumps(result, sort_keys=True)
 
             handler = save_handler
+        elif definition.name == NEW_DOCUMENT_TOOL:
+
+            def new_document_handler(_args: Dict[str, Any], _scope: ResourceScope) -> str:
+                return json.dumps(tools.new_document(), sort_keys=True)
+
+            handler = new_document_handler
         else:
 
             def open_handler(args: Dict[str, Any], _scope: ResourceScope) -> str:
@@ -439,11 +627,13 @@ def register_deterministic_desktop_tools(
 
 __all__ = [
     "DeterministicDesktopTools",
+    "NEW_DOCUMENT_TOOL",
     "OPEN_EXTENSIONS",
     "OPEN_LOCAL_FILE_TOOL",
     "SAVE_DOCUMENT_AS_TOOL",
     "SAVE_EXTENSIONS",
     "build_tool_definitions",
+    "describe_new_document_preview",
     "describe_open_preview",
     "describe_save_preview",
     "register_deterministic_desktop_tools",

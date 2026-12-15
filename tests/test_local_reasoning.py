@@ -16,10 +16,13 @@ Covers:
 9. Hardware qualification profiling & persistence
 """
 
+import importlib.util
 import json
 from pathlib import Path
 
 import pytest
+
+LLAMACPP_AVAILABLE = importlib.util.find_spec("llama_cpp") is not None
 
 from src.model_policy.concurrency_manager import SkillConcurrencyManager
 from src.model_policy.live_benchmark import LiveHardwareBenchmark
@@ -242,6 +245,9 @@ def test_08_residency_tracking_and_lease_protection():
 # ==============================================================================
 # 7. MINIMAL OFFLINE SMOKE TEST
 # ==============================================================================
+@pytest.mark.skipif(
+    not LLAMACPP_AVAILABLE, reason="llama-cpp-python is required for the offline smoke test"
+)
 def test_09_offline_smoke_test_reasoning_cycle():
     """Execute complete smoke cycle: load -> reason -> latency/token metrics -> unload."""
     res_mgr = ModelResidencyManager()
@@ -292,6 +298,9 @@ def test_09_offline_smoke_test_reasoning_cycle():
 # ==============================================================================
 # 8. SYSTEM PROMPT CONDITIONING
 # ==============================================================================
+@pytest.mark.skipif(
+    not LLAMACPP_AVAILABLE, reason="llama-cpp-python is required for system-prompt conditioning"
+)
 def test_10_system_prompt_reasoning_conditioning():
     """Verify system prompt is accepted and respected in reasoning queries."""
     provider = build_default_reasoning_provider(n_ctx=512)
@@ -314,6 +323,9 @@ def test_10_system_prompt_reasoning_conditioning():
 # ==============================================================================
 # 9. QUALIFICATION PROFILE PERSISTENCE
 # ==============================================================================
+@pytest.mark.skipif(
+    not LLAMACPP_AVAILABLE, reason="llama-cpp-python is required for qualification profiling"
+)
 def test_11_qualification_profiling_and_persistence(tmp_path: Path):
     """Verify ModelHardwareQualifier integration generates and persists valid profile."""
     provider = build_default_reasoning_provider(n_ctx=512)

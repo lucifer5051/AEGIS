@@ -40,6 +40,8 @@ class VoiceService(QObject):
         self._is_speaking = False
         self._tts_process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
+        self._tts_rate = 0
+        self._tts_volume = 100
 
     # -------------------------------------------------------------------------
     # Audio Devices
@@ -209,9 +211,44 @@ class VoiceService(QObject):
     # Text-to-Speech Synthesis
     # -------------------------------------------------------------------------
 
-    def speak(self, text: str, voice_name: Optional[str] = None, rate: int = 0, volume: int = 100) -> None:
+    def set_rate(self, rate: int) -> None:
+        """Set the SAPI speaking rate for later speak() calls (-10 slowest .. 10 fastest)."""
+        try:
+            value = int(rate)
+        except (TypeError, ValueError):
+            value = 0
+        self._tts_rate = max(-10, min(10, value))
+
+    def get_rate(self) -> int:
+        return self._tts_rate
+
+    def set_volume(self, volume: int) -> None:
+        """Set the SAPI output volume for later speak() calls (0..100)."""
+        try:
+            value = int(volume)
+        except (TypeError, ValueError):
+            value = 100
+        self._tts_volume = max(0, min(100, value))
+
+    def get_volume(self) -> int:
+        return self._tts_volume
+
+    def speak(
+        self,
+        text: str,
+        voice_name: Optional[str] = None,
+        rate: Optional[int] = None,
+        volume: Optional[int] = None,
+    ) -> None:
         """Synthesize and vocalize assistant response using native Windows SAPI."""
         self.stop_speaking()
+
+        if rate is not None:
+            self.set_rate(rate)
+        if volume is not None:
+            self.set_volume(volume)
+        rate = self._tts_rate
+        volume = self._tts_volume
 
         clean_text = text.replace('"', '`"').replace("'", " ").replace("\n", " ")[:600]
         if not clean_text.strip():

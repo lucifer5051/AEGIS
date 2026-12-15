@@ -1,0 +1,395 @@
+import { create } from "zustand";
+import {
+  api,
+  ApiError,
+  streamChat,
+  subscribeEvents,
+  type ActivityEvent,
+  type Approval,
+  type Brief,
+  type ChatMessage,
+  type SessionSummary,
+  type StatusDetail,
+} from "../lib/api";
+
+export type ViewId =
+  | "chat"
+  | "agents"
+  | "skills"
+  | "models"
+  | "workflows"
+  | "tasks"
+  | "artifacts"
+  | "schedules"
+  | "memory"
+  | "capabilities"
+  | "connections"
+  | "proposals"
+  | "setup"
+  | "settings";
+
+interface Message extends ChatMessage {
+  localId: string;
+  /** What SAGE understood from the turn that produced this reply. */
+  brief?: Brief | null;
+}
+
+interface AppState {
+  view: ViewId;
+  theme: "dark" | "light";
+  collapsed: boolean;
+  drawerOpen: boolean;
+  inspectorOpen: boolean;
+
+  status: StatusDetail | null;
+  statusError: string | null;
+  sessions: SessionSummary[];
+  sessionsLoading: boolean;
+  activeSessionId: string | null;
+  messages: Message[];
+  threadLoading: boolean;
+  threadError: string | null;
+
+  streaming: boolean;
+  /** Session that owns the in-flight reply; null while none is running. */
+  streamSessionId: string | null;
+  streamText: string;
+  phase: string;
+  /** Per-session turn errors, so a failure stays in the conversation that caused it. */
+  errors: Record<string, string>;
+  activity: ActivityEvent[];
+  approvals: Approval[];
+  /** Approvals raised by the current turn, shown inline in the chat — one card each. */
+  liveApprovals: Approval[];
+  /** Approval ids with a decision in flight, so their buttons go busy. */
+  approvalsBusy: Set<string>;
+  /** Structured understanding of the current turn, shown above the reply. */
+  liveBrief: Brief | null;
+  pendingTask: unknown;
+
+  setView: (view: ViewId) => void;
+  toggleTheme: () => void;
+  toggleSidebar: () => void;
+  setDrawer: (open: boolean) => void;
+  toggleInspector: () => void;
+
+  bootstrap: () => Promise<void>;
+  refreshStatus: () => Promise<void>;
+  refreshSessions: () => Promise<void>;
+  refreshApprovals: () => Promise<void>;
+  openSession: (id: string) => Promise<void>;
+  newSession: () => void;
+  send: (text: string, model?: string | null, mode?: "chat" | "task") => Promise<void>;
+  stop: () => Promise<void>;
+  decideApproval: (requestId: string, decision: "approve" | "reject", reason?: string) => Promise<string | null>;
+  decideApprovals: (requestIds: string[], decision: "approve" | "reject") => Promise<string | null>;
+  dismissDraftError: () => void;
+}
+
+let counter = 0;
+const localId = () => `local-${Date.now()}-${counter++}`;
+
+function toMessage(raw: ChatMessage): Message {
+  return { ...raw, localId: raw.message_id ? `db-${raw.message_id}` : localId() };
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+let unsubscribeEvents: (() => void) | null = null;
+let abortController: AbortController | null = null;
+/** Identifies the current turn so late callbacks from a stopped or replaced one are ignored. */
+let streamRunId = 0;
+
+export const useApp = create<AppState>((set, get) => ({
+  view: "chat",
+  theme: (localStorage.getItem("sage.theme") as "dark" | "light") || "dark",
+  collapsed: localStorage.getItem("sage.collapsed") === "true",
+  drawerOpen: false,
+  inspectorOpen: false,
+
+  status: null,
+  statusError: null,
+  sessions: [],
+  sessionsLoading: false,
+  activeSessionId: null,
+  messages: [],
+  threadLoading: false,
+  threadError: null,
+
+  streaming: false,
+  streamSessionId: null,
+  streamText: "",
+  phase: "",
+  errors: {},
+  activity: [],
+  approvals: [],
+  liveApprovals: [],
+  approvalsBusy: new Set(),
+  liveBrief: null,
+  pendingTask: null,
+
+  setView: (view) => set({ view, drawerOpen: false }),
+
+  toggleTheme: () => {
+    const theme = get().theme === "dark" ? "light" : "dark";
+    localStorage.setItem("sage.theme", theme);
+    document.documentElement.dataset.theme = theme;
+    set({ theme });
+  },
+
+  toggleSidebar: () => {
+    const collapsed = !get().collapsed;
+    localStorage.setItem("sage.collapsed", String(collapsed));
+    set({ collapsed });
+  },
+
+  setDrawer: (open) => set({ drawerOpen: open }),
+
+  toggleInspector: () => set({ inspectorOpen: !get().inspectorOpen }),
+
+  bootstrap: async () => {
+    document.documentElement.dataset.theme = get().theme;
+    if (!unsubscribeEvents) {
+      unsubscribeEvents = subscribeEvents((event) => {
+        const activity = [event, ...get().activity].slice(0, 80);
+        const patch: Partial<AppState> = { activity };
+        if (event.event_type === "approval.requested") patch.inspectorOpen = true;
+        set(patch);
+      });
+    }
+    await Promise.all([get().refreshStatus(), get().refreshSessions(), get().refreshApprovals()]);
+  },
+
+  refreshStatus: async () => {
+    try {
+      const status = await api.statusDetail();
+      set({ status, statusError: null });
+    } catch (error) {
+      set({ statusError: errorText(error) });
+    }
+  },
+
+  refreshSessions: async () => {
+    set({ sessionsLoading: true });
+    try {
+      const { sessions } = await api.sessions();
+      set({ sessions, sessionsLoading: false });
+    } catch (error) {
+      set({ sessionsLoading: false, threadError: errorText(error) });
+    }
+  },
+
+  refreshApprovals: async () => {
+    try {
+      const { approvals } = await api.approvals();
+      set({ approvals });
+    } catch {
+      /* approvals are also visible in the Proposals view with a real error state */
+    }
+  },
+
+  openSession: async (id) => {
+    set({ activeSessionId: id, threadLoading: true, threadError: null, view: "chat", drawerOpen: false });
+    try {
+      const { messages } = await api.session(id);
+      set({ messages: messages.map(toMessage), threadLoading: false });
+    } catch (error) {
+      set({ threadLoading: false, threadError: errorText(error), messages: [] });
+    }
+  },
+
+  newSession: () => {
+    set({
+      activeSessionId: null,
+      messages: [],
+      errors: {},
+      threadError: null,
+      view: "chat",
+      drawerOpen: false,
+    });
+  },
+
+  send: async (text, model, mode = "chat") => {
+    const trimmed = text.trim();
+    if (!trimmed || get().streaming) return;
+
+    const startedIn = get().activeSessionId;
+    const runId = streamRunId + 1;
+    streamRunId = runId;
+    let streamSession = startedIn;
+
+    const userMessage: Message = { role: "user", content: trimmed, localId: localId() };
+    set({
+      messages: [...get().messages, userMessage],
+      streaming: true,
+      streamSessionId: startedIn,
+      streamText: "",
+      phase: "starting",
+      liveBrief: null,
+    });
+
+    abortController = new AbortController();
+
+    try {
+      await streamChat(
+        {
+          text: trimmed,
+          sessionId: startedIn,
+          model: model ?? null,
+          mode,
+          signal: abortController.signal,
+        },
+        {
+          onSession: (info) => {
+            if (runId !== streamRunId) return;
+            streamSession = info.session_id;
+            // Only follow the new session when the user is still where the turn started.
+            const stillWatching = get().activeSessionId === startedIn;
+            set({
+              streamSessionId: info.session_id,
+              ...(stillWatching ? { activeSessionId: info.session_id } : {}),
+            });
+            void get().refreshSessions();
+          },
+          onStatus: (phase) => {
+            if (runId === streamRunId) set({ phase });
+          },
+          onApproval: (approval) => {
+            if (runId !== streamRunId) return;
+            set((state) => ({
+              // One card per pending approval: a turn can queue several.
+              liveApprovals: state.liveApprovals.some((a) => a.request_id === approval.request_id)
+                ? state.liveApprovals
+                : [...state.liveApprovals, approval],
+              phase: "waiting_approval",
+            }));
+            void get().refreshApprovals();
+          },
+          onToken: (chunk) => {
+            if (runId === streamRunId) set({ streamText: get().streamText + chunk });
+          },
+          onBrief: (brief) => {
+            if (runId === streamRunId) set({ liveBrief: brief });
+          },
+          onDone: (payload) => {
+            if (runId !== streamRunId) return;
+            const watching = get().activeSessionId === streamSession;
+            const liveApprovals = payload.approvals ?? (payload.approval ? [payload.approval] : []);
+            const brief = get().liveBrief;
+            set({
+              streaming: false,
+              streamSessionId: null,
+              streamText: "",
+              phase: liveApprovals.length ? "waiting_approval" : "",
+              liveApprovals,
+              liveBrief: null,
+              pendingTask: payload.task ?? null,
+              ...(watching
+                ? {
+                    messages: [
+                      ...get().messages,
+                      { ...toMessage({
+                        role: "agent",
+                        content: payload.text,
+                        model_name: payload.model ?? null,
+                      }), brief },
+                    ],
+                  }
+                : {}),
+            });
+            void get().refreshSessions();
+            void get().refreshStatus();
+            if (liveApprovals.length) void get().refreshApprovals();
+          },
+          onError: (message) => {
+            if (runId !== streamRunId) return;
+            const key = streamSession ?? "new";
+            set((state) => ({
+              streaming: false,
+              streamSessionId: null,
+              streamText: "",
+              phase: "",
+              errors: { ...state.errors, [key]: message },
+            }));
+          },
+        },
+      );
+    } catch (error) {
+      if (runId !== streamRunId) return;
+      const key = streamSession ?? "new";
+      const message = (error as Error).name === "AbortError" ? "Cancelled." : errorText(error);
+      set((state) => ({
+        streaming: false,
+        streamSessionId: null,
+        streamText: "",
+        phase: "",
+        errors: { ...state.errors, [key]: message },
+      }));
+    } finally {
+      if (runId === streamRunId) abortController = null;
+    }
+  },
+
+  stop: async () => {
+    const sessionId = get().streamSessionId ?? get().activeSessionId;
+    if (sessionId) {
+      try {
+        await api.cancelChat(sessionId);
+      } catch {
+        /* the stream will end on its own if the session is gone */
+      }
+    }
+    streamRunId += 1;
+    abortController?.abort();
+    set({ streaming: false, streamSessionId: null, streamText: "", phase: "" });
+  },
+
+  decideApproval: async (requestId, decision) => {
+    return get().decideApprovals([requestId], decision);
+  },
+
+  decideApprovals: async (requestIds, decision) => {
+    try {
+      set((state) => ({
+        approvalsBusy: new Set([...state.approvalsBusy, ...requestIds]),
+      }));
+      const results = await api.decideApprovals(requestIds, decision);
+      set((state) => ({
+        // While the turn keeps streaming the approved card stays mounted and
+        // shows Running with a Stop button; it leaves only when it is over.
+        liveApprovals:
+          get().streaming || state.liveApprovals.some((a) => !requestIds.includes(a.request_id))
+            ? state.liveApprovals
+            : state.liveApprovals.filter((a) => !requestIds.includes(a.request_id)),
+        approvalsBusy: new Set(
+          [...state.approvalsBusy].filter((id) => !requestIds.includes(id)),
+        ),
+      }));
+      await Promise.all([get().refreshApprovals(), get().refreshStatus()]);
+      const sessionId = get().activeSessionId;
+      if (sessionId) await get().openSession(sessionId);
+      const message = (results[results.length - 1] as { message?: string } | undefined)?.message;
+      return message ?? null;
+    } catch (error) {
+      set((state) => ({
+        approvalsBusy: new Set(
+          [...state.approvalsBusy].filter((id) => !requestIds.includes(id)),
+        ),
+      }));
+      return errorText(error);
+    }
+  },
+
+  dismissDraftError: () =>
+    set((state) => {
+      const key = state.activeSessionId ?? "new";
+      if (!(key in state.errors)) return state;
+      const errors = { ...state.errors };
+      delete errors[key];
+      return { errors };
+    }),
+}));

@@ -234,7 +234,7 @@ class TestDesktopViewsAndSettings:
         assert v_chat is not None
 
         main_win = SageMainWindow(app)
-        assert main_win.stack.count() == 10
+        assert main_win.stack.count() == 13  # + Setup, Capabilities, Proposals (Prompt 28)
         assert main_win.sidebar is not None
 
         svc.close()

@@ -31,13 +31,65 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from src.ui.events import EventType, ExecutionEvent, get_event_bus
+from src.ui.routes import build_router
 
 logger = logging.getLogger(__name__)
+
+
+def _state_value(obj: Any) -> str:
+    """Return an enum's value or the plain string of a state field."""
+    value = getattr(obj, "value", obj)
+    return value if isinstance(value, str) else str(value or "")
+
+
+def audit_task_outcome(task_id: str) -> Dict[str, Any]:
+    """Check a finished task against what its steps actually did.
+
+    A task state of COMPLETED only says the loop ended; it does not prove the
+    file exists or that a denied step was replaced. This reads the steps back:
+
+    - any FAILED / DENIED / CANCELLED step is a problem, named plainly;
+    - any file a generate_file step claims to have written must exist and be
+      non-empty, otherwise that is reported instead of a success.
+
+    Returns ``{"problems": [...], "files": [...]}`` with human-readable strings.
+    """
+    problems: List[str] = []
+    files: List[str] = []
+    try:
+        sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+        store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+        if store is None:
+            return {"problems": [], "files": []}
+        steps = store.list_task_steps(task_id)
+    except Exception:
+        logger.debug("Could not audit task %s", task_id, exc_info=True)
+        return {"problems": [], "files": []}
+    for step in steps or []:
+        state = _state_value(getattr(step, "state", ""))
+        tool = str(getattr(step, "tool_name", "") or "")
+        summary = str(getattr(step, "result_summary", "") or "").strip()
+        if state in ("FAILED", "DENIED", "CANCELLED"):
+            label = tool or str(getattr(step, "action_name", "") or "a step")
+            detail = f" ({summary})" if summary else ""
+            problems.append(f"step {getattr(step, 'step_index', '?')} {label} did not run{detail}.")
+            continue
+        if state == "COMPLETED" and tool in ("generate_file", "generate"):
+            args = getattr(step, "arguments", None) or {}
+            raw_path = args.get("path") or args.get("output_path") or args.get("target_path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                candidate = Path(raw_path.strip())
+                if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
+                    if candidate.name not in files:
+                        files.append(candidate.name)
+                else:
+                    problems.append(f"the file {candidate.name} was reported created but is missing or empty.")
+    return {"problems": problems, "files": files}
 
 # ---------------------------------------------------------------------------
 # Request Models
@@ -83,20 +135,58 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
 
     _sage_app = sage_application
     _session_token = session_token or os.environ.get("SAGE_UI_TOKEN") or secrets.token_urlsafe(32)
-    logger.info("SAGE UI session token: %s", _session_token)
+    logger.info("SAGE UI session token minted (%d chars); never logged", len(_session_token))
 
-    app = FastAPI(title="SAGE Live Dashboard", docs_url=None, redoc_url=None)
+    app = FastAPI(title="SAGE Workstation", docs_url=None, redoc_url=None)
 
     static_dir = Path(__file__).parent / "static"
     if static_dir.exists():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
+    # Built React workstation bundle (web/dist), served from the same origin.
+    web_dist = Path(
+        os.environ.get("SAGE_WEB_DIST") or (Path(__file__).resolve().parents[2] / "web" / "dist")
+    )
+    if (web_dist / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=str(web_dist / "assets")), name="assets")
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        """Public brand mark: the browser asks for it on every load, so it is not gated by the token."""
+        icon = web_dist / "favicon.svg"
+        if icon.is_file():
+            return FileResponse(
+                str(icon),
+                media_type="image/svg+xml",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=204)
+
     # -----------------------------------------------------------------------
     # Authentication helper
     # -----------------------------------------------------------------------
 
+    _LOCAL_ORIGINS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+
+    def _reject_foreign_origin(request: Request) -> None:
+        """Refuse state-changing requests that a third-party web page initiated.
+
+        Browsers always send Origin on cross-origin writes; a page that is not the
+        SAGE UI must never be able to drive the local agent, even with the token.
+        """
+        origin = request.headers.get("origin")
+        if not origin:
+            return
+        scheme, _, rest = origin.partition("://")
+        host = rest.split("/")[0].split(":")[0] if not rest.startswith("[") else rest.split("]")[0] + "]"
+        if scheme in ("http", "https") and host in _LOCAL_ORIGINS:
+            return
+        raise HTTPException(status_code=403, detail="Cross-origin requests are not allowed.")
+
     def _check_auth(request: Request) -> None:
         """Validate session token from header or query param."""
+        _reject_foreign_origin(request)
         token = request.headers.get("X-SAGE-Token") or request.query_params.get("token")
         if token != _session_token:
             raise HTTPException(status_code=401, detail="Unauthorized")
@@ -105,15 +195,34 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     # UI
     # -----------------------------------------------------------------------
 
+    def _workstation_html(token: str) -> Optional[HTMLResponse]:
+        """Serve the built React bundle with the session token injected."""
+        index = web_dist / "index.html"
+        if not index.is_file():
+            return None
+        html = index.read_text(encoding="utf-8")
+        injected = (
+            "<script>window.__SAGE_TOKEN__="
+            + json.dumps(token)
+            + ";</script></head>"
+        )
+        if "</head>" in html:
+            html = html.replace("</head>", injected, 1)
+        else:  # pragma: no cover - bundle always has a head
+            html = injected + html
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
     @app.get("/", response_class=HTMLResponse)
     async def serve_ui(request: Request, token: str = Query(default="")):
-        # For the UI we accept token in URL for browser convenience
+        # A bare loopback open bootstraps itself; every /api call still needs the
+        # token, and a foreign origin cannot read this body (no CORS).
+        if not token:
+            return RedirectResponse(url=f"/?token={_session_token}", status_code=307)
         if token != _session_token:
-            return HTMLResponse(
-                "<html><body><h2>SAGE UI</h2>"
-                "<p>Token required. Append <code>?token=YOUR_TOKEN</code></p></body></html>",
-                status_code=401,
-            )
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        bundle = _workstation_html(token)
+        if bundle is not None:
+            return bundle
         index = Path(__file__).parent / "static" / "index.html"
         if index.exists():
             return FileResponse(str(index))
@@ -361,24 +470,45 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     # Approvals — always validated through ApprovalStore (TrustCore backend)
     # -----------------------------------------------------------------------
 
+    def _approval_payload(a):
+        """Describe a pending approval from the validated step, never from model text."""
+        from src.ui.routes import approval_payload as _describe_approval
+
+        payload = _describe_approval(_sage_app, a)
+        try:
+            # The chat needs the approval's session so its card survives a reload.
+            if isinstance(payload, dict) and not payload.get("session_id"):
+                sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+                state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+                task_id = payload.get("task_id") or getattr(a, "task_id", None)
+                if state_store is not None and isinstance(task_id, str) and task_id:
+                    task = state_store.get_task(task_id)
+                    payload["session_id"] = getattr(task, "session_id", None)
+        except Exception:
+            logger.debug("Could not resolve the approval's chat session", exc_info=True)
+        return payload
+
+    def _record_decision_message(task_id, text: str) -> None:
+        """Append the approval outcome to the task's chat so the turn visibly ends."""
+        try:
+            sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+            state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+            registry = getattr(_sage_app, "agent_registry", None)
+            if state_store is None or registry is None or not isinstance(task_id, str):
+                return
+            task = state_store.get_task(task_id)
+            session_id = getattr(task, "session_id", None)
+            if not session_id:
+                return
+            registry.record_message(session_id, role="agent", content=text, task_id=task_id, model_name="supervisor")
+        except Exception:
+            logger.debug("Could not record approval outcome in the chat", exc_info=True)
+
     @app.get("/api/approvals")
     async def list_approvals(request: Request):
         _check_auth(request)
         pending = _sage_app.approval_store.list_pending()
-        return {
-            "approvals": [
-                {
-                    "request_id": a.request_id,
-                    "task_id": a.task_id,
-                    "action_name": a.action_name,
-                    "action_risk_level": a.action_risk_level,
-                    "target_resource": a.target_resource,
-                    "parameters_summary": a.parameters_summary,
-                    "expires_at": a.expires_at,
-                }
-                for a in pending
-            ]
-        }
+        return {"approvals": [_approval_payload(a) for a in pending]}
 
     @app.post("/api/approval/{request_id}/approve")
     async def approve(request_id: str, body: ApprovalDecision, request: Request):
@@ -406,6 +536,21 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 return rec, task_state
 
             rec, task_state = await asyncio.to_thread(_do_approve)
+
+            def _task_failure_reason() -> str:
+                try:
+                    st = getattr(_sage_app, "_state_store", None)
+                    if st is None or not isinstance(rec.task_id, str) or not rec.task_id:
+                        return ""
+                    task = st.get_task(rec.task_id)
+                    return str(getattr(task, "error_summary", "") or "").strip()
+                except Exception:
+                    logger.debug("Could not read the failure reason for %s", rec.task_id, exc_info=True)
+                    return ""
+
+            failure_reason = ""
+            if task_state == "FAILED":
+                failure_reason = await asyncio.to_thread(_task_failure_reason)
             bus = get_event_bus()
             bus.emit(
                 EventType.APPROVAL_GRANTED,
@@ -415,7 +560,34 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 status="APPROVED",
                 request_id=request_id,
             )
-            return {"status": rec.status, "task_state": task_state}
+            if task_state is None:
+                outcome = "Approved. The approved step will now run."
+            elif task_state == "COMPLETED":
+                audit = await asyncio.to_thread(audit_task_outcome, rec.task_id)
+                if audit["problems"]:
+                    outcome = "Approved, but the task did not finish as reported: " + " ".join(audit["problems"])
+                elif audit["files"]:
+                    outcome = (
+                        "Approved and finished. Created "
+                        + ", ".join(audit["files"])
+                        + " — it is on the files card above."
+                    )
+                else:
+                    outcome = "Approved and finished: the task completed."
+            elif task_state == "AWAITING_APPROVAL":
+                outcome = "Approved. The next step also needs your approval — see the new card."
+            elif task_state == "FAILED":
+                if failure_reason:
+                    outcome = f"Approved, but the task then failed: {failure_reason}"
+                else:
+                    outcome = (
+                        "Approved, but the task then failed. The failure reason was not recorded; "
+                        "check the backend log for details."
+                    )
+            else:
+                outcome = f"Approved. The task is now {task_state}."
+            await asyncio.to_thread(_record_decision_message, rec.task_id, outcome)
+            return {"status": rec.status, "task_state": task_state, "message": outcome}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -451,7 +623,13 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 status="REJECTED",
                 request_id=request_id,
             )
-            return {"status": rec.status, "task_state": task_state}
+            outcome = (
+                "Rejected — that step was not run. Tell me what to do instead."
+                if task_state in (None, "CANCELLED")
+                else f"Rejected — that step was not run. The task is now {task_state}."
+            )
+            await asyncio.to_thread(_record_decision_message, rec.task_id, outcome)
+            return {"status": rec.status, "task_state": task_state, "message": outcome}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -473,5 +651,27 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 "communication_gateway": "ok" if _sage_app.communication_gateway else "unavailable",
             },
         }
+
+    # -----------------------------------------------------------------------
+    # Extended workstation API (sessions, streaming chat, subsystems)
+    # -----------------------------------------------------------------------
+
+    app.include_router(build_router(lambda: _sage_app, _check_auth))
+
+    # -----------------------------------------------------------------------
+    # SPA fallback — registered last so it never shadows an API route
+    # -----------------------------------------------------------------------
+
+    @app.get("/{spa_path:path}", response_class=HTMLResponse)
+    async def serve_spa(spa_path: str, request: Request, token: str = Query(default="")):
+        """Any non-API path boots the workstation shell (client-side routing)."""
+        if spa_path.startswith("api/") or spa_path.split("/")[0] in ("ws", "static", "assets"):
+            raise HTTPException(status_code=404, detail="Not found")
+        if token != _session_token:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        bundle = _workstation_html(token)
+        if bundle is None:
+            raise HTTPException(status_code=404, detail="Workstation bundle is not built.")
+        return bundle
 
     return app

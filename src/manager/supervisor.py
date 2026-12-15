@@ -32,7 +32,7 @@ from src.decision.routing import (
     RoutingDecision,
 )
 from src.decision.service import FastDecisionService
-from src.desktop.auto_observation import AutoObservationService
+from src.desktop.auto_observation import INTERACTION_TOOLS, AutoObservationService
 from src.manager.briefing import (
     ConfirmationGate,
     ContextBriefing,
@@ -71,11 +71,42 @@ from src.manager.synthesis import (
 )
 from src.manager.verifier import StepVerifier, VerificationOutcome
 from src.reasoning.base import LocalReasoningProvider
+from src.agent.reasoning import MAX_REPLANS
 from src.tools.broker import ToolBroker
 from src.tools.models import ToolResultStatus
 from src.trust.authority import TrustAuthority
 
 logger = logging.getLogger(__name__)
+
+#: Tools whose successful output is on-screen evidence a "final" answer must see.
+FINAL_EVIDENCE_TOOLS = frozenset(
+    {
+        "windows.click",
+        "windows.type",
+        "windows.shortcut",
+        "windows.scroll",
+        "windows.move",
+        "windows.invoke",
+        "windows.launch_app",
+        "windows.snapshot",
+        "windows.get_text",
+        "windows.save_document_as",
+        "windows.open_local_file",
+        "windows.new_document",
+    }
+)
+
+
+def _sanitize_progress_detail(text: object, limit: int = 200) -> str:
+    """Make a progress/diagnostic line printable: no control bytes, one line."""
+    raw = str(text or "")
+    cleaned = "".join(
+        ch if (ch.isprintable() or ch in "\n\t") else " " for ch in raw
+    )
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > limit:
+        collapsed = collapsed[: max(0, limit - 1)].rstrip() + "…"
+    return collapsed
 
 
 class Supervisor:
@@ -122,6 +153,9 @@ class Supervisor:
         self._authority = trust_authority
         self._tools = tool_broker
         self._auto_observation = AutoObservationService(tool_broker)
+        #: Called at the start of every goal so per-task desktop scopes (e.g. the
+        #: set of documents SAGE created) are reset.
+        self.on_goal_start: Optional[Callable[[], None]] = None
         self._decision = fast_decision
         self._model_gateway = model_gateway
         self._reasoning_provider = reasoning_provider
@@ -295,6 +329,16 @@ class Supervisor:
                 type(exc).__name__,
             )
             return None
+
+    def _begin_goal_scope(self) -> None:
+        """Reset per-goal desktop scopes (e.g. documents SAGE created)."""
+        hook = getattr(self, "on_goal_start", None)
+        if hook is None:
+            return
+        try:
+            hook()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("Goal-start hook failed: %s", type(exc).__name__)
 
     def _append_auto_observation(self, context_ir: ContextIR, line: str) -> ContextIR:
         """Return a ContextIR whose planner prompt carries *line* as an observation."""
@@ -946,7 +990,7 @@ class Supervisor:
                     return self._store.transition_step_state(
                         step.step_id,
                         StepState.AWAITING_APPROVAL,
-                        result_summary=f"Policy denied: {tool_result.error_summary}",
+                        result_summary="Waiting for your approval.",
                     )
                 return self._store.transition_step_state(
                     step.step_id,
@@ -1011,6 +1055,32 @@ class Supervisor:
             elif event == "STEP_APPROVAL_CONSUMED" or cp.snapshot.get("step_completed"):
                 pending = None
         return pending
+
+    def describe_approval_request(
+        self,
+        task_id: str,
+        approval_request_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Return the validated step and binding behind a pending approval request.
+
+        This is the same step record and binding hash that execution re-checks, so
+        what the approval screen shows is exactly what will run on approval.
+        """
+        if not task_id or not approval_request_id:
+            return None
+        for step in self._store.list_task_steps(task_id):
+            state = getattr(step.state, "value", str(step.state))
+            if state != StepState.AWAITING_APPROVAL.value or not step.tool_name:
+                continue
+            snapshot = self._get_pending_approval_checkpoint(task_id, step.step_id)
+            if snapshot and snapshot.get("approval_request_id") == approval_request_id:
+                return {
+                    "step_id": step.step_id,
+                    "tool_name": step.tool_name,
+                    "arguments": dict(step.arguments or {}),
+                    "binding_sha256": snapshot.get("binding_sha256"),
+                }
+        return None
 
     def approve_step(
         self,
@@ -1174,7 +1244,6 @@ class Supervisor:
         USER GOAL → CONTEXT (ContextIR) → LOCAL REASONING → VALIDATED PLAN
             → SUPERVISOR → TRUST CORE → TOOL BROKER → OBSERVATION
             → VERIFICATION → BOUNDED REPLAN / RETRY → SYNTHESIS → USER RESULT
-
         Args:
             goal_text:    Natural language user goal.
             actor:        Responsible identity for capability issuance.
@@ -1209,6 +1278,7 @@ class Supervisor:
                 )
 
         t_start = time.perf_counter()
+        self._begin_goal_scope()
 
         # Resolve effective configuration & apply profile bounds
         effective_cfg = None
@@ -1484,13 +1554,24 @@ class Supervisor:
                                 for s in sorted(skills_list, key=lambda x: x.manifest.skill_id)
                             )
                     self.last_capability_gap = gap
-                    gap_reply = (
-                        f"I do not have a matching tool for that request yet. "
-                        f"Here is what I can do today — tools: {tool_desc}{skill_desc}. "
-                        f"If you would like, we can reframe this using one of those capabilities or discuss it in plain chat."
+                    # Prompt 28 Phase 1.1: structured honest gap reply with
+                    # catalog-matched integration guidance.
+                    from src.integrations.catalog import load_catalog
+                    from src.integrations.gap_reply import build_gap_reply
+
+                    catalog_items: List[Any] = []
+                    try:
+                        catalog_items = load_catalog()
+                    except Exception as cat_exc:
+                        logger.warning("Integration catalog unavailable for gap reply: %s", cat_exc)
+                    gap_reply = build_gap_reply(
+                        goal_text,
+                        sorted(catalog.keys()),
+                        reason="no_matching_tool",
+                        integrations=catalog_items,
+                        tool_summaries=f"tools: {tool_desc}{skill_desc}" if tool_desc or skill_desc else "",
+                        forge_available=bool(getattr(self, "_forge_enabled", True)),
                     )
-                    if getattr(self, "_forge_enabled", True):
-                        gap_reply += "\nI can try to build a small tool for this. Build it? [y/N]"
                     return GoalExecutionResult(
                         goal_text=goal_text,
                         success=False,
@@ -2447,6 +2528,7 @@ class Supervisor:
         elapsed_s: Optional[float] = None,
     ) -> None:
         """Emit step progress via durable checkpoint and optional notification manager."""
+        detail = _sanitize_progress_detail(detail)
         payload: Dict[str, Any] = {
             "event": "STEP_PROGRESS",
             "step_index": step_index,
@@ -2484,6 +2566,71 @@ class Supervisor:
                     except Exception:
                         pass
                     break
+
+    def _reasoning_config(self) -> Dict[str, Any]:
+        """Read reasoning_effort / reasoning_max_model_calls from effective config."""
+        try:
+            if self._config_manager is None:
+                return {}
+            resolved = self._config_manager.get_effective_config()
+            profile = getattr(resolved, "autonomy_profile", None)
+            metadata = getattr(profile, "metadata", None) or {}
+            return {
+                "reasoning_effort": str(metadata.get("reasoning_effort", "low")).lower(),
+                "reasoning_max_model_calls": metadata.get("reasoning_max_model_calls", 24),
+            }
+        except Exception:
+            return {}
+
+    HISTORY_CHAR_BUDGET = 4000
+
+    @staticmethod
+    def _compact_history(
+        history_lines: List[str], budget: int = HISTORY_CHAR_BUDGET
+    ) -> List[str]:
+        """Keep the newest steps and roll the rest into one deterministic line."""
+        if sum(len(line) + 1 for line in history_lines) <= budget:
+            return list(history_lines)
+        keep: List[str] = []
+        used = 0
+        limit = budget * 2 // 3
+        for line in reversed(history_lines):
+            if line.startswith("[rolled up ") or used + len(line) + 1 > limit:
+                continue
+            keep.append(line)
+            used += len(line) + 1
+        keep.reverse()
+        rolled = len(history_lines) - len(keep)
+        return [f"[rolled up {rolled} earlier step(s); newest steps shown below]"] + keep
+
+    def _make_reasoner(self, planner: Any, allowed_tools: Sequence[str]) -> Any:
+        """Build the bounded test-time reasoner, or None when effort is "low"."""
+        from src.agent.reasoning import reasoner_from_config
+        from src.reasoning.models import ReasoningRequest
+
+        cfg = self._reasoning_config()
+        if str(cfg.get("reasoning_effort", "low")).lower() == "low":
+            return None
+        if planner is None or getattr(planner, "provider", None) is None:
+            return None
+
+        provider = planner.provider
+
+        def complete(prompt: str, max_tokens: int = 200, thinking: bool = False) -> Optional[str]:
+            try:
+                resp = provider.reason(
+                    ReasoningRequest(
+                        prompt=prompt,
+                        system_prompt="You are SAGE's reasoning helper. Answer in one short plain-text sentence or JSON.",
+                        temperature=0.0,
+                        max_tokens=max_tokens,
+                    )
+                )
+                return getattr(resp, "content", None)
+            except Exception:
+                return None
+
+        return reasoner_from_config(complete, cfg, list(allowed_tools))
 
     @staticmethod
     def _parse_incremental_action(
@@ -2680,9 +2827,28 @@ class Supervisor:
             "Output ONLY raw JSON."
         )
 
+        # Evidence tracking for the final guard (Phase 1.3, Prompt 26).
+        last_evidence_step: Optional[int] = None
+        final_checked = False
+
+        # Prompt 28 Phase 3.2: bounded test-time reasoning (low effort = off).
+        reasoner = self._make_reasoner(planner, allowed_tools)
+        plan_block = ""
+        if reasoner is not None and reasoner.enabled:
+            reasoner.plan(goal_text)
+            plan_block = reasoner.plan_text()
+            if plan_block:
+                # Keep the plan inside a fixed budget: a 4B model gets the shape of
+                # the plan, not an essay (the step prompt is bounded on purpose).
+                plan_block = plan_block[:600]
+                self._emit_step_progress(
+                    task.task_id, 0, "plan", f"PLAN: {len(reasoner.state.subgoals)} subgoal(s)"
+                )
+
         for step_idx in range(start_step_idx, step_limit):
             history_block = "\n".join(history_lines) if history_lines else "(none)"
-            prompt = f"Goal: {goal_text}\nHistory:\n{history_block}"
+            plan_section = f"\nPlan (subgoals):\n{plan_block}\n" if plan_block else ""
+            prompt = f"Goal: {goal_text}\n{plan_section}History:\n{history_block}"
             req = ReasoningRequest(
                 prompt=prompt,
                 system_prompt=system_prompt,
@@ -2723,7 +2889,50 @@ class Supervisor:
                     )
 
             if "final" in action:
+                if last_evidence_step is not None and not final_checked:
+                    final_checked = True
+                    try:
+                        check_line = self._auto_observation.snapshot_final_check(
+                            actor=actor,
+                            project_id=task.project_id,
+                            step_key=f"{task.task_id}:{last_evidence_step}",
+                        )
+                    except Exception:  # pragma: no cover - never throws
+                        check_line = None
+                    if check_line:
+                        history_lines.append(f"Final check. windows.snapshot() -> {check_line}")
+                        all_observations.append(
+                            StepObservation(
+                                step_number=step_idx + 1,
+                                tool_name="windows.snapshot",
+                                status=ObservationStatus.SUCCESS,
+                                exit_code=0,
+                                output_summary=check_line,
+                                raw_output=check_line,
+                            )
+                        )
+                        self._emit_step_progress(
+                            task.task_id,
+                            step_idx,
+                            "final_check",
+                            f"Final check observation after {last_evidence_step + 1}",
+                            tool_name="windows.snapshot",
+                            elapsed_s=time.perf_counter() - t_start,
+                        )
+                        continue
                 answer = action["final"]
+                if reasoner is not None and reasoner.enabled:
+                    obs_text = "\n".join(
+                        str(getattr(o, "raw_output", None) or getattr(o, "output_summary", ""))
+                        for o in all_observations
+                    )
+                    rewritten = reasoner.verify(goal_text, answer=answer, observations=obs_text)
+                    if rewritten:
+                        self._emit_step_progress(
+                            task.task_id, step_idx, "verify", "VERIFY: answer rewritten after re-reading evidence"
+                        )
+                        answer = rewritten
+                        action["final"] = rewritten
                 self._emit_step_progress(
                     task.task_id,
                     step_idx,
@@ -2845,6 +3054,35 @@ class Supervisor:
             raw_obs = step_result.result_summary or ""
             trunc_obs = raw_obs[:800]
             history_lines.append(f"{step_idx + 1}. {tool_name}({json.dumps(args)}) -> {trunc_obs}")
+            # Prompt 28 Phase 4.2: keep the step history inside a fixed char budget.
+            history_lines[:] = self._compact_history(history_lines)
+            # Prompt 28 Phase 3.2: one-line CHECK after the step (medium/high effort).
+            if reasoner is not None and reasoner.enabled:
+                satisfied = reasoner.check(step_idx, trunc_obs)
+                if satisfied is not None:
+                    self._emit_step_progress(
+                        task.task_id,
+                        step_idx,
+                        "check",
+                        f"subgoal satisfied={satisfied}"
+                        + (f" (replan {reasoner.state.replans}/{MAX_REPLANS})" if satisfied is False else ""),
+                        tool_name=tool_name,
+                        elapsed_s=step_dt,
+                    )
+                if satisfied is False:
+                    history_lines.append(
+                        "CHECK: the previous action did not satisfy its subgoal. "
+                        "Reconsider the next step (bounded replan)."
+                    )
+                    self._store.create_checkpoint(
+                        task_id=task.task_id,
+                        checkpoint_seq=len(self._store.list_checkpoints(task.task_id)) + 1,
+                        snapshot={
+                            "event": "CHECK_REPLAN",
+                            "step_index": step_idx,
+                            "replans": reasoner.state.replans,
+                        },
+                    )
             all_observations.append(
                 StepObservation(
                     step_number=step_idx + 1,
@@ -2860,11 +3098,45 @@ class Supervisor:
                 task.task_id,
                 step_idx,
                 "completed",
-                trunc_obs,
+                f"{tool_name} completed; {len(raw_obs)} chars of output",
                 step_id=step_record.step_id,
                 tool_name=tool_name,
                 elapsed_s=step_dt,
             )
+            if tool_name in FINAL_EVIDENCE_TOOLS:
+                last_evidence_step = step_idx
+                final_checked = False
+                if tool_name in INTERACTION_TOOLS:
+                    try:
+                        obs_line = self._auto_observation.observe_step(
+                            step_id=step_record.step_id,
+                            tool_name=tool_name,
+                            status=step_result.state.value,
+                            actor=actor,
+                            project_id=task.project_id,
+                        )
+                    except Exception:  # pragma: no cover - never throws
+                        obs_line = None
+                    if obs_line:
+                        history_lines.append(f"{step_idx + 1}b. windows.snapshot() -> {obs_line}")
+                        all_observations.append(
+                            StepObservation(
+                                step_number=step_idx + 1,
+                                tool_name="windows.snapshot",
+                                status=ObservationStatus.SUCCESS,
+                                exit_code=0,
+                                output_summary=obs_line,
+                                raw_output=obs_line,
+                            )
+                        )
+                        self._emit_step_progress(
+                            task.task_id,
+                            step_idx,
+                            "observed",
+                            obs_line,
+                            tool_name="windows.snapshot",
+                            elapsed_s=time.perf_counter() - step_t0,
+                        )
 
         err_msg = f"Incremental planner reached maximum step limit ({step_limit})."
         failed_task = self._store.transition_task_state(

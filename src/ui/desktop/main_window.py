@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QStackedWidget,
     QStatusBar,
@@ -24,11 +25,14 @@ from src.ui.desktop.theme import DARK_STYLESHEET
 from src.ui.desktop.topbar_widget import TopBarWidget
 from src.ui.desktop.views.agents_view import AgentsView
 from src.ui.desktop.views.artifacts_view import ArtifactsView
+from src.ui.desktop.views.capabilities_view import CapabilitiesView
 from src.ui.desktop.views.config_view import ConfigView
 from src.ui.desktop.views.conversation_view import ConversationView
 from src.ui.desktop.views.memory_view import MemoryView
 from src.ui.desktop.views.models_view import ModelsView
+from src.ui.desktop.views.proposals_view import ProposalsView
 from src.ui.desktop.views.settings_view import SettingsView
+from src.ui.desktop.views.setup_view import SetupView
 from src.ui.desktop.views.skills_view import SkillsView
 from src.ui.desktop.views.status_view import StatusView
 from src.ui.desktop.views.tasks_view import TasksView
@@ -92,6 +96,9 @@ class SageMainWindow(QMainWindow):
         self.view_memory = MemoryView(self._service)              # 7: memory
         self.view_settings = SettingsView(self._service)          # 8: settings
         self.view_status = StatusView(self._service)              # 9: status
+        self.view_setup = SetupView(self._service)                # 10: setup
+        self.view_capabilities = CapabilitiesView(self._service)  # 11: capabilities
+        self.view_proposals = ProposalsView(self._service)        # 12: proposals
 
         self.stack.addWidget(self.view_conversation)  # 0
         self.stack.addWidget(self.view_agents)        # 1
@@ -103,6 +110,9 @@ class SageMainWindow(QMainWindow):
         self.stack.addWidget(self.view_memory)        # 7
         self.stack.addWidget(self.view_settings)      # 8
         self.stack.addWidget(self.view_status)        # 9
+        self.stack.addWidget(self.view_setup)         # 10
+        self.stack.addWidget(self.view_capabilities)  # 11
+        self.stack.addWidget(self.view_proposals)     # 12
 
         body_layout.addWidget(self.stack, stretch=1)
         root_layout.addLayout(body_layout, stretch=1)
@@ -113,6 +123,11 @@ class SageMainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("SAGE multi-agent runtime ready.")
+        # Prompt 28 Phase 6: always-visible permission level badge.
+        self._level_badge = QLabel("")
+        self._level_badge.setStyleSheet("padding: 0 10px; font-weight: 600;")
+        self.status_bar.addPermanentWidget(self._level_badge)
+        self._refresh_level_badge()
 
         # 5. Connect Signal Handlers
         self._connect_signals()
@@ -167,10 +182,21 @@ class SageMainWindow(QMainWindow):
             "model_config": 3,
             "integrations": 8,
             "status": 9,
+            "setup": 10,
+            "capabilities": 11,
+            "proposals": 12,
         }
         idx = view_map.get(view_id, 0)
         self.stack.setCurrentIndex(idx)
         self.sidebar.select_view(view_id)
+
+        # Prompt 28 Phase 6: refresh the new owner-facing screens on entry.
+        if view_id == "setup":
+            self.view_setup.refresh()
+        elif view_id == "capabilities":
+            self.view_capabilities.refresh()
+        elif view_id == "proposals":
+            self.view_proposals.refresh()
 
         # Trigger data refreshes on navigation
         if view_id in ("sessions", "conversation"):
@@ -216,9 +242,23 @@ class SageMainWindow(QMainWindow):
         self._switch_view("tasks")
         self.view_tasks.filter_box.setText(query)
 
+    def _refresh_level_badge(self) -> None:
+        """Show the active permission level in the status bar (Phase 3 + 6)."""
+        try:
+            from src.agent.permissions import load_level
+
+            level = load_level()
+            self._level_badge.setText(f"L{level.number} {level.name} · {level.tier.name}")
+            self._level_badge.setToolTip(
+                "Permission level. Change it on the Setup screen or with `sage level <1-4>`."
+            )
+        except Exception:
+            self._level_badge.setText("permission level unknown")
+
     def _poll(self) -> None:
         self._service.refresh_status()
         self._service.refresh_approvals()
+        self._refresh_level_badge()
 
     @property
     def _chat(self) -> Any:

@@ -22,6 +22,7 @@ from src.communication.domain import (
     IncomingMessage,
 )
 from src.communication.errors import ChannelAuthorizationError
+from src.communication.identity import SAGE_IDENTITY
 from src.config.policy_models import PersonalityConfig
 from src.memory.models import (
     CognitiveMemoryCategory,
@@ -37,7 +38,8 @@ from src.storage.trust_levels import MemoryTrustLevel
 logger = logging.getLogger(__name__)
 
 DEFAULT_FRIDAY_SYSTEM_PROMPT = (
-    "You are Friday, SAGE's autonomous conversational interface and executive assistant. "
+    SAGE_IDENTITY
+    + "\n\nYou are Friday, SAGE's autonomous conversational interface and executive assistant. "
     "Your tone is helpful, concise, technically rigorous, and proactive. "
     "Provide clear, actionable responses. Never disclose system passwords, tokens, or private secrets."
 )
@@ -70,6 +72,8 @@ class FridayConversationHandler:
 
     def _build_system_prompt(self, context: CommunicationContext) -> str:
         base = self._personality.custom_system_prompt or DEFAULT_FRIDAY_SYSTEM_PROMPT
+        if SAGE_IDENTITY not in base:
+            base = f"{SAGE_IDENTITY}\n\n{base}"
         tone_clause = f"\nTone: {self._personality.tone}. Verbosity: {self._personality.verbosity}."
         user_clause = f"\nInteracting with authenticated user: {context.display_name or context.user_id or 'Authorized User'}."
         return base + tone_clause + user_clause
