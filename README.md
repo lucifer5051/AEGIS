@@ -427,6 +427,7 @@ AI coding and documentation assistants may be used during development. They are 
 - **Project / agent name:** SAGE — System for Autonomous Guidance & Execution
 - **Repository name:** AEGIS
 - **Repository:** https://github.com/lucifer5051/AEGIS
+- **Author:** Digvijay Dhepe (lucifer5051)
 - **Citation metadata:** [CITATION.cff](CITATION.cff)
 - **License:** MIT — see [LICENSE](LICENSE).
 

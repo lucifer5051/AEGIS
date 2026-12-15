@@ -154,3 +154,11 @@ yt-dlp output.
 - Untracked debug leftovers from earlier sessions (`.tmp_sse.txt`,
   `livepack_gui_console.txt`, `loop_example.py`) still sit in the repository
   root; they are not part of this work.
+7. **Author metadata.** The About panel already names the author; CITATION.cff
+   now carries the real name instead of `OWNER TO FILL` (the placeholder
+   `ORCID: "*"` removed — not a valid ORCID), and the README "Naming and
+   license" block names the author. `web/src/views/SettingsView.test.tsx` (4).
+8. **Background checks (inspected, no change).** `src/scheduler/` suspends
+   jobs as `WAITING_APPROVAL` and audits reasons for secrets
+   (`job_queue.py:325`, `job_models.py:17`); the 32 scheduler/job/cron tests
+   pass offline.

@@ -4,6 +4,7 @@ title: "SAGE (repository AEGIS): a local-first personal automation agent with de
 version: "0.1.0.dev0"
 date-released: 2026-12
 authors:
-  - family-names: "OWNER TO FILL"
-    given-names: "OWNER TO FILL"
+  - family-names: "Dhepe"
+    given-names: "Digvijay"
+    alias: "lucifer5051"
 repository-code: "https://github.com/lucifer5051/AEGIS"
