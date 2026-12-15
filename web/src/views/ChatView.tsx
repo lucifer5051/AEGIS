@@ -69,6 +69,17 @@ function ToolTrail() {
 
 function ApprovalCard({ approval }: { approval: Approval }) {
   const decideApproval = useApp((s) => s.decideApproval);
+  const busy = useApp((s) => s.approvalsBusy.has(approval.request_id));
+  const streaming = useApp((s) => s.streaming);
+  const stop = useApp((s) => s.stop);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const approved = useRef(false);
+
+  useEffect(() => {
+    if (!(approved.current && streaming)) return;
+    const timer = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [streaming]);
   return (
     <div className="approval" role="alert">
       <h3>
@@ -98,22 +109,38 @@ function ApprovalCard({ approval }: { approval: Approval }) {
         </details>
       ) : null}
       <div className="approval-actions">
-        <button
-          type="button"
-          className="btn btn-primary"
-          style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
-          onClick={() => void decideApproval(approval.request_id, "approve")}
-        >
-          <Check size={15} aria-hidden="true" /> Approve
-        </button>
-        <button
-          type="button"
-          className="btn"
-          style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
-          onClick={() => void decideApproval(approval.request_id, "reject")}
-        >
-          <X size={15} aria-hidden="true" /> Reject
-        </button>
+        {approved.current && streaming && !busy ? (
+          <p className="approval-note" role="status">
+            Running… ({elapsedSec}s){" "}
+            <button type="button" className="btn btn-sm" onClick={() => void stop()}>
+              <X size={12} aria-hidden="true" /> Stop
+            </button>
+          </p>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
+              disabled={busy}
+              onClick={() => {
+                approved.current = true;
+                void decideApproval(approval.request_id, "approve");
+              }}
+            >
+              <Check size={15} aria-hidden="true" /> {busy ? "Approving…" : "Approve"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              style={{ minHeight: 40, padding: "8px 18px", fontWeight: 600 }}
+              disabled={busy}
+              onClick={() => void decideApproval(approval.request_id, "reject")}
+            >
+              <X size={15} aria-hidden="true" /> {busy ? "…" : "Reject"}
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

@@ -119,3 +119,29 @@ describe("ChatView approvals", () => {
     expect(screen.queryByRole("button", { name: /^approve$/i })).not.toBeInTheDocument();
   });
 });
+
+  it("disables the buttons while a decision is in flight, then shows Running with Stop", async () => {
+    seed({
+      approvals: [approval("a1")],
+      streaming: true,
+      activeSessionId: "s1",
+    });
+    let resolve!: (v: unknown) => void;
+    vi.spyOn(api, "decideApprovals").mockImplementation(
+      () => new Promise((res: (v: never[]) => void) => { resolve = res as never; }),
+    );
+
+    render(<ChatView />);
+
+    const approveBtn = await screen.findByRole("button", { name: /approve/i });
+    await userEvent.click(approveBtn);
+    // In flight: the same button shows the busy label and both are disabled.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /approving/i })).toBeDisabled(),
+    );
+    resolve([{}]);
+    await waitFor(() =>
+      expect(screen.getByText(/Running… \(/)).toBeInTheDocument(),
+    );
+    expect(screen.getAllByRole("button", { name: /stop/i }).length).toBeGreaterThan(0);
+  });

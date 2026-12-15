@@ -61,6 +61,8 @@ interface AppState {
   approvals: Approval[];
   /** Approvals raised by the current turn, shown inline in the chat — one card each. */
   liveApprovals: Approval[];
+  /** Approval ids with a decision in flight, so their buttons go busy. */
+  approvalsBusy: Set<string>;
   /** Structured understanding of the current turn, shown above the reply. */
   liveBrief: Brief | null;
   pendingTask: unknown;
@@ -126,6 +128,7 @@ export const useApp = create<AppState>((set, get) => ({
   activity: [],
   approvals: [],
   liveApprovals: [],
+  approvalsBusy: new Set(),
   liveBrief: null,
   pendingTask: null,
 
@@ -351,9 +354,20 @@ export const useApp = create<AppState>((set, get) => ({
 
   decideApprovals: async (requestIds, decision) => {
     try {
+      set((state) => ({
+        approvalsBusy: new Set([...state.approvalsBusy, ...requestIds]),
+      }));
       const results = await api.decideApprovals(requestIds, decision);
       set((state) => ({
-        liveApprovals: state.liveApprovals.filter((a) => !requestIds.includes(a.request_id)),
+        // While the turn keeps streaming the approved card stays mounted and
+        // shows Running with a Stop button; it leaves only when it is over.
+        liveApprovals:
+          get().streaming || state.liveApprovals.some((a) => !requestIds.includes(a.request_id))
+            ? state.liveApprovals
+            : state.liveApprovals.filter((a) => !requestIds.includes(a.request_id)),
+        approvalsBusy: new Set(
+          [...state.approvalsBusy].filter((id) => !requestIds.includes(id)),
+        ),
       }));
       await Promise.all([get().refreshApprovals(), get().refreshStatus()]);
       const sessionId = get().activeSessionId;
@@ -361,6 +375,11 @@ export const useApp = create<AppState>((set, get) => ({
       const message = (results[results.length - 1] as { message?: string } | undefined)?.message;
       return message ?? null;
     } catch (error) {
+      set((state) => ({
+        approvalsBusy: new Set(
+          [...state.approvalsBusy].filter((id) => !requestIds.includes(id)),
+        ),
+      }));
       return errorText(error);
     }
   },

@@ -201,3 +201,10 @@ yt-dlp output.
     missed `min-height: 0`, so the pane grew past the modal instead of
     scrolling. Checked at 1366x768: Connections tab fully reachable, no
     clipped text or overlaps, QR panel visible. Web tests 28 passed, tsc clean.
+
+13. **Item 5 — approvals get busy and Running states.** `appStore` tracks an
+    `approvalsBusy` set so a decision in flight disables and relabels the
+    buttons ("Approving…"); while the turn keeps streaming the approved card
+    stays mounted and shows "Running… (Ns)" with a working Stop; the buttons
+    come back if the decision call fails. New test in ChatView.test.tsx
+    (busy label, disabled, Running text, Stop). Web: tsc clean, 29/29, build ok.
