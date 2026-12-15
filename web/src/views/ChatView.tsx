@@ -233,10 +233,12 @@ export function ChatView() {
             <div className="skeleton skeleton-row" style={{ height: 18 }} />
             <div className="skeleton skeleton-row" />
             <div className="skeleton skeleton-row" />
+            <PendingApproval />
           </div>
         ) : threadError ? (
           <div className="thread">
             <ErrorState message={threadError} onRetry={() => (sessionId ? void openSession(sessionId) : undefined)} />
+            <PendingApproval />
           </div>
         ) : showWelcome ? (
           <div className="welcome">
@@ -261,6 +263,7 @@ export function ChatView() {
                 </button>
               ))}
             </div>
+            <PendingApproval />
           </div>
         ) : (
           <div className="thread">
