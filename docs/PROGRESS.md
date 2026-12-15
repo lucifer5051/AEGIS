@@ -208,3 +208,10 @@ yt-dlp output.
     stays mounted and shows "Running… (Ns)" with a working Stop; the buttons
     come back if the decision call fails. New test in ChatView.test.tsx
     (busy label, disabled, Running text, Stop). Web: tsc clean, 29/29, build ok.
+
+14. **Full-suite runs (final).** Python: 1752 passed; 4 failures — 3
+    pre-existing on a clean tree (2x test_whatsapp_ollama_integration
+    num_ctx 8192 vs 4096, test_environment_validation src/automation) and 1
+    from item 2 (guard test pinned edge.exe -> msedge.exe; updated to the
+    one-browser rule). Affected suites after the fix: 115 passed. Web:
+    tsc clean, 29/29, build ok.
