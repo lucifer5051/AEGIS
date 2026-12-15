@@ -219,9 +219,12 @@ def test_preflight_check1_schema_outdated(
     assert "schema is at version 0" in err
 
 
-def test_preflight_check2_no_whitelisted_contacts(
+def test_preflight_check2_zero_contacts_still_pairs(
     tmp_path, fake_bridge_dir, runtime_migrations_dir
 ):
+    """Pairing must not demand a whitelisted contact: before the first link
+    there is nothing to send to, and the contact whitelist still gates every
+    send and reply at runtime, so zero contacts means paired-but-muted."""
     db_file = tmp_path / "empty_contacts.db"
     conn = initialize_runtime_database(db_file, migrations_dir=runtime_migrations_dir)
     # No contacts inserted
@@ -235,9 +238,7 @@ def test_preflight_check2_no_whitelisted_contacts(
         db_conn=conn,
     )
     conn.close()
-    assert passed is False
-    assert "Preflight Check 2 Failed" in err
-    assert "No contacts whitelisted" in err
+    assert passed is True, err
 
 
 def test_preflight_linking_does_not_require_a_whitelisted_contact(
@@ -261,12 +262,13 @@ def test_preflight_linking_does_not_require_a_whitelisted_contact(
     assert passed is True, err
 
 
-def test_preflight_check3_owner_jid_invalid_or_missing(
+def test_preflight_check3_owner_jid_optional_but_validated(
     populated_db_conn, fake_bridge_dir, runtime_migrations_dir, tmp_path
 ):
     conn, db_file = populated_db_conn
 
-    # Missing
+    # Missing is allowed: the owner number is entered in the UI and paired later,
+    # and owner-only commands stay off until it is set.
     passed, err = run_preflight(
         db_path=db_file,
         migrations_dir=runtime_migrations_dir,
@@ -276,9 +278,7 @@ def test_preflight_check3_owner_jid_invalid_or_missing(
         custom_llm=lambda p, s: "ok",
         db_conn=conn,
     )
-    assert passed is False
-    assert "Preflight Check 3 Failed" in err
-    assert "Owner JID is not configured" in err
+    assert passed is True, err
 
     # Invalid (@lid or invalid characters)
     passed2, err2 = run_preflight(

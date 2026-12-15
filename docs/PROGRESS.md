@@ -113,6 +113,27 @@ and plain questions stream normally.
 Live YouTube search is not verifiable from this machine (`youtube.com` is outside
 the workspace network allowlist); the search path is exercised against mocked
 yt-dlp output.
+4. **Document made for this chat.** "Make a document and send it to me/here in
+   chat" is classified as `create_and_share`, not an external send: the file is
+   created and a download card is shown, with no recipient asked for. Real sends
+   still need a recipient and approval. The follow-up question is asked once.
+   `tests/test_request_brief.py`.
+5. **Conversation memory.** Every model call — answers, not just the
+   classifier — now receives recent user and assistant turns inside one measured
+   token budget, plus a stored rolling summary of older turns
+   (`src/agent/context_window.py`, session summary persisted with the chat).
+   Earlier turns are referable ("that file"), and the budget is measured before
+   raising `num_ctx` (cap 16384); the laptop run in the notes below shows what is
+   really sent. `tests/test_context_window.py`.
+6. **WhatsApp pairing.** Preflight demanded a whitelisted contact and an owner
+   JID, so pairing could never reach the QR. Both are optional now: the bridge
+   starts, the QR is delivered to the UI with state, refresh and errors, and the
+   owner number is entered in Connections. With zero contacts the bridge
+   allowlist is empty, so every send and reply stays blocked until a contact is
+   approved; owner-only chat commands stay off until an owner number is saved.
+   Baileys `connection.update` handles the 515 reconnect-after-pairing and fails
+   closed on 401. Session files stay untracked. `tests/test_whatsapp_runtime.py`,
+   `tests/test_whatsapp_connections.py`, `web/src/views/ConnectionsView.test.tsx`.
 
 ## Known gaps
 

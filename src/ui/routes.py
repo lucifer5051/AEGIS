@@ -327,6 +327,10 @@ class WhatsAppSimulationBody(BaseModel):
     enabled: bool
 
 
+class WhatsAppOwnerBody(BaseModel):
+    number: str = Field(min_length=6, max_length=32)
+
+
 def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], None]) -> APIRouter:
     """Build the extended API router bound to a live SageApplication instance."""
     router = APIRouter()
@@ -1611,6 +1615,13 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
     def whatsapp_connection_simulation(body: WhatsAppSimulationBody) -> Dict[str, Any]:
         try:
             return _whatsapp_manager().set_simulation(body.enabled)
+        except Exception as exc:
+            return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
+
+    @router.post("/api/connections/whatsapp/owner")
+    def whatsapp_connection_owner(body: WhatsAppOwnerBody) -> Dict[str, Any]:
+        try:
+            return _whatsapp_manager().set_owner_number(body.number)
         except Exception as exc:
             return {"state": "error", "detail": _redact(str(exc)), "contacts": []}
 

@@ -414,20 +414,12 @@ def run_preflight(
                 f"latest migration is {max_migration_v}. Run database migrations before starting.",
             )
 
-        # 2. Owner not in whitelist; contacts are required only once a session
-        #    exists. Before linking there is nothing to send to yet, and the
-        #    contact whitelist also gates every send at runtime, so demanding a
-        #    contact here blocked linking before any QR was ever drawn.
+        # 2. Owner not in whitelist. Contacts are never required to pair: before
+        #    linking there is nothing to send to yet, and the contact whitelist
+        #    still gates every send and reply at runtime, so zero contacts means
+        #    a paired-but-muted session, not an open one.
         try:
-            cur = conn.execute("SELECT COUNT(*) FROM whatsapp_contact_settings")
-            contact_count = cur.fetchone()[0]
-            if require_contacts and contact_count == 0:
-                return (
-                    False,
-                    "Preflight Check 2 Failed: No contacts whitelisted. At least one contact must "
-                    "be whitelisted. Add a contact using:\n"
-                    "  python -m src.cli whatsapp contacts add <number> [--label NAME] [--mode {normal,banter}]",
-                )
+            conn.execute("SELECT COUNT(*) FROM whatsapp_contact_settings").fetchone()
         except Exception as exc:
             return (
                 False,
@@ -435,38 +427,34 @@ def run_preflight(
                 "Ensure migration 0011 has been applied.",
             )
 
-        # 3. Owner JID configured and not in contact whitelist
-        if not owner_jid or not owner_jid.strip():
-            return (
-                False,
-                "Preflight Check 3 Failed: Owner JID is not configured. Set 'whatsapp.owner_jid' "
-                "in configuration (format: <digits>@s.whatsapp.net).",
-            )
-        clean_owner = owner_jid.strip()
-        if not _CANONICAL_PN_REGEX.match(clean_owner):
+        # 3. Owner JID, when set, must be canonical and must not sit in the
+        #    contact whitelist. It may be empty: the owner number is entered in
+        #    the UI and paired later, and requiring it here blocked pairing.
+        clean_owner = (owner_jid or "").strip()
+        if clean_owner and not _CANONICAL_PN_REGEX.match(clean_owner):
             return (
                 False,
                 f"Preflight Check 3 Failed: Owner JID '{mask_jid(clean_owner)}' is invalid. "
                 "Must be a canonical phone number JID in format: <digits>@s.whatsapp.net",
             )
 
-        # Fail preflight if owner_jid appears in the contact whitelist
-        try:
-            cur = conn.execute(
-                "SELECT 1 FROM whatsapp_contact_settings WHERE contact_jid = ?",
-                (clean_owner,),
-            )
-            if cur.fetchone() is not None:
+        if clean_owner:
+            try:
+                cur = conn.execute(
+                    "SELECT 1 FROM whatsapp_contact_settings WHERE contact_jid = ?",
+                    (clean_owner,),
+                )
+                if cur.fetchone() is not None:
+                    return (
+                        False,
+                        f"Preflight Check 2 Failed: Owner JID '{mask_jid(clean_owner)}' is present in the contact whitelist. "
+                        "The owner cannot be a managed contact.",
+                    )
+            except Exception as exc:
                 return (
                     False,
-                    f"Preflight Check 2 Failed: Owner JID '{mask_jid(clean_owner)}' is present in the contact whitelist. "
-                    "The owner cannot be a managed contact.",
+                    f"Preflight Check 2 Failed: Could not verify owner JID against whitelist: {exc}.",
                 )
-        except Exception as exc:
-            return (
-                False,
-                f"Preflight Check 2 Failed: Could not verify owner JID against whitelist: {exc}.",
-            )
 
     finally:
         if close_conn and conn is not None:

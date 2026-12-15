@@ -57,4 +57,20 @@ describe("ConnectionsView", () => {
     expect(await screen.findByText("Simulation")).toBeInTheDocument();
     expect(screen.getByText(/Nothing is sent to WhatsApp/i)).toBeInTheDocument();
   });
+
+  it("lets the owner number be entered before any contact exists", async () => {
+    vi.spyOn(api, "whatsappStatus").mockResolvedValue({ ...base, owner_set: false, owner_jid: "" });
+    const saveOwner = vi
+      .spyOn(api, "whatsappSetOwner")
+      .mockResolvedValue({ ...base, owner_set: true, owner_jid: "91987*****10", owner_saved: true });
+    render(<ConnectionsView />);
+
+    const input = await screen.findByLabelText("Owner WhatsApp number");
+    expect(screen.getByText(/not set/i)).toBeInTheDocument();
+
+    const { fireEvent, waitFor } = await import("@testing-library/react");
+    fireEvent.change(input, { target: { value: "919876543210" } });
+    fireEvent.click(screen.getByRole("button", { name: /save owner number/i }));
+    await waitFor(() => expect(saveOwner).toHaveBeenCalledWith("919876543210"));
+  });
 });

@@ -21,6 +21,7 @@ from typing import Any, Deque, Dict, List, Optional
 
 MAX_WHATSAPP_CONTACTS = 12
 SIMULATION_STATE_KEY = "whatsapp_simulation_mode"
+OWNER_JID_STATE_KEY = "owner_jid"
 
 _QR_CHARS = set("▄▀█ ░▒▓")
 
@@ -88,6 +89,45 @@ class WhatsAppConnectionManager:
             )
         return self.status()
 
+    def owner_jid(self) -> str:
+        """The owner number saved from the UI, as a canonical JID ('' if unset)."""
+        try:
+            with self._db() as conn:
+                row = conn.execute(
+                    "SELECT value FROM whatsapp_gateway_state WHERE key = ?",
+                    (OWNER_JID_STATE_KEY,),
+                ).fetchone()
+        except Exception:
+            return ""
+        return str(row[0] or "").strip() if row else ""
+
+    def set_owner_number(self, number: str) -> Dict[str, Any]:
+        """Save the owner phone number, validated and stored as a JID."""
+        from datetime import datetime, timezone
+
+        digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+        if not 8 <= len(digits) <= 15:
+            self._last_error = ""
+            status = self.status()
+            status["detail"] = (
+                "Enter the owner number with country code, digits only, "
+                "8 to 15 digits (for example 919876543210)."
+            )
+            status["owner_saved"] = False
+            return status
+        jid = f"{digits}@s.whatsapp.net"
+        now = datetime.now(timezone.utc).isoformat()
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO whatsapp_gateway_state (key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (OWNER_JID_STATE_KEY, jid, now),
+            )
+        status = self.status()
+        status["owner_saved"] = True
+        status["detail"] = "Owner number saved. It is never shown in full in the UI."
+        return status
+
     def contacts(self) -> List[Dict[str, Any]]:
         try:
             with self._db() as conn:
@@ -129,6 +169,15 @@ class WhatsAppConnectionManager:
             self._lines.append(f"[sage] using node at {node}")
 
         cmd = [sys.executable, "-m", "src", "whatsapp", "run", "--auth-dir", str(self._auth_dir)]
+        owner = self.owner_jid()
+        if owner:
+            cmd += ["--owner-jid", owner]
+        else:
+            # Pairing works without an owner number; owner commands stay off
+            # until one is entered in the UI.
+            self._lines.append(
+                "[sage] no owner number set yet; owner commands are off until one is saved"
+            )
         self._lines.append("[sage] starting: " + " ".join(cmd))
         env = dict(os.environ)
         env.setdefault("PYTHONIOENCODING", "utf-8")
@@ -275,6 +324,7 @@ class WhatsAppConnectionManager:
         with self._lock:
             tail = list(self._lines)[-40:]
 
+        owner = self.owner_jid()
         return {
             "state": state,
             "detail": detail,
@@ -283,6 +333,8 @@ class WhatsAppConnectionManager:
             "qr": qr,
             "qr_png": qr_png,
             "simulation": simulation,
+            "owner_jid": _mask_jid(owner) if owner else "",
+            "owner_set": bool(owner),
             "auth_dir": str(self._auth_dir),
             "log_tail": tail,
             "contacts": self.contacts(),

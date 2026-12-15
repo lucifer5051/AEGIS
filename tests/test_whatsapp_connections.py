@@ -112,3 +112,32 @@ def test_connection_endpoints_serve_real_state(tmp_path):
 
     stopped = client.post("/api/connections/whatsapp/disconnect").json()
     assert stopped["process_running"] is False
+
+
+def test_owner_number_is_validated_and_stored_masked(tmp_path):
+    manager = _manager(tmp_path)
+    assert manager.owner_jid() == ""
+
+    rejected = manager.set_owner_number("12ab")
+    assert rejected["owner_saved"] is False
+    assert "country code" in rejected["detail"].lower()
+    assert manager.owner_jid() == ""
+
+    saved = manager.set_owner_number("+91 98765 43210")
+    assert saved["owner_saved"] is True
+    assert manager.owner_jid() == "919876543210@s.whatsapp.net"
+    for entry in saved["contacts"]:
+        assert entry["jid"] != manager.owner_jid()
+
+
+def test_zero_contacts_pairs_but_allowlist_stays_empty(tmp_path):
+    """Pairing with no contacts is allowed; nothing may be sent or received
+    until a contact is approved, so the bridge allowlist must be empty."""
+    import json
+
+    from src.gateway.baileys_sidecar import generate_allowlist_file
+
+    out = generate_allowlist_file([], owner_jid=None, output_path=tmp_path / "allow.json")
+    payload = json.loads(Path(out).read_text(encoding="utf-8"))
+    entries = payload["allowed"] if isinstance(payload, dict) else payload
+    assert entries == []

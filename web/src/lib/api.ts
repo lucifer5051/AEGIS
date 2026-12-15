@@ -242,6 +242,9 @@ export interface WhatsAppStatus {
   qr: string;
   qr_png?: string;
   simulation: boolean;
+  owner_jid?: string;
+  owner_set?: boolean;
+  owner_saved?: boolean;
   auth_dir: string;
   log_tail: string[];
   contacts: { jid: string; label: string; style_mode: string; updated_at: string }[];
@@ -301,6 +304,11 @@ export const api = {
     request<WhatsAppStatus>("/api/connections/whatsapp/simulation", {
       method: "POST",
       body: JSON.stringify({ enabled }),
+    }),
+  whatsappSetOwner: (number: string) =>
+    request<WhatsAppStatus>("/api/connections/whatsapp/owner", {
+      method: "POST",
+      body: JSON.stringify({ number }),
     }),
   browserosStatus: () => request<BrowserOSStatus>("/api/connections/browseros"),
   setup: () => request<{ checks: { id: string; label: string; status: string; detail: string }[]; models_ready: number }>(

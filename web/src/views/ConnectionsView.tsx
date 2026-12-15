@@ -25,7 +25,22 @@ export function ConnectionsView() {
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
   const [browseros, setBrowseros] = useState<BrowserOSStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"connect" | "disconnect" | "sim" | "logout" | null>(null);
+  const [busy, setBusy] = useState<"connect" | "disconnect" | "sim" | "logout" | "owner" | null>(null);
+  const [ownerInput, setOwnerInput] = useState("");
+
+  const saveOwner = async () => {
+    setBusy("owner");
+    try {
+      const next = await api.whatsappSetOwner(ownerInput.trim());
+      setStatus(next);
+      setOwnerInput("");
+      setError(next.owner_saved ? null : next.detail);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -178,6 +193,34 @@ export function ConnectionsView() {
               </p>
             </article>
           ) : null}
+
+          <article className="card">
+            <h3>
+              <Wifi size={16} /> Owner number
+            </h3>
+            <p>
+              Your own WhatsApp number, with country code. Pairing works without it; owner commands in chat stay off
+              until it is saved. Saved masked: {status.owner_set ? status.owner_jid : "not set"}.
+            </p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input
+                type="tel"
+                value={ownerInput}
+                onChange={(event) => setOwnerInput(event.target.value)}
+                placeholder="919876543210"
+                aria-label="Owner WhatsApp number"
+                style={{ minWidth: 220 }}
+              />
+              <button
+                type="button"
+                className="btn"
+                disabled={busy !== null || ownerInput.trim().length === 0}
+                onClick={() => void saveOwner()}
+              >
+                {busy === "owner" ? "Saving…" : "Save owner number"}
+              </button>
+            </div>
+          </article>
 
           <article className="card">
             <h3>
