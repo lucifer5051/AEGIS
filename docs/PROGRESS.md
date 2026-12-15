@@ -85,6 +85,35 @@ Verified live after the fixes: the SQL fragment is answered as text with no goal
 with an `Understood · Create` block, a reminder is refused with its alternative,
 and plain questions stream normally.
 
+## Fixes on `submission-fixes` (2026-12-15)
+
+1. **Approvals.** Pending approval cards rendered only inside the message
+   thread, so a chat that was still loading, had failed to load, or had no
+   messages showed the pending action with no buttons. They now render in every
+   thread state, one card per request. `web/src/views/ChatView.test.tsx` (8),
+   `tests/test_approvals_multiple.py` (4).
+2. **Browsers.** `resolve_browser("edge" | "firefox" | "brave" | "chrome")` all
+   returned neo's `chrome.exe`: a `single_browser` pin in
+   `data/browser_aliases.json`, BrowserClaw first in the exe search order, and
+   `config.py` rewriting `neo`/`browseros` to `chrome.exe`. Each name now has
+   its own entry, generic words follow the configured browser, an uninstalled
+   browser is reported with the list of installed ones, and the resolved path is
+   launched. `tests/test_browser_resolution.py`.
+3. **Play media.** A play request now resolves to one YouTube search
+   (`src/agent/media_search.py`, yt-dlp pinned `2025.12.8`, `ytsearch1:`, no
+   snapshot or screen control) and the turn runs the watch URL as a single open
+   action. Two injections corrupted that goal: `_goal_with_file_hint` read the
+   watch URL as a file name and appended a `file_write` instruction, and
+   `_resolve_action_goal` anchored the previous user message in front of it
+   ("play lofi beats in firefox — Open this page…") because the instruction
+   counted as a pronoun follow-up. URLs are no longer treated as file names, and
+   a resolved play turn uses its instruction verbatim.
+   `tests/test_media_play_request.py` (18).
+
+Live YouTube search is not verifiable from this machine (`youtube.com` is outside
+the workspace network allowlist); the search path is exercised against mocked
+yt-dlp output.
+
 ## Known gaps
 
 - A creation part that *does* name a file ("Create notes.txt with the shopping

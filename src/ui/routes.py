@@ -47,6 +47,7 @@ from src.agent.request_brief import (
     unsupported_message,
 )
 from src.communication.identity import SAGE_IDENTITY
+from src.agent.media_search import play_instruction, resolve_play_request
 
 logger = logging.getLogger("sage.ui.routes")
 
@@ -972,6 +973,8 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         take the filename, so a request that names a file must be written with
         ``file_write`` instead.
         """
+        if re.search(r"https?://", text):
+            return text
         named = _FILE_NAME.search(text)
         if not named or _EDITOR_WORDS.search(text):
             return text
@@ -1164,6 +1167,19 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         check_token(request)
         reg, session, text = _prepare_chat(body)
         session_id = session.session_id
+
+        # A play request is searched once, here, with yt-dlp (search only), and
+        # becomes a single "open this watch URL" action. It never becomes a
+        # screen, snapshot or window-control job.
+        play = None
+        try:
+            play = await asyncio.to_thread(resolve_play_request, text)
+        except Exception:  # pragma: no cover - resolution never breaks the turn
+            logger.debug("play resolution failed", exc_info=True)
+        if play is not None:
+            if not play.ok:
+                raise HTTPException(status_code=422, detail=play.error)
+            text = play_instruction(play)
         cancel = threading.Event()
         with _cancel_lock:
             _cancel_flags[session_id] = cancel
@@ -1318,11 +1334,15 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     for index, part in enumerate(limited):
                         if cancel.is_set():
                             break
-                        goal = (
-                            _resolve_action_goal(part, text, session_id, history)
-                            if len(limited) == 1
-                            else (part.goal or part.text)
-                        )
+                        # A resolved play turn is already its final one-step goal:
+                        # neither a follow-up anchor nor a re-planned part may
+                        # rewrite the watch URL action.
+                        if play is not None:
+                            goal = text
+                        elif len(limited) == 1:
+                            goal = _resolve_action_goal(part, text, session_id, history)
+                        else:
+                            goal = part.goal or part.text
                         emit(
                             "status",
                             {
