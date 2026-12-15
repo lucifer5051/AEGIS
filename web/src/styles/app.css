@@ -230,7 +230,7 @@ kbd {
 }
 
 .settings-modal-panel {
-  width: min(880px, 100%);
+  width: min(1040px, 100%);
   max-height: min(86vh, 900px);
   display: flex;
   flex-direction: column;
@@ -257,8 +257,170 @@ kbd {
 }
 
 .settings-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+/* Settings window: left menu, scrolling content, like a desktop settings app. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  height: 100%;
+  min-height: min(70vh, 720px);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s-2);
+  border-right: 1px solid var(--border);
+  background: var(--bg-sunken);
   overflow-y: auto;
-  padding: var(--s-4);
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  min-height: 34px;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-nav-item:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.settings-nav-item[aria-current="page"] {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text-strong);
+}
+
+.settings-content {
+  overflow-y: auto;
+  padding: var(--s-4) var(--s-5);
+}
+
+.settings-section h3 {
+  margin: 0 0 var(--s-2);
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  color: var(--text-strong);
+}
+
+.settings-section > p {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  margin-bottom: var(--s-3);
+  max-width: 70ch;
+}
+
+.settings-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--s-2) var(--s-4);
+  font-size: var(--fs-sm);
+  margin: 0;
+}
+
+.settings-facts dt {
+  color: var(--muted);
+}
+
+.settings-facts dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+
+.settings-list {
+  margin: 0;
+  padding-left: var(--s-5);
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+.settings-list li {
+  margin-bottom: var(--s-2);
+  overflow-wrap: anywhere;
+}
+
+.settings-json {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.settings-actions {
+  display: flex;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.notice-ok {
+  color: var(--ok);
+  font-size: var(--fs-sm);
+}
+
+.notice-error {
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
+
+/* Phones: the menu becomes a row of chips above the scrolling content. */
+@media (max-width: 640px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+    height: 100%;
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .settings-nav-item {
+    width: auto;
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .settings-content {
+    padding: var(--s-3);
+  }
 }
 
 /* Phones: the modal becomes a full-screen sheet. */
@@ -404,10 +566,7 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
+  flex: none;
 }
 
 .session-item {
@@ -449,6 +608,7 @@ kbd {
 }
 
 .sidebar-foot {
+  flex: none;
   border-top: 1px solid var(--border);
   padding: var(--s-2);
   display: flex;
