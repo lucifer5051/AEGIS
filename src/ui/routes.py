@@ -116,6 +116,32 @@ def _redact(text: Any) -> str:
     return redact_secrets_from_text(str(text or ""))
 
 
+_FILE_TYPES = ("name", "path", "type", "size_bytes", "verified", "download_url")
+
+
+def _generated_files(result: Any) -> List[Dict[str, Any]]:
+    """Files this turn actually wrote, read from the tool results it produced.
+
+    The chat renders these as download cards, so they come from ``generate_file``
+    output and never from model prose: a card for a file that was not written
+    would be a dead link.
+    """
+    files: List[Dict[str, Any]] = []
+    for obs in getattr(result, "observations", None) or []:
+        if str(getattr(obs, "tool_name", "")) != "generate_file":
+            continue
+        if int(getattr(obs, "exit_code", 1) or 0) != 0:
+            continue
+        try:
+            payload = json.loads(str(getattr(obs, "raw_output", "") or ""))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict) or not payload.get("name"):
+            continue
+        files.append({key: payload[key] for key in _FILE_TYPES if key in payload})
+    return files
+
+
 def _goal_detail(result: Any) -> Dict[str, Any]:
     """Flatten a supervisor GoalExecutionResult for the chat API.
 
@@ -132,11 +158,26 @@ def _goal_detail(result: Any) -> Dict[str, Any]:
         "error": _redact(error),
         "task_id": getattr(task, "task_id", None),
         "state": getattr(state, "value", state),
+        "files": _generated_files(result),
     }
+
+
+def _file_card(files: List[Dict[str, Any]]) -> str:
+    """The ```generate-file fence the chat turns into Download/Open cards."""
+    return "```generate-file\n" + json.dumps({"files": files}, ensure_ascii=False) + "\n```"
 
 
 def format_task_summary(detail: Dict[str, Any]) -> str:
     """Turn a task detail dict into a chat sentence that names the real reason."""
+    summary = _summary_sentence(detail)
+    files = [f for f in (detail.get("files") or []) if isinstance(f, dict) and f.get("name")]
+    if not files:
+        return summary
+    card = _file_card(files)
+    return f"{summary}\n\n{card}" if summary else card
+
+
+def _summary_sentence(detail: Dict[str, Any]) -> str:
     synthesis = str(detail.get("synthesis") or "").strip()
     if not detail.get("ok"):
         reason = str(detail.get("error") or "").strip() or synthesis

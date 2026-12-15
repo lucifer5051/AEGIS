@@ -714,7 +714,15 @@ def classify_part(text: str, has_history: bool = False, has_attachments: bool = 
 
     vague = not greeting and pronoun_category is None and (
         bool(_VAGUE_PATTERNS.match(lowered.strip()))
-        or (len(content) <= 1 and not question and category is not PartCategory.FILE)
+        or (
+            len(content) <= 1
+            and not question
+            and category is not PartCategory.FILE
+            # "make a document" / "make a plan" names the artifact it wants:
+            # the creation verb lost to the filler list is still the verb, so
+            # this is a creation with a target, not a vague "Make it better".
+            and not (first_verb in creation_openers and content)
+        )
     )
     if vague and not has_history:
         # "Make it better" with nothing to apply it to is a clarification, not a
