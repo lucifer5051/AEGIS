@@ -162,3 +162,15 @@ yt-dlp output.
    jobs as `WAITING_APPROVAL` and audits reasons for secrets
    (`job_queue.py:325`, `job_models.py:17`); the 32 scheduler/job/cron tests
    pass offline.
+
+## Fix prompt 2 (final testing)
+
+9. **Item 1 — file delivered "in chat" (false success).** `planner.py`
+   grounds model-written tool arguments in the user's request (invented
+   emails/phones/list entries are rejected; generate_file suggested for
+   in-chat results); `server.py` `audit_task_outcome()` names failed or
+   denied steps and requires every claimed generate_file output to exist
+   and be non-empty before "completed" is said; `supervisor.py` reports
+   "Waiting for your approval." instead of a misleading policy denial.
+   Tests: test_planner_argument_grounding.py (6), test_generate_file_types.py
+   (10, docx/xlsx/pptx/pdf/csv/md + unsupported type) — 16 passed.

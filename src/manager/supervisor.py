@@ -990,7 +990,7 @@ class Supervisor:
                     return self._store.transition_step_state(
                         step.step_id,
                         StepState.AWAITING_APPROVAL,
-                        result_summary=f"Policy denied: {tool_result.error_summary}",
+                        result_summary="Waiting for your approval.",
                     )
                 return self._store.transition_step_state(
                     step.step_id,

@@ -37,6 +37,26 @@ from src.trust.capability import ActionRisk
 
 logger = logging.getLogger(__name__)
 
+# Recipient-shaped argument names on tools that reach an outside person or
+# mailbox. A value here that the user never wrote is invented by the model.
+_RECIPIENT_ARG_NAMES = frozenset(
+    {"to", "cc", "bcc", "recipient", "recipients", "email", "to_email", "phone", "number", "jid", "address"}
+)
+_EXTERNAL_RECIPIENT_TOOL_PREFIXES = (
+    "email",
+    "mail",
+    "whatsapp",
+    "sms",
+    "telegram",
+    "slack",
+    "message",
+    "send_email",
+)
+# Addresses a person types into a flow that are not invented: the operator's own.
+_RECIPIENT_PLACEHOLDERS = frozenset({"", "me", "self", "user", "*", "owner"})
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"^\+?\d{7,15}$")
+
 
 class PlannedStep(BaseModel):
     """Single discrete machine-checkable execution step."""
@@ -229,7 +249,7 @@ class StructuredPlanner:
         try:
             raw_obj = self._parse_json(response.content)
             plan = Plan.model_validate(raw_obj)
-            self.validate_plan(plan, broker)
+            self.validate_plan(plan, broker, request_text=context_ir.active_goal)
             return plan
         except Exception as first_error:
             logger.warning(
@@ -257,7 +277,7 @@ class StructuredPlanner:
             try:
                 repaired_obj = self._parse_json(repair_response.content)
                 repaired_plan = Plan.model_validate(repaired_obj)
-                self.validate_plan(repaired_plan, broker)
+                self.validate_plan(repaired_plan, broker, request_text=context_ir.active_goal)
                 logger.info("Plan repair succeeded.")
                 return repaired_plan
             except Exception as repair_error:
@@ -271,16 +291,20 @@ class StructuredPlanner:
                     f"Initial error: {first_error}; Repair error: {repair_error}"
                 ) from repair_error
 
-    def validate_plan(self, plan: Plan, broker: ToolBroker) -> None:
+    def validate_plan(
+        self, plan: Plan, broker: ToolBroker, request_text: Optional[str] = None
+    ) -> None:
         """Deterministically validate plan steps, arguments, and boundaries.
 
         Args:
             plan: The Plan model to validate.
             broker: The ToolBroker against which tools and arguments are checked.
+            request_text: The user's own request. When given, recipient values on
+                outbound tools must come from it; the model may not invent them.
 
         Raises:
             PlanValidationError: On any unknown tool, malformed step, invalid args,
-                                 or illegal capability scope.
+                                 ungrounded recipient value, or illegal capability scope.
         """
         if not plan.steps:
             raise PlanValidationError("Plan must contain at least one step.")
@@ -312,6 +336,41 @@ class StructuredPlanner:
 
             # 3. Reject illegal capability scopes (e.g. forbidden paths)
             self._validate_step_scope(step)
+
+            # 4. Reject recipient values the user never wrote (invented emails)
+            if request_text is not None:
+                self._validate_argument_grounding(step, request_text, idx)
+
+    def _validate_argument_grounding(self, step: PlannedStep, request_text: str, idx: int) -> None:
+        """Fail a step whose outbound recipient was never named by the user."""
+        if not any(step.tool.startswith(p) for p in _EXTERNAL_RECIPIENT_TOOL_PREFIXES):
+            return
+        request_lower = (request_text or "").lower()
+        request_digits = re.sub(r"\D", "", request_text or "")
+        for name, value in step.arguments.items():
+            if name.lower() not in _RECIPIENT_ARG_NAMES:
+                continue
+            values = value if isinstance(value, (list, tuple)) else [value]
+            for raw in values:
+                if not isinstance(raw, str):
+                    continue
+                text = raw.strip()
+                if text.lower() in _RECIPIENT_PLACEHOLDERS:
+                    continue
+                if _EMAIL_RE.fullmatch(text):
+                    grounded = text.lower() in request_lower
+                elif _PHONE_RE.fullmatch(text):
+                    digits = re.sub(r"\D", "", text)
+                    grounded = bool(digits) and digits in request_digits
+                else:
+                    grounded = text.lower() in request_lower
+                if not grounded:
+                    raise PlanValidationError(
+                        f"Step {idx} would contact '{text}' with tool '{step.tool}', but the "
+                        "user's request never gave that recipient. Never invent an email "
+                        "address, phone number or contact. If the user wants the result shown "
+                        "in this chat, use generate_file instead of an outbound tool."
+                    )
 
     def _validate_step_scope(self, step: PlannedStep) -> None:
         """Verify step arguments and target resource do not violate security boundaries."""
@@ -392,6 +451,9 @@ class StructuredPlanner:
             "tool, arguments, is_idempotent, "
             "acceptance_criteria, estimated_risk, and target_resource.\n"
             "4. Never output markdown prose or explanations outside the JSON object.\n"
+            "5. Never invent values the user did not give (email addresses, phone "
+            "numbers, paths, names). A result for this chat is produced with "
+            "generate_file, never by emailing it.\n"
         )
 
     def _build_planning_prompt(

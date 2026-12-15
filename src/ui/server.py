@@ -40,6 +40,57 @@ from src.ui.routes import build_router
 
 logger = logging.getLogger(__name__)
 
+
+def _state_value(obj: Any) -> str:
+    """Return an enum's value or the plain string of a state field."""
+    value = getattr(obj, "value", obj)
+    return value if isinstance(value, str) else str(value or "")
+
+
+def audit_task_outcome(task_id: str) -> Dict[str, Any]:
+    """Check a finished task against what its steps actually did.
+
+    A task state of COMPLETED only says the loop ended; it does not prove the
+    file exists or that a denied step was replaced. This reads the steps back:
+
+    - any FAILED / DENIED / CANCELLED step is a problem, named plainly;
+    - any file a generate_file step claims to have written must exist and be
+      non-empty, otherwise that is reported instead of a success.
+
+    Returns ``{"problems": [...], "files": [...]}`` with human-readable strings.
+    """
+    problems: List[str] = []
+    files: List[str] = []
+    try:
+        sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+        store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+        if store is None:
+            return {"problems": [], "files": []}
+        steps = store.list_task_steps(task_id)
+    except Exception:
+        logger.debug("Could not audit task %s", task_id, exc_info=True)
+        return {"problems": [], "files": []}
+    for step in steps or []:
+        state = _state_value(getattr(step, "state", ""))
+        tool = str(getattr(step, "tool_name", "") or "")
+        summary = str(getattr(step, "result_summary", "") or "").strip()
+        if state in ("FAILED", "DENIED", "CANCELLED"):
+            label = tool or str(getattr(step, "action_name", "") or "a step")
+            detail = f" ({summary})" if summary else ""
+            problems.append(f"step {getattr(step, 'step_index', '?')} {label} did not run{detail}.")
+            continue
+        if state == "COMPLETED" and tool in ("generate_file", "generate"):
+            args = getattr(step, "arguments", None) or {}
+            raw_path = args.get("path") or args.get("output_path") or args.get("target_path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                candidate = Path(raw_path.strip())
+                if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
+                    if candidate.name not in files:
+                        files.append(candidate.name)
+                else:
+                    problems.append(f"the file {candidate.name} was reported created but is missing or empty.")
+    return {"problems": problems, "files": files}
+
 # ---------------------------------------------------------------------------
 # Request Models
 # ---------------------------------------------------------------------------
@@ -512,7 +563,17 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
             if task_state is None:
                 outcome = "Approved. The approved step will now run."
             elif task_state == "COMPLETED":
-                outcome = "Approved and finished: the task completed."
+                audit = await asyncio.to_thread(audit_task_outcome, rec.task_id)
+                if audit["problems"]:
+                    outcome = "Approved, but the task did not finish as reported: " + " ".join(audit["problems"])
+                elif audit["files"]:
+                    outcome = (
+                        "Approved and finished. Created "
+                        + ", ".join(audit["files"])
+                        + " — it is on the files card above."
+                    )
+                else:
+                    outcome = "Approved and finished: the task completed."
             elif task_state == "AWAITING_APPROVAL":
                 outcome = "Approved. The next step also needs your approval — see the new card."
             elif task_state == "FAILED":
