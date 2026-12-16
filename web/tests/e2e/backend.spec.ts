@@ -40,11 +40,13 @@ test("authentication is enforced on the API", async ({ page }) => {
   });
   expect(good.status()).toBe(200);
 
-  // The loopback root bootstraps the browser to the tokenised page, so it answers 307
-  // instead of 401; every /api route above still refuses a request without the token.
+  // The loopback root serves the shell directly and injects the token into the
+  // HTML: no redirect, so the token never lands in the address bar; every /api
+  // route above still refuses a request without the token.
   const bundle = await page.request.get(`${origin}/`, { maxRedirects: 0 });
-  expect(bundle.status(), "the root bootstraps to the tokenised page").toBe(307);
-  expect(bundle.headers()["location"], "the redirect carries the session token").toContain("token=");
+  expect(bundle.status(), "the root serves the shell without a token redirect").toBe(200);
+  expect(bundle.headers()["location"], "no redirect carries the token").toBeUndefined();
+  expect(await bundle.text()).toContain("__SAGE_TOKEN__");
 });
 
 test("models, agents and skills views show what the API returns", async ({ page }) => {

@@ -32,8 +32,19 @@ function resolveToken(): string {
     /* ignore */
   }
   if (typeof window !== "undefined") {
-    const fromUrl = new URLSearchParams(window.location.search).get("token");
-    if (fromUrl) return fromUrl;
+    const url = new URL(window.location.href);
+    const fromUrl = url.searchParams.get("token");
+    if (fromUrl) {
+      try {
+        sessionStorage.setItem(TOKEN_KEY, fromUrl);
+      } catch {
+        /* ignore */
+      }
+      // Never leave the session token in the address bar, history or a copied link.
+      url.searchParams.delete("token");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      return fromUrl;
+    }
   }
   return "";
 }

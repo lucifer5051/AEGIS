@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -214,13 +214,12 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
 
     @app.get("/", response_class=HTMLResponse)
     async def serve_ui(request: Request, token: str = Query(default="")):
-        # A bare loopback open bootstraps itself; every /api call still needs the
-        # token, and a foreign origin cannot read this body (no CORS).
-        if not token:
-            return RedirectResponse(url=f"/?token={_session_token}", status_code=307)
-        if token != _session_token:
+        # The page is served on loopback without putting the token in the address
+        # bar; it is injected into the HTML, and every /api call still needs the
+        # token (a foreign origin cannot read this body — no CORS).
+        if token and token != _session_token:
             raise HTTPException(status_code=401, detail="Unauthorized")
-        bundle = _workstation_html(token)
+        bundle = _workstation_html(_session_token)
         if bundle is not None:
             return bundle
         index = Path(__file__).parent / "static" / "index.html"
@@ -667,9 +666,9 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
         """Any non-API path boots the workstation shell (client-side routing)."""
         if spa_path.startswith("api/") or spa_path.split("/")[0] in ("ws", "static", "assets"):
             raise HTTPException(status_code=404, detail="Not found")
-        if token != _session_token:
+        if token and token != _session_token:
             raise HTTPException(status_code=401, detail="Unauthorized")
-        bundle = _workstation_html(token)
+        bundle = _workstation_html(_session_token)
         if bundle is None:
             raise HTTPException(status_code=404, detail="Workstation bundle is not built.")
         return bundle
