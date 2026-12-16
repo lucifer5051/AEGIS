@@ -85,20 +85,20 @@ _ACTION_RISK_TABLE: Dict[str, ActionRisk] = {
     "filesystem.create": ActionRisk.MEDIUM,
     "filesystem.rename": ActionRisk.MEDIUM,
     # Destructive filesystem
-    "filesystem.delete": ActionRisk.HIGH,
+    "filesystem.delete": ActionRisk.CRITICAL,
     "filesystem.purge": ActionRisk.CRITICAL,
     # Process / shell
     "process.read": ActionRisk.LOW,
     "process.run_test": ActionRisk.MEDIUM,
     "process.run_lint": ActionRisk.MEDIUM,
-    "process.run": ActionRisk.HIGH,
+    "process.run": ActionRisk.CRITICAL,
     "process.kill": ActionRisk.HIGH,
     # Memory / knowledge
     "memory.read": ActionRisk.LOW,
     "memory.write": ActionRisk.MEDIUM,
     "memory.delete": ActionRisk.HIGH,
     # Network
-    "network.read": ActionRisk.HIGH,
+    "network.read": ActionRisk.LOW,
     "network.write": ActionRisk.CRITICAL,
     # Credential
     "credential.read": ActionRisk.CRITICAL,

@@ -361,7 +361,7 @@ def test_TC_POL_04_high_risk_escalates_below_tier3():
 def test_TC_POL_05_high_risk_allowed_at_tier3():
     """HIGH-risk actions are ALLOW at Tier 3 (Full Bounded Task Autonomy)."""
     engine = PolicyEngine(autonomy_tier=AutonomyTier.FULL_BOUNDED)
-    result = engine.evaluate("process.run")
+    result = engine.evaluate("process.kill")
     assert result.decision == PolicyDecision.ALLOW
 
 
@@ -425,13 +425,13 @@ def test_TC_POL_12_network_write_classified_critical():
 def test_TC_POL_13_risk_and_tier_are_independent():
     """Confirm that changing autonomy_tier does not alter action risk classification."""
     engine = PolicyEngine(autonomy_tier=AutonomyTier.STRICT_MANUAL)
-    result_strict = engine.evaluate("filesystem.delete")
+    result_strict = engine.evaluate("process.kill")
 
     engine.set_autonomy_tier(AutonomyTier.FULL_BOUNDED)
-    result_full = engine.evaluate("filesystem.delete")
+    result_full = engine.evaluate("process.kill")
 
     # Risk must be same regardless of tier
-    assert result_strict.risk == result_full.risk == ActionRisk.HIGH
+    assert result_strict.risk == result_full.risk == ActionRisk.HIGH  # process.kill
     # Decision differs
     assert result_strict.decision == PolicyDecision.ESCALATE
     assert result_full.decision == PolicyDecision.ALLOW

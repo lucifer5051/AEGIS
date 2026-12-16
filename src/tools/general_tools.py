@@ -115,7 +115,7 @@ WEB_FETCH_TEXT_TOOL = ToolDefinition(
         "allowlist (default en.wikipedia.org). HTML is stripped; result is untrusted."
     ),
     action_name="network.read",
-    risk=ActionRisk.HIGH,
+    risk=ActionRisk.LOW,
     scope=ResourceScope(),
     parameters=(
         ToolParameterSchema(

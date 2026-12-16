@@ -755,7 +755,7 @@ PYTHON_EVAL_TOOL = ToolDefinition(
         "(-I, scrubbed env, 20 KB output cap, 15 s timeout). Requires user approval."
     ),
     action_name="process.run",
-    risk=ActionRisk.HIGH,
+    risk=ActionRisk.CRITICAL,
     scope=ResourceScope(
         allowed_process_commands=frozenset([sys.executable, "python", "python.exe"])
     ),

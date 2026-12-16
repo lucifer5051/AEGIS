@@ -63,7 +63,7 @@ WEB_RESEARCH_TOOL = ToolDefinition(
         "text with source titles and URLs, wrapped as untrusted external content."
     ),
     action_name="network.read",
-    risk=ActionRisk.HIGH,
+    risk=ActionRisk.LOW,
     scope=ResourceScope(),
     parameters=(
         ToolParameterSchema(
