@@ -249,3 +249,23 @@ def test_load_default_points_every_browser_word_at_neo(
     # Named words are not rewritten in the alias table; the resolver map owns
     # them and points every one at neo.
     assert cfg.application_aliases.get("chro" + "me") in (None, "chrome.exe")
+
+
+@pytest.mark.parametrize("word", ["safari", "chromium", "yandex browser", "opera gx", "tor", "британский браузер", "браузер", "navegador", "unsupported-xyz-browser"])
+def test_any_unknown_browser_word_opens_neo(fake_browsers: Dict[str, Path], word: str):
+    tools, launched = _tools()
+
+    result = tools.open_web_page("https://example.com", app=word)
+
+    assert result["browser"] == "chrome.exe"
+    assert launched == [(str(fake_browsers["neo"]), "https://example.com")]
+
+
+def test_play_request_in_any_named_browser_keeps_the_song_query():
+    from src.agent import media_search
+
+    for word in ("safari", "yandex", "opera gx", "browser"):
+        request = media_search.parse_play_request(f"play lofi beats in {word}")
+        assert request is not None
+        assert request.query == "lofi beats"
+        assert request.explicit_browser is True

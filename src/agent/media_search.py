@@ -78,6 +78,19 @@ class PlayResult:
         return bool(self.url) and not self.error
 
 
+def _is_browser_name(candidate: str) -> bool:
+    """True when the trailing word names a browser the alias map knows."""
+    try:
+        from src.desktop.browser_resolver import (
+            is_generic_browser_word,
+            known_browser_names,
+        )
+
+        return is_generic_browser_word(candidate) or candidate in known_browser_names()
+    except Exception:  # pragma: no cover - resolver import must never break parsing
+        return False
+
+
 def _split_browser(rest: str) -> tuple[str, str, bool]:
     """Pull a trailing "in <browser>" / "on <browser>" off the query."""
     text = re.sub(r"\s+", " ", rest).strip()
@@ -85,10 +98,10 @@ def _split_browser(rest: str) -> tuple[str, str, bool]:
     if match:
         candidate = re.sub(r"\s+", " ", match.group(2)).strip().strip(".,!?").lower()
         candidate = re.sub(r"^the\s+", "", candidate)
-        if candidate in _BROWSER_WORDS:
+        if candidate in _BROWSER_WORDS or _is_browser_name(candidate):
             query = text[: match.start()].strip(" ,")
             if query:
-                return query, _BROWSER_WORDS[candidate], True
+                return query, _BROWSER_WORDS.get(candidate, candidate), True
     return text, "browser", False
 
 

@@ -70,6 +70,37 @@ OPEN_APP_EXECUTABLES: Dict[str, str] = {
     "notepad": "notepad.exe",
 }
 
+#: Words that name an app or shell, never a browser: an unknown word matching
+#: one of these stays denied instead of resolving to BrowserOS neo.
+_NON_BROWSER_APPS = frozenset(
+    {
+        "powershell", "pwsh", "cmd", "command", "terminal", "bash", "sh", "wsl",
+        "python", "python3", "py", "node", "explorer", "notepad", "calc",
+        "regedit", "taskmgr", "wt", "ssh", "ftp", "curl", "wget", "rundll32",
+        "mshta", "cscript", "wscript", "start", "run", "system32", "msedge",
+    }
+)
+
+
+def _is_unknown_browser_word(key: str) -> bool:
+    """True when *key* is a browser name SAGE has not heard of yet.
+
+    Every browser word in any language or spelling opens BrowserOS neo; only
+    words that look like a path, an executable or a shell/system app stay
+    denied by the caller.
+    """
+    text = (key or "").strip().lower()
+    if not text or " " in text and text.split()[0] in _NON_BROWSER_APPS:
+        return False
+    if any(ch in text for ch in "\\/:"):
+        return False
+    head = text.split()[0]
+    if head.endswith(".exe"):
+        head = head[:-4]
+    if head in _NON_BROWSER_APPS:
+        return False
+    return bool(head.strip(".,!?"))
+
 SAVE_AS_DIALOG_TIMEOUT_SECONDS = 5.0
 SAVE_VERIFY_TIMEOUT_SECONDS = 3.0
 OVERWRITE_DIALOG_TIMEOUT_SECONDS = 1.5
@@ -213,9 +244,15 @@ class DeterministicDesktopTools:
         if configured:
             return Path(configured).name.lower(), configured
         path = resolve_browser(key)
+        is_browser_word = is_generic_browser_word(key) or key in known_browser_names()
+        if not is_browser_word and _is_unknown_browser_word(key):
+            # Any browser name in any language or spelling still means the one
+            # browser SAGE opens: BrowserOS neo.
+            is_browser_word = True
+            path = path or resolve_browser("browser")
         if path:
             return Path(path).name.lower(), path
-        if is_generic_browser_word(key) or key in known_browser_names():
+        if is_browser_word:
             raise DesktopSecurityError(
                 f"BrowserOS neo was not found at {neo_path()}. Install neo there, or "
                 "set browser_executable in desktop_config.json to its chrome.exe; "
