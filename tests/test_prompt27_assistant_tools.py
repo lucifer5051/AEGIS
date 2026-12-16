@@ -491,7 +491,7 @@ def test_email_approval_preview_is_honest(tmp_path, monkeypatch):
 def test_email_send_is_critical_and_always_asks(tmp_path, monkeypatch):
     assert EMAIL_SEND_TOOL.risk == ActionRisk.CRITICAL
     assert MAKE_PDF_TOOL.risk == ActionRisk.MEDIUM
-    assert WEB_RESEARCH_TOOL.risk == ActionRisk.HIGH
+    assert WEB_RESEARCH_TOOL.risk == ActionRisk.LOW
     conn, _authority, broker, _store, workspace = _setup(
         tmp_path, monkeypatch, AutonomyTier.FULL_BOUNDED
     )

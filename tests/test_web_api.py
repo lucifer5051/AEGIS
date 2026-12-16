@@ -95,9 +95,10 @@ def test_requests_without_token_are_rejected(app_and_client):
 
 def test_bare_root_bootstraps_to_the_tokenized_ui(app_and_client):
     _, client, _, _ = app_and_client
+    # The shell is served on loopback with the token injected; no redirect puts it in the URL.
     response = client.get("/", follow_redirects=False)
-    assert response.status_code == 307
-    assert response.headers["location"] == f"/?token={TOKEN}"
+    assert response.status_code == 200
+    assert TOKEN in response.text
 
     page = client.get(f"/?token={TOKEN}")
     assert page.status_code == 200
