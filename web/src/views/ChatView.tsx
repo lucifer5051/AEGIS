@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Check, ShieldQuestion, Wrench, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, CheckCircle2, Check, ShieldQuestion, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
 import { useResource, formatClock } from "../lib/useResource";
 import { api, type Approval, type Brief } from "../lib/api";
@@ -146,12 +146,11 @@ function ApprovalCard({ approval }: { approval: Approval }) {
   );
 }
 
-function PendingApproval() {
+function usePendingApprovals(): Approval[] {
   const liveApprovals = useApp((s) => s.liveApprovals);
   const approvals = useApp((s) => s.approvals);
   const messages = useApp((s) => s.messages);
   const sessionId = useApp((s) => s.activeSessionId);
-  const decideApprovals = useApp((s) => s.decideApprovals);
   // Mid-turn the approvals arrive on the stream; after a reload the pending
   // approvals of this chat come from the list. A turn can queue several, so
   // every pending request gets its own card.
@@ -160,13 +159,58 @@ function PendingApproval() {
     (a) => (sessionId && a.session_id === sessionId) || (taskId && a.task_id === taskId),
   );
   const seen = new Set(liveApprovals.map((a) => a.request_id));
-  const pending = [...liveApprovals, ...fromList.filter((a) => !seen.has(a.request_id))];
+  return [...liveApprovals, ...fromList.filter((a) => !seen.has(a.request_id))];
+}
+
+function ApprovalPin({ approvals }: { approvals: Approval[] }) {
+  const decideApproval = useApp((s) => s.decideApproval);
+  const busyIds = useApp((s) => s.approvalsBusy);
+  if (!approvals.length) return null;
+  const first = approvals[0];
+  const anyBusy = approvals.some((a) => busyIds.has(a.request_id));
+  const label = first.action || first.action_name || first.tool_name || "an action";
+  return (
+    <div className="approval-pin" role="status" aria-live="polite">
+      <span className="approval-pin-text">
+        <ShieldQuestion size={15} aria-hidden="true" />
+        <span>
+          Approval needed: <strong>{label}</strong>
+          {approvals.length > 1 ? ` (+${approvals.length - 1} more)` : ""}
+        </span>
+      </span>
+      <span className="approval-pin-actions">
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          aria-label="Approve pinned action"
+          disabled={anyBusy}
+          onClick={() => void decideApproval(first.request_id, "approve")}
+        >
+          <Check size={13} aria-hidden="true" /> Approve
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          aria-label="Reject pinned action"
+          disabled={anyBusy}
+          onClick={() => void decideApproval(first.request_id, "reject")}
+        >
+          <X size={13} aria-hidden="true" /> Reject
+        </button>
+      </span>
+    </div>
+  );
+}
+
+function PendingApproval() {
+  const decideApprovals = useApp((s) => s.decideApprovals);
+  const pending = usePendingApprovals();
   if (!pending.length) return null;
 
   return (
-    <div className="approval-stack">
+    <div className="approval-stack" role="group" aria-label="All pending approvals">
       {pending.length > 1 ? (
-        <div className="approval" role="group" aria-label="All pending approvals">
+        <div className="approval">
           <h3>
             <ShieldQuestion size={14} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
             {pending.length} steps are waiting for approval
@@ -224,18 +268,53 @@ export function ChatView() {
 
   const models = useResource(() => api.models(), []);
   const scroller = useRef<HTMLDivElement>(null);
+  const prevApprovalCount = useRef(0);
+  const [newApprovalBelow, setNewApprovalBelow] = useState(false);
+  const pendingApprovals = usePendingApprovals();
+  const approvalCount = pendingApprovals.length;
   // A reply belongs to the session that started it: only render the live bubble there.
   const streamingHere = streaming && streamSessionId === sessionId;
   const streamingElsewhere = streaming && streamSessionId !== sessionId;
 
+  const isNearBottom = (element: HTMLElement, slack = 140) =>
+    element.scrollHeight - element.scrollTop - element.clientHeight < slack;
+
   useEffect(() => {
     const element = scroller.current;
     if (!element) return;
-    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 260;
+    const nearBottom = isNearBottom(element, 260);
     if (nearBottom || streamingHere) {
       element.scrollTo({ top: element.scrollHeight, behavior: streamingHere ? "auto" : "smooth" });
     }
   }, [messages.length, streamText, streamingHere]);
+
+  // A new approval appears at the bottom of the thread. Follow it down when the
+  // user is at the end of the chat; if they scrolled up to read, stay put and
+  // offer a jump instead of yanking the view.
+  useEffect(() => {
+    const grew = approvalCount > prevApprovalCount.current;
+    prevApprovalCount.current = approvalCount;
+    if (!grew) {
+      if (approvalCount === 0) setNewApprovalBelow(false);
+      return;
+    }
+    const element = scroller.current;
+    if (!element) return;
+    if (isNearBottom(element, 200)) {
+      setNewApprovalBelow(false);
+      window.requestAnimationFrame(() => {
+        element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+      });
+    } else {
+      setNewApprovalBelow(true);
+    }
+  }, [approvalCount]);
+
+  const jumpToApproval = () => {
+    const element = scroller.current;
+    if (element) element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    setNewApprovalBelow(false);
+  };
 
   const readyModels = (models.data?.models ?? []).filter((entry) => entry.status === "READY");
   const visibleModels = readyModels.length ? readyModels : models.data?.models ?? [];
@@ -254,7 +333,16 @@ export function ChatView() {
 
   return (
     <>
-      <div className="conversation" ref={scroller} aria-live="polite" aria-busy={streamingHere}>
+      <div className="conversation-shell">
+        <div
+          className="conversation"
+        ref={scroller}
+        aria-live="polite"
+        aria-busy={streamingHere}
+        onScroll={(event) => {
+          if (newApprovalBelow && isNearBottom(event.currentTarget)) setNewApprovalBelow(false);
+        }}
+      >
         {threadLoading ? (
           <div className="thread">
             <div className="skeleton skeleton-row" style={{ height: 18 }} />
@@ -361,7 +449,14 @@ export function ChatView() {
           </div>
         )}
       </div>
+      {newApprovalBelow && approvalCount > 0 ? (
+        <button type="button" className="new-approval-bar" onClick={jumpToApproval}>
+          <ArrowDown size={14} aria-hidden="true" /> New approval below
+        </button>
+      ) : null}
+      </div>
 
+      <ApprovalPin approvals={pendingApprovals} />
       <Composer models={visibleModels} activeModel={models.data?.active_model ?? ""} />
 
       {streamingElsewhere ? (

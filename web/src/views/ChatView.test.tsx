@@ -51,8 +51,9 @@ describe("ChatView approvals", () => {
     seed({ approvals: [approval("a1"), approval("a2")] });
     render(<ChatView />);
 
-    expect(await screen.findAllByRole("button", { name: /approve/i })).toHaveLength(3); // 2 + approve all
-    expect(screen.getAllByRole("button", { name: /^reject$/i })).toHaveLength(2);
+    const cards = await screen.findByLabelText("All pending approvals");
+    expect(within(cards).getAllByRole("button", { name: /approve/i })).toHaveLength(3); // 2 + approve all
+    expect(within(cards).getAllByRole("button", { name: /^reject$/i })).toHaveLength(2);
   });
 
   it("still shows the cards when the chat itself has no messages yet", async () => {
@@ -133,7 +134,7 @@ describe("ChatView approvals", () => {
 
     render(<ChatView />);
 
-    const approveBtn = await screen.findByRole("button", { name: /approve/i });
+    const approveBtn = await screen.findByRole("button", { name: /^approve$/i });
     await userEvent.click(approveBtn);
     // In flight: the same button shows the busy label and both are disabled.
     await waitFor(() =>
