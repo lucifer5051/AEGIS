@@ -309,6 +309,11 @@ class SettingsUpdate(BaseModel):
     reason: str = "Update from SAGE web UI"
 
 
+class PermissionLevelUpdate(BaseModel):
+    level: int = Field(ge=1, le=4)
+    confirm_name: Optional[str] = None
+
+
 class ArtifactReveal(BaseModel):
     name: str
 
@@ -829,6 +834,56 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         return {"checks": checks, "models_ready": len(ollama) + len(cloud_ready)}
 
     # -------------------------------------------------------------- settings
+
+    @router.get("/api/permissions")
+    async def get_permissions(request: Request):
+        check_token(request)
+        from src.agent import permissions as perm
+
+        app = get_app()
+        authority = _pick(app, "trust_authority", "_trust_authority")
+        current = perm.load_level()
+        tier_name = None
+        if authority is not None:
+            policy = getattr(authority, "_policy", None) or getattr(authority, "policy", None)
+            tier = getattr(policy, "autonomy_tier", None)
+            tier_name = getattr(tier, "name", None)
+        return {
+            "levels": [
+                {
+                    "level": lvl.number,
+                    "name": lvl.name,
+                    "summary": lvl.summary,
+                    "autonomous_risks": lvl.autonomous_risks,
+                }
+                for lvl in perm.LEVELS.values()
+            ],
+            "current": {
+                "level": current.number,
+                "name": current.name,
+                "tier": current.tier.name,
+                "applied_tier": tier_name or current.tier.name,
+            },
+        }
+
+    @router.put("/api/permissions")
+    async def update_permissions(body: PermissionLevelUpdate, request: Request):
+        check_token(request)
+        from src.agent import permissions as perm
+
+        if body.level == perm.MAX_LEVEL and body.level != perm.load_level().number:
+            if not perm.require_typed_confirmation(body.level, body.confirm_name or ""):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Switching to L4 full automation requires typing the level name: full_automation",
+                )
+        lvl = perm.save_level(body.level)
+        app = get_app()
+        authority = _pick(app, "trust_authority", "_trust_authority")
+        if authority is not None:
+            perm.apply_level_to_authority(authority, lvl.number)
+            logger.info("Permission level set to L%d (%s) from web UI", lvl.number, lvl.name)
+        return {"status": "saved", "level": lvl.number, "name": lvl.name, "tier": lvl.tier.name}
 
     @router.get("/api/settings")
     async def get_settings(request: Request):

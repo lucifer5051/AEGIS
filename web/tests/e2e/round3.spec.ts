@@ -45,3 +45,21 @@ test("every settings tab scrolls to its last item at 1920x1080", async ({ page }
     expect(m.scrollTop, `${tab}: pane scrolls to the bottom`).toBeGreaterThanOrEqual(m.over - 1);
   }
 });
+
+test("permissions tab renders four levels and switches level", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("navigation", { name: "Main navigation" }).waitFor();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.waitForSelector(".settings-modal-panel");
+  await page.locator(".settings-nav-item", { hasText: "Permissions" }).first().click();
+  await page.waitForSelector(".permission-level", { timeout: 15000 });
+  const cards = await page.locator(".permission-level").count();
+  const active = await page.locator(".permission-level-active h3").innerText();
+  expect(cards).toBe(4);
+  expect(active).toContain("L2");
+  await page.getByRole("button", { name: "Switch to L3" }).click();
+  await page.waitForSelector(".permission-level-active h3:has-text('L3')", { timeout: 15000 });
+  await page.getByRole("button", { name: "Switch to L2" }).click();
+  await page.waitForSelector(".permission-level-active h3:has-text('L2')", { timeout: 15000 });
+});

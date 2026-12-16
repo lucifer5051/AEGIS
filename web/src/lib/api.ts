@@ -153,6 +153,23 @@ export interface ModelsResponse {
   checked_at: string;
 }
 
+export interface PermissionLevelInfo {
+  level: number;
+  name: string;
+  summary: string;
+  autonomous_risks: string;
+}
+
+export interface PermissionsPayload {
+  levels: PermissionLevelInfo[];
+  current: {
+    level: number;
+    name: string;
+    tier: string;
+    applied_tier: string | null;
+  };
+}
+
 export interface Approval {
   request_id: string;
   task_id?: string | null;
@@ -327,6 +344,13 @@ export const api = {
   ),
   settings: () => request<{ config: Record<string, unknown>; modes: unknown[] }>("/api/settings"),
   approvals: () => request<{ approvals: Approval[] }>("/api/approvals"),
+  permissions: () =>
+    request<PermissionsPayload>("/api/permissions"),
+  setPermissionLevel: (level: number, confirm_name?: string) =>
+    request<{ status: string; level: number; name: string }>("/api/permissions", {
+      method: "PUT",
+      body: JSON.stringify({ level, confirm_name }),
+    }),
   approve: (id: string) =>
     request<Record<string, unknown>>(`/api/approval/${encodeURIComponent(id)}/approve`, { method: "POST", body: "{}" }),
   reject: (id: string, reason = "") =>

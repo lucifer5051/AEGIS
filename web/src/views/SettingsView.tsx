@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Cpu,
+  ShieldCheck,
 } from "lucide-react";
 import { useResource } from "../lib/useResource";
 import { api, TOKEN } from "../lib/api";
@@ -18,10 +19,12 @@ import { useApp } from "../store/appStore";
 import { ModelsView } from "./ModelsView";
 import { ConnectionsView } from "./ConnectionsView";
 import { SkillsView } from "./SkillsView";
+import { Permissions } from "./PermissionsView";
 
 type Section =
   | "general"
   | "appearance"
+  | "permissions"
   | "models"
   | "connections"
   | "plugins"
@@ -32,6 +35,7 @@ type Section =
 const SECTIONS: { id: Section; label: string; icon: typeof Info }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "permissions", label: "Permissions", icon: ShieldCheck },
   { id: "models", label: "Models", icon: Cpu },
   { id: "connections", label: "Connections", icon: Plug },
   { id: "plugins", label: "Plugins", icon: Server },
@@ -237,9 +241,10 @@ function About() {
   );
 }
 
-const CONTENT: Record<Section, () => ReactElement> = {
+const CONTENT: Record<Section, () => ReactElement | null> = {
   general: General,
   appearance: Appearance,
+  permissions: Permissions,
   models: ModelsView,
   connections: ConnectionsView,
   plugins: Plugins,
