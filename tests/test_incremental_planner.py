@@ -365,3 +365,55 @@ def test_incremental_rejects_invented_email_recipient_on_non_email_goal(tmp_path
     assert len(res.observations) == 0
     assert "REJECTED email_send" in provider.requests[1].prompt
     assert "EMAIL_RECIPIENT_DENIED" not in provider.requests[1].prompt
+
+
+def test_incremental_research_budget_caps_repeated_searches(tmp_path, monkeypatch):
+    """After MAX_RESEARCH_CALLS searches the loop refuses more and feeds 'move on' forward."""
+    search = json.dumps({"tool": "web_research", "arguments": {"query": "tokenization"}})
+    finalize = json.dumps({"final": "Research summary."})
+    _, _, _, _, sup, provider, _workspace = _setup(tmp_path, monkeypatch, responses=[])
+    provider._responses = [
+        search,
+        search.replace('"tokenization"', '"tokenization subword methods"'),
+        search.replace('"tokenization"', '"tokenization byte pair encoding"'),
+        search,
+        finalize,
+    ]
+
+    res = sup.execute_goal("Do research on tokenization and make a PDF")
+
+    assert res.success is True
+    assert res.synthesis == "Research summary."
+    research_runs = [o for o in res.observations if o.tool_name == "web_research"]
+    assert len(research_runs) == 3  # capped, not 4
+    assert "research budget" in provider.requests[4].prompt
+    assert "Do NOT search again" in provider.requests[4].prompt
+
+
+def test_incremental_research_results_reach_planner_in_full(tmp_path, monkeypatch):
+    """A long research observation keeps up to RESEARCH_OBSERVATION_CHARS, not 800."""
+    long_text = "TOKENIZATION_FACT " * 100  # 1800 chars
+    research = json.dumps({"tool": "web_research", "arguments": {"query": "tokenization"}})
+    _, _, broker, _, sup, provider, _workspace = _setup(tmp_path, monkeypatch, responses=[])
+    from src.tools.models import ToolResult
+
+    real_invoke = broker.invoke
+
+    def fake_invoke(*args, **kwargs):
+        name = kwargs.get("tool_name") or (args[0] if args else "")
+        if name in ("web_research", "web_fetch_text"):
+            return ToolResult.success(name, long_text)
+        return real_invoke(*args, **kwargs)
+
+    broker.invoke = fake_invoke
+    provider._responses = [
+        research,
+        json.dumps({"tool": "generate_file", "arguments": {"filename": "tk.pdf", "content": "x"}}),
+        json.dumps({"final": "Done."}),
+    ]
+
+    sup.execute_goal("Do research on tokenization and make a PDF")
+
+    second_prompt = provider.requests[1].prompt
+    assert "TOKENIZATION_FACT" in second_prompt
+    assert second_prompt.count("TOKENIZATION_FACT") >= 40  # far beyond the old 800-char cut

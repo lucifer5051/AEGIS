@@ -83,6 +83,13 @@ from src.trust.authority import TrustAuthority
 
 logger = logging.getLogger(__name__)
 
+#: Research tools that count against the per-task research budget.
+RESEARCH_TOOLS = frozenset({"web_research", "web_fetch_text"})
+#: Maximum research calls per goal before the loop tells the model to move on.
+MAX_RESEARCH_CALLS = 3
+#: Research output goes to the planner in full up to this many characters.
+RESEARCH_OBSERVATION_CHARS = 4000
+
 #: Tools whose successful output is on-screen evidence a "final" answer must see.
 FINAL_EVIDENCE_TOOLS = frozenset(
     {
@@ -2811,6 +2818,8 @@ class Supervisor:
         """Core bounded one-action-at-a-time loop."""
         from src.reasoning.models import ReasoningRequest
 
+        research_calls = 0
+
         catalog = self._tools.list_tools() if self._tools is not None else {}
         allowed_tools = list(shortlist_names) if shortlist_names is not None else sorted(catalog.keys())
         tool_lines = []
@@ -2971,6 +2980,21 @@ class Supervisor:
 
             tool_name = action["tool"]
             args = action["arguments"]
+            # Research budget: a research goal must converge. After the cap the
+            # loop refuses further searches and feeds the model forward — use
+            # what you have and produce the deliverable — instead of letting it
+            # reword the same query until the step budget runs out.
+            if tool_name in RESEARCH_TOOLS:
+                if research_calls >= MAX_RESEARCH_CALLS:
+                    history_lines.append(
+                        f"{step_idx + 1}. REJECTED {tool_name}: the research budget of "
+                        f"{MAX_RESEARCH_CALLS} calls is used up. Do NOT search again. "
+                        "Use the research results already collected above and move on "
+                        "to the deliverable (e.g. generate_file) now."
+                    )
+                    history_lines[:] = self._compact_history(history_lines)
+                    continue
+                research_calls += 1
             # Item: a non-email task must never run email policy. The model may
             # invent a recipient (e.g. user@example.com on "play a song"); reject
             # the action here and feed the reason back instead of letting the
@@ -3069,7 +3093,12 @@ class Supervisor:
                 )
 
             raw_obs = step_result.result_summary or ""
-            trunc_obs = raw_obs[:800]
+            # Research results must reach the planner in full (up to the cap):
+            # an 800-char snippet loses the facts the deliverable needs.
+            obs_budget = (
+                RESEARCH_OBSERVATION_CHARS if tool_name in RESEARCH_TOOLS else 800
+            )
+            trunc_obs = raw_obs[:obs_budget]
             history_lines.append(f"{step_idx + 1}. {tool_name}({json.dumps(args)}) -> {trunc_obs}")
             # Prompt 28 Phase 4.2: keep the step history inside a fixed char budget.
             history_lines[:] = self._compact_history(history_lines)
