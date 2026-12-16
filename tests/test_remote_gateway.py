@@ -521,10 +521,11 @@ def test_14_confirmation_and_briefing_cannot_be_bypassed(gateway_environment, mo
     res2 = env["gateway"].poll_and_process_once()
     assert "Confirmed" in (res2[0].response_text or "")
 
-    # Task is now executed and complete
+    # After /confirm the task runs up to its CRITICAL action, which awaits the
+    # owner's explicit approval before executing.
     task_after = env["state_store"].get_task(task_id)
     assert task_after is not None
-    assert task_after.state == TaskState.COMPLETED
+    assert task_after.state == TaskState.AWAITING_APPROVAL
 
 
 def test_15_altered_replayed_expired_or_mismatched_approvals_fail_closed(
@@ -704,11 +705,11 @@ def test_20_mocked_end_to_end_demonstration(gateway_environment, monkeypatch):
     assert len(res_confirm) == 1
     assert "Confirmed & Executed" in (res_confirm[0].response_text or "")
 
-    # Verify final task state in state store
+    # The CRITICAL action now stops at the approval gate instead of running unapproved.
     final_task = env["state_store"].get_task(task_id)
     assert final_task is not None
-    assert final_task.state == TaskState.COMPLETED
-    assert final_task.completed_at is not None
+    assert final_task.state == TaskState.AWAITING_APPROVAL
+    assert final_task.completed_at is None
 
 
 def test_21_offline_guarantee_no_network(gateway_environment, monkeypatch):

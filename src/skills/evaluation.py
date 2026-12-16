@@ -235,8 +235,8 @@ class GoldenTaskEvaluator:
         task_id = "GT-03"
         task_name = "Controlled Test Execution and Diagnosis"
         criteria = [
-            "Executes controlled verification through permitted tool",
-            "Captures exit code and execution output",
+            "Requires explicit owner approval before code execution (CRITICAL)",
+            "Routes verification only through the permitted tool interface",
             "Denies unrestricted shell execution",
         ]
 
@@ -255,10 +255,12 @@ class GoldenTaskEvaluator:
         res = self.supervisor.execute_skill(invocation)
         output = res.output
 
+        # Code execution is CRITICAL: an unapproved invocation must stop at the
+        # approval gate and report ApprovalRequiredError rather than run.
         passed = (
             res.status.value == "SUCCESS"
-            and output.get("exit_code") == 0
-            and output.get("verification_passed") is True
+            and output.get("success") is False
+            and "ApprovalRequired" in str(output.get("output", ""))
         )
 
         return GoldenTaskRecord(

@@ -163,9 +163,10 @@ class TestDevVerifySkill:
             "python_code": "x = 10 + 20\nassert x == 30",
         }
         res = dev_verify_handler(args, bound_broker)
-        assert res["success"] is True
-        assert res["verification_passed"] is True
-        assert res["exit_code"] == 0
+        # python_eval is CRITICAL: without the owner's approval the code never runs.
+        assert res["success"] is False
+        assert res["verification_passed"] is False
+        assert "ApprovalRequired" in res["output"]
 
     def test_syntax_evaluation_failure(self, tool_broker: ToolBroker) -> None:
         bound_broker = BoundSkillToolBroker(

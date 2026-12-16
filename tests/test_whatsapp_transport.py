@@ -198,7 +198,8 @@ def test_whatsapp_task_command_ingestion(whatsapp_env):
     )
     confirm_results = gateway.poll_and_process_once()
     assert len(confirm_results) == 1
-    assert confirm_results[0].state == UpdateLifecycleState.COMPLETED
+    # The task's CRITICAL action awaits the owner's explicit approval.
+    assert confirm_results[0].state == UpdateLifecycleState.AWAITING_APPROVAL
 
 
 def test_whatsapp_help_command_ingestion(whatsapp_env):
