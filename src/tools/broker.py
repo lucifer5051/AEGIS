@@ -44,6 +44,47 @@ from src.tools.subprocess_runner import run_subprocess
 from src.trust.capability import ResourceScope
 from src.trust.errors import TrustError
 
+_IMPORTANT_FILE_SUFFIXES = frozenset(
+    {
+        ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".toml",
+        ".yaml", ".yml", ".ini", ".cfg", ".conf", ".env", ".sh", ".bat", ".cmd",
+        ".ps1", ".css", ".scss", ".html", ".sql", ".c", ".h", ".cpp", ".hpp",
+        ".cs", ".go", ".rs", ".java", ".kt", ".swift", ".rb", ".php", ".vue",
+        ".lock", ".xml", ".props", ".targets", ".csproj", ".sln",
+    }
+)
+_IMPORTANT_FILE_NAMES = frozenset(
+    {"dockerfile", "makefile", "cmakelists.txt", ".gitignore", ".npmrc", ".editorconfig"}
+)
+
+
+def _is_important_file_edit(arguments: Dict[str, Any]) -> bool:
+    """True when ``file_write`` edits an existing code/config/system/project file."""
+    raw = arguments.get("path")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        target = Path(raw).expanduser().resolve()
+    except OSError:
+        return False
+    if not target.is_file():
+        return False  # creating a new file stays MEDIUM
+    if target.suffix.lower() in _IMPORTANT_FILE_SUFFIXES:
+        return True
+    if target.name.lower() in _IMPORTANT_FILE_NAMES:
+        return True
+    try:
+        workspace = Path.cwd().resolve()
+        target.relative_to(workspace)
+        inside_workspace = True
+    except (ValueError, OSError):
+        inside_workspace = False
+    if not inside_workspace:
+        return True  # outside the workspace/project
+    if any(part in {".git", ".github", ".mlai", "site-packages", "node_modules"} for part in target.parts):
+        return True
+    return False
+
 logger = logging.getLogger(__name__)
 
 # Type alias for inline (Python-function) tool handlers.
@@ -271,10 +312,16 @@ class ToolBroker:
                 logger.info("invoke: email preflight refused send for actor=%r", actor)
                 return ToolResult.denied(tool_name=tool_name, error_summary=refusal)
 
+        # --- 2c. Editing an important file is HIGH risk ---
+        action_name = defn.action_name
+        if tool_name == "file_write" and action_name == "filesystem.write":
+            if _is_important_file_edit(validated_args):
+                action_name = "filesystem.write_important"
+
         # --- 3. Request capability ---
         try:
             cap = self._authority.request_capability(
-                action_name=defn.action_name,
+                action_name=action_name,
                 scope=effective_scope,
                 actor=actor,
                 project_id=project_id,

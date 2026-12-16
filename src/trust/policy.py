@@ -82,6 +82,7 @@ _ACTION_RISK_TABLE: Dict[str, ActionRisk] = {
     "filesystem.list": ActionRisk.LOW,
     # Local state mutations (reversible)
     "filesystem.write": ActionRisk.MEDIUM,
+    "filesystem.write_important": ActionRisk.HIGH,
     "filesystem.create": ActionRisk.MEDIUM,
     "filesystem.rename": ActionRisk.MEDIUM,
     # Destructive filesystem

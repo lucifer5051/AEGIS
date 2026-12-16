@@ -893,3 +893,26 @@ def test_TC_ADV_12_autonomy_tier_change_audited():
     row = conn.execute("SELECT * FROM audit_records WHERE event_type = 'POLICY_CHANGE'").fetchone()
     assert row is not None
     conn.close()
+
+
+def test_important_existing_file_edit_is_high_risk(tmp_path):
+    """Editing an existing code/config/outside-workspace file classifies HIGH; a new file stays MEDIUM."""
+    from pathlib import Path
+
+    from src.tools.broker import _is_important_file_edit
+    from src.trust.policy import PolicyEngine
+
+    new_file = tmp_path / "notes.txt"
+    assert _is_important_file_edit({"path": str(new_file)}) is False
+
+    # An existing file outside the workspace is important even when plain text.
+    notes = tmp_path / "notes.txt"
+    notes.write_text("hello", encoding="utf-8")
+    assert _is_important_file_edit({"path": str(notes)}) is True
+
+    code = Path.cwd() / "src" / "tools" / "broker.py"
+    assert _is_important_file_edit({"path": str(code)}) is True
+
+    engine = PolicyEngine(autonomy_tier=AutonomyTier.STRICT_MANUAL)
+    assert engine.evaluate("filesystem.write_important").risk == ActionRisk.HIGH
+    assert engine.evaluate("filesystem.write").risk == ActionRisk.MEDIUM
