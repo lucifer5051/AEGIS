@@ -231,6 +231,10 @@ kbd {
 
 .settings-modal-panel {
   width: min(1040px, 100%);
+  /* A definite height, not just max-height: percentage heights inside an
+     auto-height flex container resolve to auto, so the pane grew past the
+     modal and was clipped by .settings-modal-body instead of scrolling. */
+  height: min(86vh, 900px);
   max-height: min(86vh, 900px);
   display: flex;
   flex-direction: column;
@@ -261,6 +265,8 @@ kbd {
   min-height: 0;
   overflow: hidden;
   padding: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* Settings window: left menu, scrolling content, like a desktop settings app. */
@@ -270,6 +276,7 @@ kbd {
   /* One bounded row: without minmax(0, 1fr) the row grows with its content and
      the pane below is clipped instead of scrolling. */
   grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
   height: 100%;
   min-height: 0;
 }
