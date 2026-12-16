@@ -58,6 +58,44 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(r"^\+?\d{7,15}$")
 
 
+def reject_invented_recipient(
+    tool_name: str, arguments: Dict[str, Any], request_text: str
+) -> None:
+    """Raise PlanValidationError when an outbound recipient was never named by the user.
+
+    Shared by the structured-plan validation and the incremental loop, which
+    invokes tools directly and must not run email policy on a non-email task.
+    """
+    if not any(tool_name.startswith(p) for p in _EXTERNAL_RECIPIENT_TOOL_PREFIXES):
+        return
+    request_lower = (request_text or "").lower()
+    request_digits = re.sub(r"\D", "", request_text or "")
+    for name, value in arguments.items():
+        if name.lower() not in _RECIPIENT_ARG_NAMES:
+            continue
+        values = value if isinstance(value, (list, tuple)) else [value]
+        for raw in values:
+            if not isinstance(raw, str):
+                continue
+            text = raw.strip()
+            if text.lower() in _RECIPIENT_PLACEHOLDERS:
+                continue
+            if _EMAIL_RE.fullmatch(text):
+                grounded = text.lower() in request_lower
+            elif _PHONE_RE.fullmatch(text):
+                digits = re.sub(r"\D", "", text)
+                grounded = bool(digits) and digits in request_digits
+            else:
+                grounded = text.lower() in request_lower
+            if not grounded:
+                raise PlanValidationError(
+                    f"would contact '{text}' with tool '{tool_name}', but the "
+                    "user's request never gave that recipient. Never invent an email "
+                    "address, phone number or contact. If the user wants the result shown "
+                    "in this chat, use generate_file instead of an outbound tool."
+                )
+
+
 class PlannedStep(BaseModel):
     """Single discrete machine-checkable execution step."""
 
@@ -343,34 +381,10 @@ class StructuredPlanner:
 
     def _validate_argument_grounding(self, step: PlannedStep, request_text: str, idx: int) -> None:
         """Fail a step whose outbound recipient was never named by the user."""
-        if not any(step.tool.startswith(p) for p in _EXTERNAL_RECIPIENT_TOOL_PREFIXES):
-            return
-        request_lower = (request_text or "").lower()
-        request_digits = re.sub(r"\D", "", request_text or "")
-        for name, value in step.arguments.items():
-            if name.lower() not in _RECIPIENT_ARG_NAMES:
-                continue
-            values = value if isinstance(value, (list, tuple)) else [value]
-            for raw in values:
-                if not isinstance(raw, str):
-                    continue
-                text = raw.strip()
-                if text.lower() in _RECIPIENT_PLACEHOLDERS:
-                    continue
-                if _EMAIL_RE.fullmatch(text):
-                    grounded = text.lower() in request_lower
-                elif _PHONE_RE.fullmatch(text):
-                    digits = re.sub(r"\D", "", text)
-                    grounded = bool(digits) and digits in request_digits
-                else:
-                    grounded = text.lower() in request_lower
-                if not grounded:
-                    raise PlanValidationError(
-                        f"Step {idx} would contact '{text}' with tool '{step.tool}', but the "
-                        "user's request never gave that recipient. Never invent an email "
-                        "address, phone number or contact. If the user wants the result shown "
-                        "in this chat, use generate_file instead of an outbound tool."
-                    )
+        try:
+            reject_invented_recipient(step.tool, step.arguments, request_text)
+        except PlanValidationError as exc:
+            raise PlanValidationError(f"Step {idx} {exc}") from exc
 
     def _validate_step_scope(self, step: PlannedStep) -> None:
         """Verify step arguments and target resource do not violate security boundaries."""

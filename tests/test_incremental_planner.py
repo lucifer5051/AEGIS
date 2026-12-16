@@ -343,3 +343,25 @@ def test_shortlist_routes_creation_to_generate_file_and_listing_to_file_list(
     assert "generate_file" not in listed
     assert "file_list" in listed
     assert len(created) <= 5 and len(listed) <= 5
+
+
+def test_incremental_rejects_invented_email_recipient_on_non_email_goal(tmp_path, monkeypatch):
+    """A non-email goal never runs email policy: an invented recipient is rejected before the tool runs."""
+    _, _, _, _, sup, provider, workspace = _setup(tmp_path, monkeypatch, responses=[])
+    provider._responses = [
+        json.dumps(
+            {
+                "tool": "email_send",
+                "arguments": {"to": "user@example.com", "subject": "Song", "body": "Playing"},
+            }
+        ),
+        json.dumps({"final": "Done."}),
+    ]
+
+    res = sup.execute_goal("Play a song")
+
+    assert res.success is True
+    assert res.synthesis == "Done."
+    assert len(res.observations) == 0
+    assert "REJECTED email_send" in provider.requests[1].prompt
+    assert "EMAIL_RECIPIENT_DENIED" not in provider.requests[1].prompt

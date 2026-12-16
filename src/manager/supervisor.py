@@ -55,7 +55,12 @@ from src.manager.models import (
 )
 from src.manager.observation import ObservationStatus, StepObservation
 from src.manager.persistent_engine import PersistentExecutionEngine
-from src.manager.planner import CapabilityGap, PlanValidationError, StructuredPlanner
+from src.manager.planner import (
+    CapabilityGap,
+    PlanValidationError,
+    StructuredPlanner,
+    reject_invented_recipient,
+)
 from src.skills.discovery import ToolDiscoveryService
 from src.manager.research import (
     DiagnosticInvestigator,
@@ -2966,6 +2971,18 @@ class Supervisor:
 
             tool_name = action["tool"]
             args = action["arguments"]
+            # Item: a non-email task must never run email policy. The model may
+            # invent a recipient (e.g. user@example.com on "play a song"); reject
+            # the action here and feed the reason back instead of letting the
+            # broker's email preflight deny it.
+            try:
+                reject_invented_recipient(tool_name, args, goal_text)
+            except PlanValidationError as grounding_error:
+                history_lines.append(
+                    f"{step_idx + 1}. REJECTED {tool_name}: {grounding_error}"
+                )
+                history_lines[:] = self._compact_history(history_lines)
+                continue
             call_key = (tool_name, json.dumps(args, sort_keys=True, default=str))
             if call_key in seen_calls:
                 err_msg = f"Halted: repeated identical tool call '{tool_name}'."
