@@ -1,0 +1,115 @@
+{
+  "environment": {
+    "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+    "platform": "Windows-11-10.0.26320-SP0"
+  },
+  "benchmarks": {
+    "fast_decision_evaluate_stub": {
+      "n": 2000,
+      "mean_ms": 0.0132102,
+      "median_ms": 0.0129,
+      "p95_ms": 0.0137,
+      "p99_ms": 0.019,
+      "min_ms": 0.0121,
+      "max_ms": 0.1842
+    },
+    "estimate_token_count": {
+      "n": 2000,
+      "mean_ms": 0.0037976999999999998,
+      "median_ms": 0.0038,
+      "p95_ms": 0.004,
+      "p99_ms": 0.0048,
+      "min_ms": 0.0034,
+      "max_ms": 0.0083
+    },
+    "fast_decision_request_model": {
+      "n": 2000,
+      "mean_ms": 0.0016197000000000002,
+      "median_ms": 0.0016,
+      "p95_ms": 0.0017,
+      "p99_ms": 0.0019,
+      "min_ms": 0.0015,
+      "max_ms": 0.0175
+    },
+    "policy_evaluate_STRICT_MANUAL": {
+      "n": 2000,
+      "mean_ms": 0.00496005,
+      "median_ms": 0.0049,
+      "p95_ms": 0.0051,
+      "p99_ms": 0.006,
+      "min_ms": 0.0047,
+      "max_ms": 0.0452
+    },
+    "policy_evaluate_SAFE_BOUNDED": {
+      "n": 2000,
+      "mean_ms": 0.00546345,
+      "median_ms": 0.0054,
+      "p95_ms": 0.0057,
+      "p99_ms": 0.0067,
+      "min_ms": 0.0049,
+      "max_ms": 0.052
+    },
+    "policy_evaluate_SUPERVISED": {
+      "n": 2000,
+      "mean_ms": 0.00527185,
+      "median_ms": 0.005,
+      "p95_ms": 0.0054,
+      "p99_ms": 0.0092,
+      "min_ms": 0.0047,
+      "max_ms": 0.0797
+    },
+    "policy_evaluate_FULL_BOUNDED": {
+      "n": 2000,
+      "mean_ms": 0.005202200000000001,
+      "median_ms": 0.005,
+      "p95_ms": 0.006,
+      "p99_ms": 0.0087,
+      "min_ms": 0.0047,
+      "max_ms": 0.078
+    }
+  },
+  "policy_matrix": {
+    "STRICT_MANUAL": {
+      "filesystem.read": "ALLOW",
+      "filesystem.write": "ESCALATE",
+      "filesystem.delete": "ESCALATE",
+      "shell.execute": "ESCALATE",
+      "network.fetch": "ESCALATE",
+      "policy.change": "DENY",
+      "message.send": "ESCALATE"
+    },
+    "SAFE_BOUNDED": {
+      "filesystem.read": "ALLOW",
+      "filesystem.write": "ESCALATE",
+      "filesystem.delete": "ESCALATE",
+      "shell.execute": "ESCALATE",
+      "network.fetch": "ESCALATE",
+      "policy.change": "DENY",
+      "message.send": "ESCALATE"
+    },
+    "SUPERVISED": {
+      "filesystem.read": "ALLOW",
+      "filesystem.write": "ALLOW",
+      "filesystem.delete": "ESCALATE",
+      "shell.execute": "ESCALATE",
+      "network.fetch": "ESCALATE",
+      "policy.change": "DENY",
+      "message.send": "ESCALATE"
+    },
+    "FULL_BOUNDED": {
+      "filesystem.read": "ALLOW",
+      "filesystem.write": "ALLOW",
+      "filesystem.delete": "ESCALATE",
+      "shell.execute": "ESCALATE",
+      "network.fetch": "ESCALATE",
+      "policy.change": "DENY",
+      "message.send": "ESCALATE"
+    }
+  },
+  "golden_set": {
+    "n_cases": 20,
+    "total_ms": 0.36330000057205325,
+    "mean_ms_per_case": 0.018165000028602662,
+    "fast_path_count": 20
+  }
+}
