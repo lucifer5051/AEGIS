@@ -39,7 +39,7 @@ def _setup(tmp_path: Path, monkeypatch, tier: AutonomyTier = AutonomyTier.SUPERV
 
 
 def test_python_eval_and_dev_runner_require_approval_in_supervised(tmp_path, monkeypatch):
-    assert PYTHON_EVAL_TOOL.risk == ActionRisk.HIGH
+    assert PYTHON_EVAL_TOOL.risk == ActionRisk.CRITICAL
     assert DEV_RUNNER_TOOL.risk == ActionRisk.HIGH
     _, _, broker, _, _, workspace = _setup(tmp_path, monkeypatch, AutonomyTier.SUPERVISED)
 
@@ -83,6 +83,23 @@ def test_python_eval_and_dev_runner_scrub_env_and_cap_output(tmp_path, monkeypat
         },
         actor="owner",
     )
+    # python_eval is CRITICAL: it stays denied until the owner approves this request.
+    assert res.status == ToolResultStatus.DENIED
+    assert res.approval_request_id is not None
+    ta._approval_store.approve_request(res.approval_request_id, actor="owner")
+    res = broker.invoke(
+        "python_eval",
+        {
+            "code": (
+                "import os, sys; "
+                "print('CANARY=' + str(os.environ.get('AEGIS_CANARY_TOKEN'))); "
+                "print('PROXY=' + str(os.environ.get('HTTP_PROXY'))); "
+                "print('ISO=' + str(sys.flags.isolated))"
+            )
+        },
+        actor="owner",
+        approval_request_id=res.approval_request_id,
+    )
     assert res.status == ToolResultStatus.SUCCESS
     assert "CANARY=None" in res.output
     assert "PROXY=None" in res.output
@@ -90,6 +107,14 @@ def test_python_eval_and_dev_runner_scrub_env_and_cap_output(tmp_path, monkeypat
 
     # 20 KB output cap
     big = broker.invoke("python_eval", {"code": "print('Z' * 30000)"}, actor="owner")
+    assert big.status == ToolResultStatus.DENIED
+    ta._approval_store.approve_request(big.approval_request_id, actor="owner")
+    big = broker.invoke(
+        "python_eval",
+        {"code": "print('Z' * 30000)"},
+        actor="owner",
+        approval_request_id=big.approval_request_id,
+    )
     assert big.status == ToolResultStatus.SUCCESS
     assert "[TRUNCATED_AT_20KB]" in big.output
     assert len(big.output.encode("utf-8")) < 22000
