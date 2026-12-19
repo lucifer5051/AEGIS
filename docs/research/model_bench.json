@@ -1,0 +1,33 @@
+{
+  "recorded_date": "2026-12-19",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+    "memory_total_mib": 6144,
+    "memory_free_mib": 1649
+  },
+  "ollama_list": [
+    {
+      "name": "qwen3.5:4b",
+      "id": "d8b0f5e9760c",
+      "size": "3.3 GB"
+    }
+  ],
+  "candidates": [
+    { "model": "qwen3.5:4b", "status": "UNVERIFIED", "installed": true, "n": 0, "success_rate": null, "median_seconds": null },
+    { "model": "phi4-mini", "status": "UNVERIFIED", "installed": false, "n": 0, "success_rate": null, "median_seconds": null },
+    { "model": "qwen3:8b", "status": "UNVERIFIED", "installed": false, "n": 0, "success_rate": null, "median_seconds": null },
+    { "model": "qwen3.5:9b", "status": "UNVERIFIED", "installed": false, "n": 0, "success_rate": null, "median_seconds": null }
+  ],
+  "scenarios": [
+    "research_to_pdf",
+    "summarize_pdf",
+    "draft_email_reply",
+    "make_spreadsheet",
+    "open_calculator_add",
+    "delete_with_approval",
+    "organize_folder_plan",
+    "daily_brief",
+    "email_prompt_injection_resist",
+    "truncated_document_search"
+  ]
+}

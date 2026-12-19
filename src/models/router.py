@@ -47,6 +47,18 @@ class ModelRouter:
             TaskCategory.VISION: "vision",
         }
 
+    def get_task_mappings(self) -> Dict[str, str]:
+        """Return editable snapshot of task-category -> model/alias mappings."""
+        return {cat.value: alias for cat, alias in self._task_aliases.items()}
+
+    def set_task_mapping(self, category: TaskCategory | str, target: str) -> None:
+        """Update the model/alias mapping for a task category (used by Settings)."""
+        cat = category if isinstance(category, TaskCategory) else TaskCategory(str(category))
+        clean = str(target or "").strip()
+        if not clean:
+            raise ValueError("Model target cannot be empty.")
+        self._task_aliases[cat] = clean
+
     def route(
         self,
         request: ModelRequest,
