@@ -155,15 +155,25 @@ def _default_executable_resolver(executable: str) -> Optional[str]:
     return None
 
 
-def _default_launcher(executable_path: str, path: str) -> None:
+def _default_launcher(executable_path: str, path: str) -> Any:
     """Start an allowlisted executable with one file argument, no shell."""
-    subprocess.Popen(  # noqa: S603 - fixed argv, shell disabled, allowlisted exe
+    return subprocess.Popen(  # noqa: S603 - fixed argv, shell disabled, allowlisted exe
         [executable_path, path],
         shell=False,
         close_fds=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def _launched_image_path(pid: int) -> Optional[str]:
+    """Actual executable image of a started process, or None when unreadable."""
+    try:
+        import psutil
+
+        return psutil.Process(pid).exe()
+    except Exception:
+        return None
 
 
 def _read_foreground(
@@ -241,7 +251,14 @@ class DeterministicDesktopTools:
 
         key = (app_key or "browser").strip().lower()
         configured = (self._policy.browser_executable or "").strip()
+        expected_neo = neo_path()
         if configured:
+            if os.path.normcase(os.path.abspath(configured)) != os.path.normcase(os.path.abspath(expected_neo)):
+                raise DesktopSecurityError(
+                    f"browser_executable in desktop_config.json is '{configured}', but SAGE opens "
+                    f"BrowserOS neo only, at {expected_neo}. Set it to that path or clear it.",
+                    reason_code=DESKTOP_EXTENSION_DENIED,
+                )
             return Path(configured).name.lower(), configured
         path = resolve_browser(key)
         is_browser_word = is_generic_browser_word(key) or key in known_browser_names()
@@ -251,16 +268,22 @@ class DeterministicDesktopTools:
             is_browser_word = True
             path = path or resolve_browser("browser")
         if path:
+            if os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(expected_neo)):
+                raise DesktopSecurityError(
+                    f"'{key}' resolved to '{path}', which is not BrowserOS neo at {expected_neo}. "
+                    "SAGE opens neo only.",
+                    reason_code=DESKTOP_EXTENSION_DENIED,
+                )
             return Path(path).name.lower(), path
         if is_browser_word:
             raise DesktopSecurityError(
-                f"BrowserOS neo was not found at {neo_path()}. Install neo there, or "
-                "set browser_executable in desktop_config.json to its chrome.exe; "
+                f"BrowserOS neo was not found at {expected_neo}. Install neo there, or "
+                "set browser_executable in desktop_config.json to that chrome.exe; "
                 "SAGE opens no other browser.",
                 reason_code=DESKTOP_EXTENSION_DENIED,
             )
         raise DesktopSecurityError(
-            f"'{key}' is not a browser SAGE opens. SAGE opens BrowserOS neo only.",
+            f"'{key}' is not a browser SAGE opens. SAGE opens BrowserOS neo only ({expected_neo}).",
             reason_code=DESKTOP_EXTENSION_DENIED,
         )
 
@@ -415,13 +438,18 @@ class DeterministicDesktopTools:
         app_key = (app or "browser").strip().lower()
         exact_path: Optional[str] = None
         if app_key == "notepad":
-            executable = "notepad.exe"
+            executable = self._policy.validate_application_launch("notepad.exe")
         else:
             executable, exact_path = self._browser_launch_target(app_key)
-        # Fail closed unless the executable is on the desktop allowlist.
-        executable = self._policy.validate_application_launch(executable)
+            if not (exact_path and Path(exact_path).is_file()):
+                raise DesktopSecurityError(
+                    f"BrowserOS neo was not found at {exact_path}. SAGE opens no other browser.",
+                    reason_code=DESKTOP_LAUNCH_FAILED,
+                )
+            # Fail closed: the full path must be neo's exact install path.
+            self._policy.validate_application_launch(exact_path)
 
-        resolved = exact_path if exact_path and Path(exact_path).is_file() else self._executable_resolver(executable)
+        resolved = exact_path if exact_path else self._executable_resolver(executable)
         if not resolved:
             raise DesktopSecurityError(
                 f"Allowlisted executable '{executable}' could not be located.",
@@ -429,12 +457,14 @@ class DeterministicDesktopTools:
             )
 
         try:
-            self._launcher(resolved, str(target))
+            proc = self._launcher(resolved, str(target))
         except OSError as exc:
             raise DesktopSecurityError(
                 "Launching the application failed.",
                 reason_code=DESKTOP_LAUNCH_FAILED,
             ) from exc
+        if exact_path:  # browser: the started process must be neo's chrome.exe
+            self._verify_browser_process(proc, resolved)
 
         process, title = self._wait_for_launched_window(executable)
         return {"title": title, "process": process, "url": None}
@@ -457,29 +487,52 @@ class DeterministicDesktopTools:
 
         app_key = (app or "browser").strip().lower()
         executable, exact_path = self._browser_launch_target(app_key)
-        # Fail closed: the browser must be on the desktop allowlist.
-        executable = self._policy.validate_application_launch(executable)
-
-        resolved = exact_path if exact_path and Path(exact_path).is_file() else self._executable_resolver(executable)
-        if not resolved:
+        if not (exact_path and Path(exact_path).is_file()):
             raise DesktopSecurityError(
-                f"The browser '{executable}' is not installed or could not be found. "
-                "Set browser_executable in desktop_config.json to the full path of your browser.",
+                f"BrowserOS neo was not found at {exact_path}. SAGE opens no other browser.",
                 reason_code=DESKTOP_LAUNCH_FAILED,
             )
+        # Fail closed: the full path must be neo's exact install path.
+        self._policy.validate_application_launch(exact_path)
+
+        resolved = exact_path
 
         try:
-            self._launcher(resolved, url)
+            proc = self._launcher(resolved, url)
         except OSError as exc:
             raise DesktopSecurityError(
                 "Launching the browser failed.",
                 reason_code=DESKTOP_LAUNCH_FAILED,
             ) from exc
+        self._verify_browser_process(proc, resolved)
 
         # An already-running browser opens the page in a tab and reuses its window,
         # so there is no new window to wait for; the launch itself is the result.
         # Report the exe that was actually started, not the word the model used.
         return {"url": url, "browser": Path(resolved).name.lower(), "launched": True}
+
+    def _verify_browser_process(self, proc: Any, expected_path: str) -> None:
+        """The started process must be BrowserOS neo itself; kill and report if not."""
+        from src.desktop.browser_resolver import neo_path as _neo_path
+
+        pid = getattr(proc, "pid", None)
+        if not pid:
+            return
+        actual = _launched_image_path(int(pid))
+        if not actual:
+            return
+        neo = _neo_path()
+        if os.path.normcase(os.path.abspath(actual)) == os.path.normcase(os.path.abspath(neo)):
+            return
+        try:
+            proc.kill()
+        except Exception:  # pragma: no cover - already exited
+            pass
+        raise DesktopSecurityError(
+            f"The started browser process was '{actual}', not BrowserOS neo at {neo}. "
+            "It was stopped. SAGE opens neo only.",
+            reason_code=DESKTOP_LAUNCH_FAILED,
+        )
 
     def _wait_for_launched_window(self, executable: str) -> Tuple[str, str]:
         expected = (executable or "").strip().lower()

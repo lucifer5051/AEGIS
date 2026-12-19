@@ -291,13 +291,12 @@ class WindowsDesktopToolPolicy:
             for k, v in getattr(config, "application_aliases", {}).items()
             if k.strip() and v.strip()
         }
-        # Browser names resolve through the data-driven resolver; every word
-        # opens the one browser SAGE uses (BrowserOS neo), so its exe is always
-        # launchable regardless of a custom allowlist.
-        from src.desktop.browser_resolver import neo_path, resolve_browser
+        # BrowserOS neo is allowlisted by full path, not by its bare exe name:
+        # both neo and Google Chrome are named chrome.exe, so a name-only entry
+        # would let either one through. See validate_application_launch.
+        from src.desktop.browser_resolver import resolve_browser
 
         self._resolve_browser = resolve_browser
-        self._allowed_apps_norm.add(Path(neo_path()).name.lower())
         self._allowed_shortcuts_norm: Set[str] = {
             self._normalize_shortcut(s) for s in config.allowed_shortcuts if s.strip()
         }
@@ -543,6 +542,20 @@ class WindowsDesktopToolPolicy:
                 f"Application target contains path traversal sequence '..': '{cleaned}'"
             )
 
+        # A full executable path is allowlisted only when it is BrowserOS neo's
+        # exact install path: Chrome and neo are both chrome.exe, so the name
+        # alone cannot tell them apart.
+        if Path(cleaned).is_absolute() or "/" in cleaned or "\\" in cleaned:
+            from src.desktop.browser_resolver import neo_path
+
+            if os.path.normcase(os.path.abspath(cleaned)) == os.path.normcase(os.path.abspath(neo_path())):
+                return Path(cleaned).name.lower()
+            raise DesktopSecurityError(
+                f"Application path '{cleaned}' is not in the permitted application "
+                f"allowlist. Only BrowserOS neo is allowed by path: {neo_path()}.",
+                reason_code=DESKTOP_FOREGROUND_DENIED,
+            )
+
         # Resolve friendly alias (case-insensitive, trims .exe) BEFORE allowlist validation
         lowered = cleaned.lower()
         alias_key = lowered[:-4] if lowered.endswith(".exe") else lowered
@@ -551,24 +564,34 @@ class WindowsDesktopToolPolicy:
         else:
             resolved = self._resolve_browser(alias_key)
             if resolved:
+                from src.desktop.browser_resolver import neo_path
+
+                if os.path.normcase(os.path.abspath(resolved)) != os.path.normcase(os.path.abspath(neo_path())):
+                    raise DesktopSecurityError(
+                        f"'{cleaned}' resolved to '{resolved}', which is not BrowserOS neo "
+                        f"({neo_path()}). SAGE opens neo only.",
+                        reason_code=DESKTOP_FOREGROUND_DENIED,
+                    )
                 base_name = Path(resolved).name.lower()
             else:
-                from src.desktop.browser_resolver import installed_browsers, known_browser_names
+                from src.desktop.browser_resolver import installed_browsers, known_browser_names, neo_path
 
                 if alias_key in known_browser_names():
                     raise DesktopSecurityError(
-                        f"'{cleaned}' is not installed on this PC. Browsers actually "
-                        f"installed: {', '.join(installed_browsers()) or 'none found'}.",
+                        f"'{cleaned}' is not installed on this PC. BrowserOS neo must be at "
+                        f"{neo_path()}. Browsers actually installed: "
+                        f"{', '.join(installed_browsers()) or 'none found'}.",
                         reason_code=DESKTOP_FOREGROUND_DENIED,
                     )
                 base_name = Path(cleaned).name.lower()
 
         if base_name not in self._allowed_apps_norm:
-            from src.desktop.browser_resolver import installed_browsers
+            from src.desktop.browser_resolver import installed_browsers, neo_path
 
             raise DesktopSecurityError(
                 f"Application '{base_name}' is not in the permitted application allowlist: "
-                f"{sorted(list(self._allowed_apps_norm))}."
+                f"{sorted(list(self._allowed_apps_norm))}. BrowserOS neo is allowed by full "
+                f"path only: {neo_path()}."
                 + (
                     f" Browsers actually installed on this PC: {', '.join(installed_browsers())}."
                     if installed_browsers()

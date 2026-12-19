@@ -61,7 +61,20 @@ _NEO_ALIAS = r"%LOCALAPPDATA%\BrowserClaw\Application\chrome.exe"
 
 
 def neo_path() -> str:
-    """Full path where BrowserOS neo is expected, whether or not it is installed."""
+    """Full path where BrowserOS neo is expected, whether or not it is installed.
+
+    The alias file is the source of truth (tests and deployments can point it
+    somewhere else); the hardcoded BrowserClaw path is the fallback.
+    """
+    try:
+        aliases = _load_aliases()
+        for key in ("neo", "default"):
+            for candidate in aliases.get(key, []) or []:
+                raw = os.path.expandvars(str(candidate or "").strip())
+                if raw and "chrome.exe" in raw.lower():
+                    return raw
+    except Exception:
+        pass
     return os.path.expandvars(_NEO_ALIAS)
 
 

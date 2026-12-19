@@ -118,14 +118,18 @@ def test_generic_detection(fake_browsers: Dict[str, Path]):
     assert not resolver_mod.is_generic_browser_word("neo")
 
 
-def test_configured_browser_executable_wins_over_the_alias_map(
+def test_configured_browser_executable_must_be_neo(
     fake_browsers: Dict[str, Path],
 ):
+    # A configured browser_executable pointing anywhere but neo is refused:
+    # SAGE opens BrowserOS neo only, never Edge or Chrome as a fallback.
     tools, launched = _tools(browser_executable=str(fake_browsers["edge"]))
 
-    tools.open_web_page("https://example.com", app="chrome")
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.open_web_page("https://example.com", app="chrome")
 
-    assert launched == [(str(fake_browsers["edge"]), "https://example.com")]
+    assert "neo" in str(exc.value).lower()
+    assert launched == []
 
 
 def test_open_web_page_launches_the_named_browser_path(fake_browsers: Dict[str, Path]):
@@ -269,3 +273,40 @@ def test_play_request_in_any_named_browser_keeps_the_song_query():
         assert request is not None
         assert request.query == "lofi beats"
         assert request.explicit_browser is True
+
+
+def test_launched_process_image_path_must_be_neo(
+    fake_browsers: Dict[str, Path], monkeypatch: pytest.MonkeyPatch
+):
+    # Round 5 item 1: after launch, the started process's image path must equal
+    # neo's full path; anything else is killed and reported. Mocked: the fake
+    # process reports a different chrome.exe (Google Chrome), so the launch
+    # must be refused and the process killed.
+    import src.desktop.deterministic_tools as tools_mod
+
+    monkeypatch.setattr(resolver_mod, "neo_path", lambda: str(fake_browsers["neo"]))
+
+    killed: List[int] = []
+
+    class FakeProc:
+        pid = 4321
+
+        def kill(self):
+            killed.append(self.pid)
+
+    tools, launched = _tools()
+    monkeypatch.setattr(
+        tools_mod, "_launched_image_path", lambda pid: str(fake_browsers["google"])
+    )
+
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools._verify_browser_process(FakeProc(), str(fake_browsers["neo"]))
+
+    assert killed == [4321]
+    assert "not BrowserOS neo" in str(exc.value)
+
+    # Same process reporting neo's own path passes.
+    monkeypatch.setattr(
+        tools_mod, "_launched_image_path", lambda pid: str(fake_browsers["neo"])
+    )
+    tools._verify_browser_process(FakeProc(), str(fake_browsers["neo"]))
