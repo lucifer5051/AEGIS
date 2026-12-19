@@ -35,6 +35,9 @@ venv/
 *.p12
 credentials.json
 token.json
+client_secret*.json
+*oauth*.json
+*token*.json
 secrets/
 
 # AI Model weights and large binaries (Excluded per specification)
@@ -104,6 +107,8 @@ loop_example.py
 
 # Generated documents (must live in ~/.aegis/artifacts, never the repo root)
 /*.pdf
+**/*.pdf
+!docs/**/*.pdf
 /*.docx
 /*.xlsx
 /*.pptx
