@@ -239,9 +239,19 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
     ),
 }
 
+# Typed desktop control (round 4): one guarded UIA action per call.
+WINDOWS_CONTROL_STEP_POLICY = ToolPolicyMetadata(
+    sage_name="windows.control_step",
+    action_name="desktop.control_step",
+    risk=ActionRisk.MEDIUM,
+    description=("Execute one validated desktop control command (click, toggle, "
+                 "type, scroll, key, set value) on a confirmed window, by control "
+                 "first with SendInput only as fallback. Password fields are refused."),
+)
+
+
 # Aliases for upstream naming variations (e.g. ui_click -> click)
-TOOL_NAME_ALIASES: Dict[str, str] = {
-    "app": "launchapp",
+TOOL_NAME_ALIASES: Dict[str, str] = {    "app": "launchapp",
     "ui_snapshot": "snapshot",
     "screen_capture": "screenshot",
     "capture_screenshot": "screenshot",

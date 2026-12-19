@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence
 from uuid import uuid4
@@ -159,11 +160,13 @@ class Supervisor:
         strict_synthesis: bool = False,
         synthesis_policy: Optional[SynthesisDegradationPolicy] = None,
         planning_mode: str = "incremental",
+        desktop_control_worker: Optional[Any] = None,
     ) -> None:
         """Initialize supervisor with required subsystems."""
         self._store = state_store
         self._authority = trust_authority
         self._tools = tool_broker
+        self._desktop_control_worker = desktop_control_worker
         self._auto_observation = AutoObservationService(tool_broker)
         #: Called at the start of every goal so per-task desktop scopes (e.g. the
         #: set of documents SAGE created) are reset.
@@ -506,6 +509,54 @@ class Supervisor:
     # ==========================================================================
     # TASK CREATION & PLANNING
     # ==========================================================================
+
+    _DESKTOP_TARGET_RE = re.compile(
+        r"\b(notepad|calculator|calc(?:\.exe)?|file explorer|explorer|folder|desktop|"
+        r"window|browser|chrome|edge|firefox|settings|paint|wordpad|control panel|"
+        r"taskbar|menu|button|text field|input field|checkbox|dropdown|password field|"
+        r"note|shopping list|app)\b", re.IGNORECASE)
+    _DESKTOP_ACTION_RE = re.compile(
+        r"\b(open|launch|start|click|double[- ]click|type|write|save|close|scroll|"
+        r"toggle|check|uncheck|select|press|drag|fill|enter|maximize|minimize)\b",
+        re.IGNORECASE)
+    _CODE_TASK_RE = re.compile(
+        r"(\b[\w-]+\.(?:py|ts|tsx|js|jsx|json|md|ya?ml|toml|sql|html|css|sh|ps1|cs|java|go|rs)\b|"
+        r"\b(?:src|tests?)/|`|\b(?:git|pytest|pip|npm|function|class|regex|api|database|"
+        r"repository|repo|commit|merge|code|script)\b)", re.IGNORECASE)
+
+    @classmethod
+    def _is_desktop_control_goal(cls, goal_text: str) -> bool:
+        text = (goal_text or "").strip()
+        if not text or len(text) > 600:
+            return False
+        if cls._CODE_TASK_RE.search(text):
+            return False
+        return bool(cls._DESKTOP_TARGET_RE.search(text)
+                    and cls._DESKTOP_ACTION_RE.search(text))
+
+    def _run_desktop_control_goal(self, goal_text: str, actor: str) -> "GoalExecutionResult":
+        worker = self._desktop_control_worker
+        try:
+            run = worker.run_sync(goal_text, actor=actor)
+            status = getattr(run, "status", "failed")
+            message = getattr(run, "message", "") or status
+            steps = getattr(run, "steps", None) or []
+        except Exception as exc:
+            return GoalExecutionResult(
+                goal_text=goal_text, success=False,
+                synthesis=f"Desktop control could not run: {exc}",
+                task_record=None, observations=[])
+        lines = [f"Desktop control: {status} - {message}"]
+        for s in steps[-12:]:
+            detail = f" ({s.detail})" if getattr(s, "detail", "") else ""
+            lines.append(f"  step {s.step}: {s.parsed_action or '?'} -> {s.status}{detail}")
+        return GoalExecutionResult(
+            goal_text=goal_text,
+            success=status == "completed",
+            synthesis="\n".join(lines)[:4000],
+            task_record=None,
+            observations=[],
+        )
 
     def submit_goal(
         self,
@@ -1291,6 +1342,11 @@ class Supervisor:
 
         t_start = time.perf_counter()
         self._begin_goal_scope()
+
+        # Typed computer-control requests go to the one desktop control loop;
+        # they are never planned as a second agent.
+        if self._desktop_control_worker is not None and self._is_desktop_control_goal(goal_text):
+            return self._run_desktop_control_goal(goal_text, actor)
 
         # Resolve effective configuration & apply profile bounds
         effective_cfg = None

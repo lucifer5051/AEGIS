@@ -37,6 +37,7 @@ from pydantic import BaseModel
 
 from src.ui.events import EventType, ExecutionEvent, get_event_bus
 from src.ui.routes import build_router
+from src.ui.desktop_control_routes import build_router as build_desktop_control_router
 
 logger = logging.getLogger(__name__)
 
@@ -656,6 +657,7 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
     # -----------------------------------------------------------------------
 
     app.include_router(build_router(lambda: _sage_app, _check_auth))
+    app.include_router(build_desktop_control_router(lambda: _sage_app, _check_auth))
 
     # -----------------------------------------------------------------------
     # SPA fallback — registered last so it never shadows an API route

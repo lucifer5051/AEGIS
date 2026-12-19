@@ -39,6 +39,7 @@ from src.desktop.broker_integration import (
 )
 from src.desktop.client import DesktopObserverClient
 from src.desktop.config import WindowsMCPConfig
+from src.desktop.control_service import attach_control_worker
 from src.desktop.deterministic_tools import (
     DeterministicDesktopTools,
     register_deterministic_desktop_tools,
@@ -295,6 +296,14 @@ class SageApplication:
             )
             register_desktop_automation_skill(self._skill_registry, self._tool_broker)
 
+        # Typed desktop control (round 4): one long-lived worker, registered at
+        # startup so the supervisor and the web UI always share the same one.
+        try:
+            self._desktop_control_worker = attach_control_worker(self._tool_broker)
+        except Exception as exc:
+            self._desktop_control_worker = None
+            logger.warning("Desktop control worker could not attach: %s", exc)
+
         # =====================================================================
         # 6C. GENERIC MCP SERVERS (FAIL-CLOSED WHITELIST, DEFAULT HIGH RISK)
         # =====================================================================
@@ -339,6 +348,7 @@ class SageApplication:
             reasoning_provider=self._reasoning_provider,
             model_gateway=self._model_gateway,
             unified_memory=self._memory_engine,
+            desktop_control_worker=self._desktop_control_worker,
         )
         cfg_forge = cfg_meta.get("forge") if isinstance(cfg_meta, dict) else None
         if forge_enabled is not None:

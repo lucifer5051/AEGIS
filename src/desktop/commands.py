@@ -61,7 +61,7 @@ _ALLOWED_FIELDS = frozenset({
     "action", "target", "x", "y", "text", "value", "keys", "direction",
     "amount", "milliseconds", "reason", "message", "launch",
 })
-_TARGET_FIELDS = frozenset({"hwnd", "name", "automation_id", "control_index"})
+_TARGET_FIELDS = frozenset({"hwnd", "pid", "title", "name", "automation_id", "control_index"})
 
 _CONTROL_ID_RE = re.compile(r"^[A-Za-z0-9 _.:\-/]{1,%d}$" % MAX_CONTROL_ID)
 _KEY_RE = re.compile(r"^[a-z0-9+]{1,24}$")
@@ -171,7 +171,7 @@ def parse_keys(raw: Any) -> Tuple[str, ...]:
     return tuple(out)
 
 
-def _parse_target(raw: Any) -> Optional[ControlTarget]:
+def _parse_target(raw: Any, *, require_control: bool = True) -> Optional[ControlTarget]:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -195,7 +195,7 @@ def _parse_target(raw: Any) -> Optional[ControlTarget]:
             raise CommandError("target.automation_id has characters that are not allowed")
     if "control_index" in raw and raw["control_index"] is not None:
         control_index = _require_int(raw["control_index"], "target.control_index", 0, 5000)
-    if not name and not automation_id and control_index is None:
+    if require_control and not name and not automation_id and control_index is None:
         raise CommandError("'target' requires name, automation_id or control_index")
     return ControlTarget(
         hwnd=hwnd, pid=pid, title=title, name=name,
@@ -232,7 +232,8 @@ def parse_command(raw: Any) -> DesktopCommand:
     if not isinstance(action, str) or action not in ACTIONS:
         raise CommandError(f"unknown action {action!r}")
 
-    target = _parse_target(data.get("target"))
+    target = _parse_target(data.get("target"),
+                           require_control=action not in ("focus_window", "launch"))
 
     def forbidden(field_name: str) -> None:
         if field_name in data and data[field_name] not in (None, "", [], ()):
