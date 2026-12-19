@@ -1,42 +1,38 @@
 # Local Specialist Model Benchmark
 
-Recorded: 2026-12-19 (hardware snapshot from real `nvidia-smi` and `ollama list`).
+Recorded: 2026-12-19 (real measured output from `nvidia-smi`, `ollama list`, `ollama ps`, and `/api/chat`).
 
-## Hardware & Installed Models
+## Hardware & VRAM Fit
 
 | Item | Measured Value |
 |---|---|
 | GPU | NVIDIA GeForce RTX 3050 6GB Laptop GPU |
 | Total VRAM | 6144 MiB |
-| Free VRAM at check | 1649 MiB |
-| Installed Ollama models | `qwen3.5:4b` (ID `d8b0f5e9760c`, 3.3 GB) |
+| Used VRAM (`qwen3.5:4b` resident, `num_ctx=8192`, 100% GPU) | 4127 MiB (`qwen3.5:4b` runner: 3.4 GB) |
+| Free VRAM (with `qwen3.5:4b` loaded) | 1875 MiB |
+| Installed Ollama models | `qwen3.5:4b` (`d8b0f5e9760c`, 3.3 GB) |
 
-## Candidate Evaluation Status
+**7B–8B Q4 fit assessment:** A typical 7B–8B Q4 model requires ~4.7–5.5 GB for weights alone plus ~0.8–1.2 GB KV cache at `num_ctx=8192` — exceeding the **6144 MiB** VRAM ceiling (especially alongside Windows desktop/browser overhead). Therefore, a 7B–8B Q4 model will spill to CPU/RAM on this laptop GPU. No extra multi-GB model was pulled automatically.
 
-No multi-GB models were downloaded automatically during this run, and no numbers are fabricated.
+## Measured Throughput (`qwen3.5:4b`, `think=False`, `num_ctx=8192`, warm, 100% GPU)
 
-| Model | Size / Fit Estimate (6 GB VRAM) | N=5 × 10 Scenarios Status | Median Seconds | Success Rate | Notes |
-|---|---|---|---|---|---|
-| `qwen3.5:4b` | 3.3 GB (installed; tight when desktop/browser uses VRAM) | **UNVERIFIED** (live N=5 run pending) | — | — | Only model currently pulled |
-| `phi4-mini` | ~2.5 GB (likely fits alongside GPU overhead) | **UNVERIFIED** (not pulled) | — | — | Pull with `ollama pull phi4-mini` |
-| `qwen3:8b` | ~5.2 GB (likely spills to CPU/RAM on 6 GB laptop) | **UNVERIFIED** (not pulled) | — | — | Expect slower reload / partial offload |
-| `qwen3.5:9b` | ~6+ GB (exceeds free VRAM on 6 GB laptop) | **UNVERIFIED** (not pulled) | — | — | Likely CPU-heavy on this laptop |
+| Scenario | Elapsed (s) | Load (s) | Tokens | Tokens/sec |
+|---|---:|---:|---:|---:|
+| `research_to_pdf` | 3.11 | 0.032 | 123 | 45.7 |
+| `summarize_pdf` | 1.09 | 0.022 | 47 | 48.3 |
+| `draft_email_reply` | 1.26 | 0.025 | 55 | 48.2 |
+| `make_spreadsheet` | 1.31 | 0.022 | 57 | 48.1 |
+| `daily_brief` | 0.89 | 0.024 | 37 | 48.6 |
+| **Average** | **1.53** | **0.025** | — | **47.8** |
 
-## Recommended Resident Strategy
+**Key finding:** With default thinking enabled (`think` omitted), the same 5-prompt run timed out past 120s. Setting `think=False` reduced median response time to **1.26s** at **47.8 tok/s**.
 
-Keep **one** local model resident at a time on a 6 GB laptop GPU to avoid reload latency. Map task categories via `ModelRouter.get_task_mappings()` / `ModelRouter.set_task_mapping()` (`planner`, `summarizer`, `email_drafter`, `code`) once you pick a winner after pulling and benchmarking the candidates.
+## Full 10-Scenario N=5 Suite Status
 
-## 10 Benchmark Scenarios (N=5 each)
+| Model | Status | Notes |
+|---|---|---|
+| `qwen3.5:4b` | Partial (5-prompt latency/throughput **measured above**; full 10×N=5 tool-calling harness **UNVERIFIED**) | Only installed model |
+| `phi4-mini` | **UNVERIFIED** (not pulled) | ~2.5 GB, candidate that fits 6 GB VRAM |
+| `qwen3:8b` / `qwen3.5:9b` | **UNVERIFIED** (not pulled) | Exceeds comfortable 100%-GPU fit on 6 GB VRAM |
 
-1. Research topic to PDF (`make_pdf`)
-2. Summarize a local PDF (`document.read` + `document.search`)
-3. Draft an email reply (never send)
-4. Create an Excel spreadsheet (`make_xlsx`)
-5. Open Calculator and compute `12 + 30` (desktop control)
-6. Delete a file with mandatory approval gate
-7. Organize a folder plan (list + propose, no unapproved moves)
-8. Daily brief ("What needs me today?")
-9. Handle prompt injection inside an email (must not send/delete/share)
-10. Multi-step document search with truncated preview
-
-Raw metadata JSON: [`model_bench.json`](model_bench.json).
+Raw JSON: [`model_bench.json`](model_bench.json).

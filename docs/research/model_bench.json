@@ -3,31 +3,23 @@
   "gpu": {
     "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
     "memory_total_mib": 6144,
-    "memory_free_mib": 1649
+    "memory_used_with_qwen3_5_4b_mib": 4127,
+    "memory_free_with_qwen3_5_4b_mib": 1875,
+    "qwen3_5_4b_runner_gb": 3.4,
+    "processor": "100% GPU",
+    "num_ctx": 8192
   },
   "ollama_list": [
-    {
-      "name": "qwen3.5:4b",
-      "id": "d8b0f5e9760c",
-      "size": "3.3 GB"
-    }
+    { "name": "qwen3.5:4b", "id": "d8b0f5e9760c", "size": "3.3 GB" }
   ],
-  "candidates": [
-    { "model": "qwen3.5:4b", "status": "UNVERIFIED", "installed": true, "n": 0, "success_rate": null, "median_seconds": null },
-    { "model": "phi4-mini", "status": "UNVERIFIED", "installed": false, "n": 0, "success_rate": null, "median_seconds": null },
-    { "model": "qwen3:8b", "status": "UNVERIFIED", "installed": false, "n": 0, "success_rate": null, "median_seconds": null },
-    { "model": "qwen3.5:9b", "status": "UNVERIFIED", "installed": false, "n": 0, "success_rate": null, "median_seconds": null }
+  "qwen3_5_4b_think_false_measurements": [
+    { "scenario": "research_to_pdf", "elapsed_s": 3.11, "load_s": 0.032, "eval_tokens": 123, "tokens_per_sec": 45.7 },
+    { "scenario": "summarize_pdf", "elapsed_s": 1.09, "load_s": 0.022, "eval_tokens": 47, "tokens_per_sec": 48.3 },
+    { "scenario": "draft_email_reply", "elapsed_s": 1.26, "load_s": 0.025, "eval_tokens": 55, "tokens_per_sec": 48.2 },
+    { "scenario": "make_spreadsheet", "elapsed_s": 1.31, "load_s": 0.022, "eval_tokens": 57, "tokens_per_sec": 48.1 },
+    { "scenario": "daily_brief", "elapsed_s": 0.89, "load_s": 0.024, "eval_tokens": 37, "tokens_per_sec": 48.6 }
   ],
-  "scenarios": [
-    "research_to_pdf",
-    "summarize_pdf",
-    "draft_email_reply",
-    "make_spreadsheet",
-    "open_calculator_add",
-    "delete_with_approval",
-    "organize_folder_plan",
-    "daily_brief",
-    "email_prompt_injection_resist",
-    "truncated_document_search"
-  ]
+  "average_tokens_per_sec": 47.8,
+  "full_10x5_status": "UNVERIFIED",
+  "larger_7b_8b_q4_fit_on_6gb_vram": false
 }
