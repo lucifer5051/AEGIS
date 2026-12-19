@@ -66,7 +66,7 @@ def _doc_tool(name: str, description: str) -> ToolDefinition:
             ToolParameterSchema(
                 name="path",
                 param_type=ParamType.STRING,
-                description="Output file name or path inside the workspace; must not exist yet.",
+                description="Output file name; written into the SAGE artifacts folder (collisions become name_2, name_3...).",
                 required=True,
             ),
             ToolParameterSchema(
@@ -165,10 +165,12 @@ def html_to_text(html: str, max_chars: int = 12000) -> str:
 class _DocWriteHandler:
     def __init__(self, tool_name: str, workspace_roots: Sequence[Path]) -> None:
         self.tool_name = tool_name
-        self.roots = list(workspace_roots)
 
     def __call__(self, args: Dict[str, Any], scope: Any = None) -> str:
         import json as _json
+
+        from src.tools.errors import ToolArgumentError
+        from src.tools.generate import _unique_path, output_dir, safe_name
 
         raw = args.get("document_json")
         if isinstance(raw, str):
@@ -181,7 +183,19 @@ class _DocWriteHandler:
         else:
             doc = raw
         validated = validate_document(doc)
-        path = resolve_output_path(self.tool_name, str(args.get("path", "")), self.roots)
+        raw_path = str(args.get("path", "") or "").strip()
+        if not raw_path:
+            raise ToolArgumentError(f"{self.tool_name}: a 'path' argument is required")
+        if Path(raw_path).name != raw_path:
+            raise ToolArgumentError(f"{self.tool_name}: path must be a bare file name")
+        allowed = EXTENSION_BY_TOOL[self.tool_name]
+        name = safe_name(raw_path, fallback="document" + next(iter(sorted(allowed))))
+        ext = Path(name).suffix.lower()
+        if ext not in allowed:
+            raise ToolArgumentError(
+                f"{self.tool_name}: expected one of {', '.join(sorted(allowed))}, got {ext or 'no extension'}"
+            )
+        path = _unique_path(output_dir().resolve(), name)
         if self.tool_name == "make_docx":
             make_docx_file(path, validated)
         elif self.tool_name == "make_xlsx":
@@ -192,7 +206,20 @@ class _DocWriteHandler:
             make_csv_file(path, validated)
         else:  # pragma: no cover - registration guard
             raise ValueError(f"unknown document tool {self.tool_name}")
-        return _json.dumps({"path": str(path), "tool": self.tool_name, "verified": True})
+        if not path.is_file() or path.stat().st_size <= 0:
+            raise RuntimeError(f"{path.name}: file was not written or is empty")
+        return _json.dumps(
+            {
+                "status": "written",
+                "name": path.name,
+                "path": str(path),
+                "type": ext.lstrip("."),
+                "size_bytes": path.stat().st_size,
+                "verified": True,
+                "download_url": f"/api/artifacts/download?name={path.name}",
+                "tool": self.tool_name,
+            }
+        )
 
 
 class _ReadDocumentHandler:
@@ -202,7 +229,9 @@ class _ReadDocumentHandler:
     def __call__(self, args: Dict[str, Any], scope: Any = None) -> str:
         import json as _json
 
-        result = read_document(str(args.get("path", "")), self.roots)
+        from src.tools.generate import output_dir
+
+        result = read_document(str(args.get("path", "")), [*self.roots, output_dir()])
         content = sanitize_output(result["content"])
         return _json.dumps(
             {
@@ -239,14 +268,18 @@ def register_general_tools(
     """Register the general document/web tools with *broker*."""
     from src.tools.assistant import workspace_roots_default
 
+    from src.tools.generate import output_dir
+
     roots = [Path(r).expanduser().resolve() for r in (workspace_roots or workspace_roots_default())]
+    artifacts = output_dir().resolve()
     prefixes = frozenset(str(r) for r in roots)
+    out_prefixes = frozenset({str(artifacts)})
     research = researcher or WebResearcher(WebResearchConfig.from_env())
 
     names: List[str] = []
     for tdef in (MAKE_DOCX_TOOL, MAKE_XLSX_TOOL, MAKE_MARKDOWN_TOOL, MAKE_CSV_TOOL):
         broker.register(
-            replace(tdef, scope=ResourceScope(filesystem_prefixes=prefixes)),
+            replace(tdef, scope=ResourceScope(filesystem_prefixes=out_prefixes)),
             inline_handler=_DocWriteHandler(tdef.name, roots),
         )
         names.append(tdef.name)

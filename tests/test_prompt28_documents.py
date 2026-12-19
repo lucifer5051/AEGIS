@@ -56,7 +56,11 @@ def test_make_docx_reopens_and_parses(tmp_path, monkeypatch):
     _c, _a, broker, _s, ws = _setup(tmp_path, monkeypatch)
     out = _invoke(broker, "make_docx", {"path": "report.docx", "document_json": json.dumps(_DOC)})
     p = Path(out["path"])
-    assert p.is_file() and p.parent == ws.resolve()
+    artifacts = (tmp_path / "sage_home" / "artifacts").resolve()
+    assert p.is_file() and p.parent == artifacts
+    assert not (ws / "report.docx").exists()
+    assert out["download_url"] == "/api/artifacts/download?name=report.docx"
+    assert out["verified"] is True and out["size_bytes"] == p.stat().st_size
     with zipfile.ZipFile(p) as zf:
         assert "word/document.xml" in zf.namelist()
         ET.fromstring(zf.read("word/document.xml"))
@@ -88,13 +92,13 @@ def test_make_markdown_and_csv(tmp_path, monkeypatch):
 
 
 def test_never_overwrites(tmp_path, monkeypatch):
-    _c, _a, broker, _s, ws = _setup(tmp_path, monkeypatch)
-    (ws / "report.md").write_text("owner data", encoding="utf-8")
-    result = broker.invoke(
-        "make_markdown", {"path": "report.md", "document_json": json.dumps(_DOC)}, actor="test"
-    )
-    assert result.status != ToolResultStatus.SUCCESS
-    assert (ws / "report.md").read_text(encoding="utf-8") == "owner data"
+    _c, _a, broker, _s, _ws = _setup(tmp_path, monkeypatch)
+    artifacts = tmp_path / "sage_home" / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / "report.md").write_text("owner data", encoding="utf-8")
+    out = _invoke(broker, "make_markdown", {"path": "report.md", "document_json": json.dumps(_DOC)})
+    assert Path(out["path"]) == artifacts / "report_2.md"
+    assert (artifacts / "report.md").read_text(encoding="utf-8") == "owner data"
 
 
 def test_traversal_refused(tmp_path, monkeypatch):
@@ -112,6 +116,24 @@ def test_extension_allowlist(tmp_path, monkeypatch):
         "make_markdown", {"path": "evil.exe", "document_json": json.dumps(_DOC)}, actor="test"
     )
     assert result.status != ToolResultStatus.SUCCESS
+
+
+def test_doc_tools_write_only_to_artifacts_never_cwd(tmp_path, monkeypatch):
+    _c, _a, broker, _s, ws = _setup(tmp_path, monkeypatch)
+    monkeypatch.chdir(ws)
+    for tool_name, name in (
+        ("make_docx", "cwd.docx"),
+        ("make_xlsx", "cwd.xlsx"),
+        ("make_markdown", "cwd.md"),
+        ("make_csv", "cwd.csv"),
+    ):
+        out = _invoke(broker, tool_name, {"path": name, "document_json": json.dumps(_DOC)})
+        written = Path(out["path"])
+        assert written.parent == (tmp_path / "sage_home" / "artifacts").resolve()
+        assert written.stat().st_size > 0
+        assert out["verified"] is True
+        assert not (ws / name).exists()
+        assert not (tmp_path / name).exists()
 
 
 def test_read_document_wraps_untrusted(tmp_path, monkeypatch):

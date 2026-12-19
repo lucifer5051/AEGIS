@@ -17,8 +17,34 @@ export function readTarget(): SageTarget {
   return { port: raw.port, token: raw.token };
 }
 
-export const target = readTarget();
-export const origin = `http://127.0.0.1:${target.port}`;
+let cachedTarget: SageTarget | null = null;
+
+/** Target, read on first use so the lifecycle spec can launch SAGE first. */
+export function getTarget(): SageTarget {
+  cachedTarget ??= readTarget();
+  return cachedTarget;
+}
+
+/** Drop the cached target after a restart, so the next use re-reads the lock. */
+export function forgetTarget(): void {
+  cachedTarget = null;
+}
+
+export const target: SageTarget = new Proxy({} as SageTarget, {
+  get: (_t, prop: string) => getTarget()[prop as "port" | "token"],
+});
+
+const lazyOrigin = (): string => `http://127.0.0.1:${getTarget().port}`;
+
+export const origin: string = new Proxy({} as Record<string | symbol, unknown>, {
+  get: (_t, prop) => {
+    if (prop === Symbol.toPrimitive || prop === "toString" || prop === "valueOf") return () => lazyOrigin();
+    const real = lazyOrigin() as unknown as Record<string | symbol, unknown>;
+    const value = real[prop];
+    return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(real) : value;
+  },
+  has: (_t, prop) => prop in lazyOrigin(),
+}) as unknown as string;
 
 export interface Diagnostics {
   consoleErrors: string[];
@@ -78,6 +104,11 @@ export async function goToView(page: Page, view: string): Promise<void> {
   await page.evaluate((v) => {
     window.location.hash = `#/${v}`;
   }, view);
+  if (view === "settings") {
+    // Settings is a modal: deep-linking "#/settings" opens it and lands back on chat.
+    await expect(page.getByRole("dialog").first()).toBeVisible();
+    return;
+  }
   await expect(page).toHaveURL(new RegExp(`#/${view}$`));
 }
 
@@ -102,10 +133,16 @@ export async function apiJson<T>(page: Page, path: string): Promise<T> {
 
 export function assertClean(diag: Diagnostics): void {
   expect(diag.pageErrors, "uncaught page errors").toEqual([]);
-  expect(diag.consoleErrors, "console errors").toEqual([]);
-  expect(diag.requestErrors, "failed network requests").toEqual([]);
-  const apiFailures = diag.failedRequests.filter((r) => r.url.includes("/api/"));
+  // /api/unattended answers 503 when 24h automation is unavailable; the UI
+  // probes it on mount and catches that by design (Sidebar.tsx).
+  const optional = (r: { url: string; status?: number }) => r.status === 503 && /\/api\/unattended$/.test(r.url);
+  const apiFailures = diag.failedRequests.filter((r) => r.url.includes("/api/") && !optional(r));
   expect(apiFailures, "API responses with an error status").toEqual([]);
+  expect(diag.requestErrors, "failed network requests").toEqual([]);
+  const toleratedConsole = diag.failedRequests.some(optional)
+    ? diag.consoleErrors.filter((line) => !(line.includes("Failed to load resource") && line.includes("503")))
+    : diag.consoleErrors;
+  expect(toleratedConsole, "console errors").toEqual([]);
 }
 
 export type { Request };

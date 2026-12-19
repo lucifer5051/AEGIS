@@ -232,19 +232,32 @@ def test_write_pdf_refuses_overwrite(tmp_path):
         write_pdf(target, "T", "body")
 
 
-def test_make_pdf_tool_writes_inside_the_workspace(tmp_path, monkeypatch):
+def test_make_pdf_writes_only_to_artifacts_never_cwd(tmp_path, monkeypatch):
+    # Round 5: make_pdf must write into SAGE_HOME/artifacts regardless of the
+    # process cwd; the repo/workspace must stay clean and the card must carry
+    # the download payload.
     conn, _authority, broker, _store, workspace = _setup(
         tmp_path, monkeypatch, AutonomyTier.FULL_BOUNDED
     )
+    import os
+
+    monkeypatch.chdir(workspace)  # cwd must be irrelevant
     result = broker.invoke(
         "make_pdf",
         {"title": "Solar", "text": "Summary body", "filename": "solar.pdf"},
         actor="test",
     )
     assert result.status == ToolResultStatus.SUCCESS, result.error_summary
-    written = workspace / "solar.pdf"
+    artifacts = tmp_path / "sage_home" / "artifacts"
+    written = artifacts / "solar.pdf"
     assert written.exists()
+    assert written.stat().st_size > 0
     assert written.read_bytes().startswith(b"%PDF-")
+    assert not (workspace / "solar.pdf").exists()
+    payload = json.loads(result.output)
+    assert payload["download_url"] == "/api/artifacts/download?name=solar.pdf"
+    assert payload["verified"] is True
+    assert payload["size_bytes"] == written.stat().st_size
     # second write must pick a unique name, not overwrite and not crash
     again = broker.invoke(
         "make_pdf",
@@ -252,10 +265,8 @@ def test_make_pdf_tool_writes_inside_the_workspace(tmp_path, monkeypatch):
         actor="test",
     )
     assert again.status == ToolResultStatus.SUCCESS, again.error_summary
-    import json as _json
-
-    second_path = _json.loads(again.output)["path"]
-    assert second_path != str(written)
+    second_path = json.loads(again.output)["path"]
+    assert Path(second_path) == artifacts / "solar_2.pdf"
     assert Path(second_path).exists()
     conn.close()
 
@@ -277,6 +288,22 @@ def test_make_pdf_respects_the_filesystem_policy(tmp_path, monkeypatch):
         "make_pdf", {"title": "T", "text": "body", "filename": "../../evil.pdf"}, actor="test"
     )
     assert result.status == ToolResultStatus.ERROR
+    conn.close()
+
+
+def test_make_pdf_never_reports_success_on_unwritable_folder(tmp_path, monkeypatch):
+    # SAGE_HOME points at a plain file, so artifacts/ cannot be created there:
+    # the tool must fail loudly, never claim success.
+    blocker = tmp_path / "blocked_home"
+    blocker.write_text("not a directory", encoding="utf-8")
+    conn, _authority, broker, _store, _workspace = _setup(
+        tmp_path, monkeypatch, AutonomyTier.FULL_BOUNDED
+    )
+    monkeypatch.setenv("SAGE_HOME", str(blocker))
+    result = broker.invoke(
+        "make_pdf", {"title": "T", "text": "body", "filename": "t.pdf"}, actor="test"
+    )
+    assert result.status == ToolResultStatus.ERROR, result.output
     conn.close()
 
 

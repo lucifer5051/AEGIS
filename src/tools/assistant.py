@@ -194,17 +194,17 @@ class _MakePdfHandler:
         title = str(args.get("title", "")).strip() or "Untitled"
         text = str(args.get("text", ""))
         raw_name = str(args.get("filename") or "").strip() or f"{slugify(title)}.pdf"
-        path = resolve_pdf_path(raw_name, self._roots)
-        if path.exists():
-            # Same rule as generate_file: never crash on an existing name, pick
-            # tokenization_overview-2.pdf instead.
-            stem, suffix = path.stem, path.suffix
-            n = 2
-            while path.exists():
-                path = path.with_name(f"{stem}-{n}{suffix}")
-                n += 1
-        size = write_pdf(path, title, text)
-        return json.dumps({"status": "written", "path": str(path), "bytes": size})
+        # Keep the strict name rule (bare .pdf file name, no traversal):
+        # generate_file sanitizes odd names silently, make_pdf must refuse them.
+        resolve_pdf_path(raw_name, [output_dir()])
+        # Delegate to generate_file: it writes into the SAGE artifacts folder
+        # (never the process cwd), picks name-2.pdf on a collision, verifies
+        # the bytes by reopening, and returns the download-card payload the
+        # chat renderer needs. A bare {status, path, bytes} dict renders no
+        # card, which is how "make a pdf" silently lost its file.
+        from src.tools.generate import generate_file
+
+        return json.dumps(generate_file(raw_name, text, title=title, root=output_dir()))
 
 
 class _WebResearchHandler:
@@ -290,8 +290,11 @@ def register_assistant_tools(
             allowed_network_hosts=frozenset(research.config.allowed_domains)
         ),
     )
+    # make_pdf writes only into the SAGE artifacts folder, so its declared
+    # filesystem scope must be that folder, not the workspace roots.
     pdf_def = replace(
-        MAKE_PDF_TOOL, scope=ResourceScope(filesystem_prefixes=root_prefixes)
+        MAKE_PDF_TOOL,
+        scope=ResourceScope(filesystem_prefixes=frozenset({str(output_dir())})),
     )
     email_def = replace(
         EMAIL_SEND_TOOL,
@@ -329,7 +332,10 @@ def replace_assistant_tools(
         inline_handler=_WebResearchHandler(research),
     )
     replace_fn(
-        replace(MAKE_PDF_TOOL, scope=ResourceScope(filesystem_prefixes=root_prefixes)),
+        replace(
+            MAKE_PDF_TOOL,
+            scope=ResourceScope(filesystem_prefixes=frozenset({str(output_dir())})),
+        ),
         inline_handler=_MakePdfHandler(roots),
     )
     replace_fn(

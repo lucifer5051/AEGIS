@@ -36,7 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from src.ui.events import EventType, ExecutionEvent, get_event_bus
-from src.ui.routes import build_router
+from src.ui.routes import build_router, _artifacts_root, _file_card
 from src.ui.desktop_control_routes import build_router as build_desktop_control_router
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,11 @@ def _state_value(obj: Any) -> str:
     """Return an enum's value or the plain string of a state field."""
     value = getattr(obj, "value", obj)
     return value if isinstance(value, str) else str(value or "")
+
+
+_FILE_TOOLS = (
+    "generate_file", "generate", "make_pdf", "make_docx", "make_xlsx", "make_markdown", "make_csv",
+)
 
 
 def audit_task_outcome(task_id: str) -> Dict[str, Any]:
@@ -62,15 +67,17 @@ def audit_task_outcome(task_id: str) -> Dict[str, Any]:
     """
     problems: List[str] = []
     files: List[str] = []
+    cards: List[Dict[str, Any]] = []
     try:
         sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
         store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
         if store is None:
-            return {"problems": [], "files": []}
+            return {"problems": [], "files": [], "cards": []}
         steps = store.list_task_steps(task_id)
     except Exception:
         logger.debug("Could not audit task %s", task_id, exc_info=True)
-        return {"problems": [], "files": []}
+        return {"problems": [], "files": [], "cards": []}
+    root = _artifacts_root().resolve()
     for step in steps or []:
         state = _state_value(getattr(step, "state", ""))
         tool = str(getattr(step, "tool_name", "") or "")
@@ -80,17 +87,47 @@ def audit_task_outcome(task_id: str) -> Dict[str, Any]:
             detail = f" ({summary})" if summary else ""
             problems.append(f"step {getattr(step, 'step_index', '?')} {label} did not run{detail}.")
             continue
-        if state == "COMPLETED" and tool in ("generate_file", "generate"):
-            args = getattr(step, "arguments", None) or {}
-            raw_path = args.get("path") or args.get("output_path") or args.get("target_path")
-            if isinstance(raw_path, str) and raw_path.strip():
-                candidate = Path(raw_path.strip())
-                if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
-                    if candidate.name not in files:
-                        files.append(candidate.name)
-                else:
-                    problems.append(f"the file {candidate.name} was reported created but is missing or empty.")
-    return {"problems": problems, "files": files}
+        if state == "COMPLETED" and tool in _FILE_TOOLS:
+            payload: Dict[str, Any] = {}
+            try:
+                parsed = json.loads(summary) if summary else None
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except ValueError:
+                payload = {}
+            args = getattr(step, "arguments", None)
+            if not isinstance(args, dict):
+                args = {}
+            raw_path = payload.get("path") or args.get("path") or args.get("filename") \
+                or args.get("output_path") or args.get("target_path")
+            if not (isinstance(raw_path, str) and raw_path.strip()):
+                continue
+            candidate = Path(raw_path.strip())
+            if not candidate.is_absolute():
+                candidate = root / candidate.name
+            candidate = candidate.resolve()
+            try:
+                candidate.relative_to(root)
+                inside = True
+            except ValueError:
+                inside = False
+            if inside and candidate.is_file() and candidate.stat().st_size > 0:
+                if candidate.name not in files:
+                    files.append(candidate.name)
+                    cards.append({
+                        "name": candidate.name,
+                        "path": str(candidate),
+                        "type": candidate.suffix.lstrip(".").lower() or "file",
+                        "size_bytes": candidate.stat().st_size,
+                        "verified": True,
+                        "download_url": str(
+                            payload.get("download_url")
+                            or f"/api/artifacts/download?name={candidate.name}"
+                        ),
+                    })
+            else:
+                problems.append(f"the file {candidate.name} was reported created but is missing or empty.")
+    return {"problems": problems, "files": files, "cards": cards}
 
 # ---------------------------------------------------------------------------
 # Request Models
@@ -566,6 +603,13 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 audit = await asyncio.to_thread(audit_task_outcome, rec.task_id)
                 if audit["problems"]:
                     outcome = "Approved, but the task did not finish as reported: " + " ".join(audit["problems"])
+                elif audit["cards"]:
+                    outcome = (
+                        "Approved and finished. Created "
+                        + ", ".join(audit["files"])
+                        + ".\n\n"
+                        + _file_card(audit["cards"])
+                    )
                 elif audit["files"]:
                     outcome = (
                         "Approved and finished. Created "

@@ -59,7 +59,7 @@ def _unique_path(root: Path, name: str) -> Path:
     candidate = root / f"{stem}{suffix}"
     n = 2
     while candidate.exists():
-        candidate = root / f"{stem}-{n}{suffix}"
+        candidate = root / f"{stem}_{n}{suffix}"
         n += 1
     return candidate
 

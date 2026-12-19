@@ -442,9 +442,10 @@ def read_document(
             for root in workspace_roots
         )
     else:
-        root = Path(workspace_roots[0]).resolve()
-        candidate = (root / p).resolve()
-        inside = candidate == root or root in candidate.parents
+        roots = [Path(r).resolve() for r in workspace_roots]
+        found = [r / p for r in roots if (r / p).is_file()]
+        candidate = (found[0] if found else roots[0] / p).resolve()
+        inside = any(candidate == r or r in candidate.parents for r in roots)
     if not inside:
         raise ToolArgumentError("read_document: path is outside the workspace roots")
     if not candidate.is_file():

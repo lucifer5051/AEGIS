@@ -37,6 +37,7 @@ const VIEWS: Partial<Record<Exclude<ViewId, "settings">, () => ReactElement>> = 
 
 function viewFromHash(): ViewId {
   const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+  if (raw === "settings") return "settings" as ViewId;
   return (Object.keys(VIEWS) as ViewId[]).includes(raw as ViewId) ? (raw as ViewId) : "chat";
 }
 

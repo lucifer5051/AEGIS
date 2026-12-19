@@ -465,3 +465,45 @@ def test_bridge_invoke_patched_keyword_args():
     res = broker.invoke(tool_name="file_read", args={"path": "a.txt"}, actor="supervisor", approval_request_id="req-1")
     assert res.status == "SUCCESS"
     assert received == [("file_read", {"path": "a.txt"}, "supervisor", "req-1")]
+
+
+def test_approve_completed_file_task_records_file_card(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("SAGE_HOME", str(tmp_path))
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    pdf = artifacts / "solar.pdf"
+    pdf.write_bytes(b"%PDF-1.4 real bytes")
+
+    awaiting = _make_step(step_id="s-1", name="make_pdf", state="AWAITING_APPROVAL")
+    awaiting.tool_name = "make_pdf"
+    finished = _make_step(step_id="s-2", name="make_pdf", state="COMPLETED")
+    finished.tool_name = "make_pdf"
+    finished.step_index = 2
+    finished.result_summary = json.dumps(
+        {
+            "status": "written",
+            "name": "solar.pdf",
+            "path": str(pdf),
+            "download_url": "/api/artifacts/download?name=solar.pdf",
+        }
+    )
+
+    app = _make_sage_app(steps=[awaiting, finished], approve_result=_make_approval(task_id="t-1"))
+    app._state_store.list_task_steps.return_value = [awaiting, finished]
+    app._state_store.get_task.return_value.session_id = "s-1"
+    app._supervisor.resume_task.return_value = types.SimpleNamespace(
+        state=types.SimpleNamespace(value="COMPLETED")
+    )
+    registry = MagicMock()
+    app.agent_registry = registry
+
+    client = _make_client(app)
+    r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
+    assert r.status_code == 200
+    assert registry.record_message.called
+    content = registry.record_message.call_args.kwargs["content"]
+    assert "```generate-file" in content
+    assert "solar.pdf" in content
+    assert "/api/artifacts/download?name=solar.pdf" in content

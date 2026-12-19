@@ -101,3 +101,9 @@ artifacts/
 livepack_gui_console.txt
 loop_example.py
 .tmp_live_check.py
+
+# Generated documents (must live in ~/.aegis/artifacts, never the repo root)
+/*.pdf
+/*.docx
+/*.xlsx
+/*.pptx

@@ -8,6 +8,7 @@ the tool actually wrote.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from src.agent.request_brief import PartCategory, build_brief, classify_part
@@ -104,3 +105,43 @@ def test_summary_without_a_written_file_has_no_card():
     summary = format_task_summary({"ok": True, "synthesis": "Opened the page."})
     assert "generate-file" not in summary
     assert summary == "Opened the page."
+
+
+def test_make_pdf_result_carries_a_download_card(tmp_path, monkeypatch):
+    from src.tools.generate import generate_file
+
+    monkeypatch.setenv("SAGE_HOME", str(tmp_path / "home"))
+    card = generate_file("abacus.pdf", "History of the abacus.", title="Abacus")
+    result = SimpleNamespace(observations=[_obs("make_pdf", card)])
+    files = _generated_files(result)
+    assert [f["name"] for f in files] == ["abacus.pdf"]
+    assert files[0]["download_url"] == "/api/artifacts/download?name=abacus.pdf"
+    assert files[0]["verified"] is True
+    written = tmp_path / "home" / "artifacts" / "abacus.pdf"
+    assert written.stat().st_size > 0
+    assert not (tmp_path / "abacus.pdf").exists() and not (Path.cwd() / "abacus.pdf").exists()
+
+
+def test_every_generator_writes_to_artifacts_with_unique_names(tmp_path, monkeypatch):
+    from src.tools.generate import generate_file
+
+    monkeypatch.setenv("SAGE_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)  # cwd must be irrelevant
+    artifacts = tmp_path / "home" / "artifacts"
+    samples = {
+        "report.pdf": "Abacus history body text.",
+        "report.docx": "Abacus history body text.",
+        "report.md": "# Abacus\n\nBody text.",
+        "report.txt": "Abacus history body text.",
+        "report.pptx": "# Abacus\n\nBody text.",
+        "report.xlsx": "name,count\nbead,10\n",
+    }
+    for name, content in samples.items():
+        first = generate_file(name, content)
+        second = generate_file(name, content)
+        assert Path(first["path"]).parent == artifacts, name
+        assert Path(first["path"]).stat().st_size > 0, name
+        assert second["name"] != first["name"], name
+        assert Path(second["path"]).stat().st_size > 0, name
+        assert first["download_url"].startswith("/api/artifacts/download?name=")
+    assert not [p for p in tmp_path.iterdir() if p.suffix in (".pdf", ".docx", ".xlsx", ".pptx", ".md", ".txt")]

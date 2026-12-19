@@ -129,7 +129,9 @@ def _generated_files(result: Any) -> List[Dict[str, Any]]:
     files: List[Dict[str, Any]] = []
     for obs in getattr(result, "observations", None) or []:
         tool = str(getattr(obs, "tool_name", ""))
-        if tool not in ("generate_file", "make_pdf"):
+        if tool not in (
+            "generate_file", "make_pdf", "make_docx", "make_xlsx", "make_markdown", "make_csv"
+        ):
             continue
         if int(getattr(obs, "exit_code", 1) or 0) != 0:
             continue
@@ -1338,6 +1340,22 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         model_available=gateway is not None,
                         has_attachments=bool(body.attachments),
                     )
+                    # A small refiner model sometimes downgrades a clear create
+                    # request ("make a pdf ...") into plain conversation, and
+                    # the chat model then refuses instead of calling the tool.
+                    # When the deterministic brief found an available action
+                    # and the model offered no question of its own, keep it.
+                    if (
+                        provisional is not None
+                        and not any(p.actionable for p in brief.parts)
+                        and not brief.question
+                        and not any(
+                            p.category in (PartCategory.QUESTION, PartCategory.LOOKUP)
+                            for p in brief.parts
+                        )
+                        and any(p.actionable and p.available is not False for p in provisional.parts)
+                    ):
+                        brief = provisional
                     emit("brief", describe_brief(brief))
 
                     if cancel.is_set():
@@ -1413,11 +1431,14 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
 
                     # A creation part with no file or send target is content for
                     # the chat, not a supervisor goal; the model writes it here.
+                    # Match a bare "pdf"/"docx" word as well as ".pdf": users
+                    # say "make a pdf", not "make a .pdf".
                     content_parts = [
                         p for p in limited
                         if p.category is PartCategory.CREATE and not re.search(
-                            r"\b(file|save|export|path|folder|\."
-                            r"(?:md|txt|csv|json|html|py|js|ts|docx?|xlsx?|pptx?|pdf))\b",
+                            r"\b(file|save|export|path|folder)\b|\."
+                            r"(?:md|txt|csv|json|html|py|js|ts|docx?|xlsx?|pptx?|pdf)\b"
+                            r"|\b(?:md|txt|csv|json|html|py|js|ts|docx?|xlsx?|pptx?|pdf)\b",
                             (p.goal or p.text).lower(),
                         )
                     ]

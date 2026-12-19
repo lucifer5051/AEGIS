@@ -5,6 +5,7 @@ const VIEWPORTS = [
   { name: "1280x720-laptop-small", width: 1280, height: 720 },
   { name: "1366x768-laptop", width: 1366, height: 768 },
   { name: "1920x1080-desktop", width: 1920, height: 1080 },
+  { name: "1024x768-tablet-landscape", width: 1024, height: 768 },
   { name: "768x1024-tablet", width: 768, height: 1024 },
   { name: "390x844-mobile", width: 390, height: 844 },
 ] as const;
