@@ -76,12 +76,16 @@ export function CapabilitiesView() {
                 {mcpServers.map((server) => {
                   const name = String(server.name ?? "server");
                   const isDemo = /demo/i.test(name);
+                  const readOnly = Boolean(server.read_only);
+                  const toolCount = Number(server.tool_count ?? 0);
                   return (
                     <li key={name}>
                       <strong>{name}</strong>{" "}
                       <Chip tone={server.state === "UP" ? "ok" : "error"}>
                         {String(server.state ?? "unknown")}
                       </Chip>{" "}
+                      {readOnly ? <Chip tone="ok">read-only</Chip> : null}{" "}
+                      <Chip>{toolCount} tools</Chip>{" "}
                       {isDemo ? <Chip tone="warn">demo server — sample tools, not a real integration</Chip> : null}
                       {server.reason ? <span className="mono-sm"> {String(server.reason)}</span> : null}
                     </li>

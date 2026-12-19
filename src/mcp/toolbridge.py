@@ -33,16 +33,30 @@ MAX_MCP_STRING_LEN = 4000
 MAX_MCP_PLANNER_OBS_CHARS = 2000
 
 
+_CRITICAL_TOOL_VERBS = ("send", "delete", "trash", "remove", "share", "permission", "purge")
+
+
+def is_critical_mcp_tool(tool_name: str) -> bool:
+    """Return True if a tool name performs an irreversible/external critical action."""
+    low = str(tool_name or "").lower()
+    return any(verb in low for verb in _CRITICAL_TOOL_VERBS)
+
+
 def compute_mcp_tool_risk(
     tool_name: str,
     server_cfg: MCPServerConfig,
     annotations: Optional[Dict[str, Any]] = None,
 ) -> ActionRisk:
     """Deterministic risk rule:
-    1. Default HIGH for any MCP tool.
-    2. Config risk_overrides may set LOW/MEDIUM ONLY for tools explicitly in tools_allow.
-    3. Server annotations may ONLY raise risk (destructiveHint=True => CRITICAL), never lower it.
+    1. Critical verbs (send, delete, trash, remove, share, permission, purge)
+       are ALWAYS CRITICAL and can never be lowered by overrides or annotations.
+    2. Default HIGH for any other MCP tool.
+    3. Config risk_overrides may set LOW/MEDIUM ONLY for tools explicitly in tools_allow.
+    4. Server annotations may ONLY raise risk (destructiveHint=True => CRITICAL), never lower it.
     """
+    if is_critical_mcp_tool(tool_name):
+        return ActionRisk.CRITICAL
+
     risk = ActionRisk.HIGH
     if tool_name in server_cfg.tools_allow and tool_name in server_cfg.risk_overrides:
         override = ActionRisk(server_cfg.risk_overrides[tool_name])

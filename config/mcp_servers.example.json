@@ -16,6 +16,112 @@
         "notes_add": "MEDIUM"
       },
       "description": "Bundled pure-stdlib SAGE teaching MCP server (notes, clock, safe calc)."
+    },
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "env_allow": [],
+      "enabled": false,
+      "tools_allow": ["read_file", "list_directory", "search_files", "get_file_info"],
+      "tools_deny": ["delete_file"],
+      "risk_overrides": {
+        "read_file": "LOW",
+        "list_directory": "LOW",
+        "search_files": "LOW",
+        "get_file_info": "LOW",
+        "write_file": "MEDIUM",
+        "move_file": "MEDIUM"
+      },
+      "description": "Official MCP Filesystem reference server (MIT), disabled by default, scoped to SAGE workspace."
+    },
+    {
+      "name": "fetch",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "env_allow": [],
+      "enabled": false,
+      "tools_allow": ["fetch"],
+      "tools_deny": [],
+      "risk_overrides": {
+        "fetch": "LOW"
+      },
+      "description": "Official MCP Fetch reference server (MIT), disabled by default."
+    },
+    {
+      "name": "memory",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory"],
+      "env_allow": [],
+      "enabled": false,
+      "tools_allow": ["read_graph", "search_nodes", "open_nodes"],
+      "tools_deny": ["delete_entities", "delete_relations", "delete_observations"],
+      "risk_overrides": {
+        "read_graph": "LOW",
+        "search_nodes": "LOW",
+        "open_nodes": "LOW",
+        "create_entities": "MEDIUM",
+        "add_observations": "MEDIUM"
+      },
+      "description": "Official MCP Memory reference server (MIT), disabled by default."
+    },
+    {
+      "name": "time",
+      "command": "uvx",
+      "args": ["mcp-server-time"],
+      "env_allow": [],
+      "enabled": false,
+      "tools_allow": ["get_current_time", "convert_time"],
+      "tools_deny": [],
+      "risk_overrides": {
+        "get_current_time": "LOW",
+        "convert_time": "LOW"
+      },
+      "description": "Official MCP Time reference server (MIT), disabled by default."
+    },
+    {
+      "name": "google_workspace",
+      "command": "uvx",
+      "args": ["workspace-mcp", "--read-only"],
+      "env_allow": [
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+        "USER_GOOGLE_EMAIL",
+        "GOOGLE_CLIENT_SECRET_PATH"
+      ],
+      "enabled": false,
+      "tools_allow": [
+        "search_gmail_messages",
+        "get_gmail_message_content",
+        "list_events",
+        "search_drive_files",
+        "get_drive_file_content",
+        "get_doc_content",
+        "read_sheet_values"
+      ],
+      "tools_deny": [
+        "send_gmail_message",
+        "delete_gmail_message",
+        "share_drive_file",
+        "delete_drive_file"
+      ],
+      "risk_overrides": {
+        "search_gmail_messages": "LOW",
+        "get_gmail_message_content": "LOW",
+        "list_events": "LOW",
+        "search_drive_files": "LOW",
+        "get_drive_file_content": "LOW",
+        "get_doc_content": "LOW",
+        "read_sheet_values": "LOW",
+        "create_gmail_draft": "MEDIUM",
+        "create_event": "MEDIUM",
+        "update_doc_content": "MEDIUM",
+        "send_gmail_message": "CRITICAL",
+        "share_drive_file": "CRITICAL",
+        "delete_gmail_message": "CRITICAL",
+        "delete_drive_file": "CRITICAL"
+      },
+      "description": "workspace-mcp (MIT) for Gmail, Calendar, Drive, Docs, Sheets. Starts READ-ONLY (--read-only) and disabled by default."
     }
   ]
 }
