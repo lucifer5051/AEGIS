@@ -2031,3 +2031,24 @@ table.data tr:hover td {
   flex-shrink: 0;
 }
 
+
+/* Desktop control panel (round 4) */
+.desktop-control { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); padding: var(--s-3) var(--s-4); margin: 0 0 var(--s-3); }
+.desktop-control-head { display: flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-2); }
+.desktop-control-head h2 { font-size: var(--fs-sm); margin: 0; }
+.desktop-control-mode { font-size: var(--fs-2xs); color: var(--muted); margin-left: auto; }
+.desktop-control-form { display: flex; gap: var(--s-2); }
+.desktop-control-form input { flex: 1; min-width: 0; min-height: var(--tap); padding: 0 var(--s-3); border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg); color: var(--text); font: inherit; }
+.desktop-control-form input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.desktop-control .btn { min-height: var(--tap); }
+.desktop-control-error { color: var(--danger); font-size: var(--fs-xs); margin: var(--s-2) 0 0; }
+.desktop-control-result { font-size: var(--fs-xs); color: var(--muted); margin: var(--s-2) 0 0; }
+.desktop-steps { list-style: none; padding: 0; margin: var(--s-3) 0 0; display: flex; flex-direction: column; gap: var(--s-1); max-height: 180px; overflow-y: auto; }
+.desktop-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); font-size: var(--fs-xs); padding: var(--s-1) var(--s-2); border-radius: var(--r-sm); background: var(--bg); }
+.desktop-step-verb { font-weight: 600; }
+.desktop-step-status { color: var(--muted); }
+.desktop-step-executed .desktop-step-status { color: var(--accent); }
+.desktop-step-failed .desktop-step-status, .desktop-step-parse_error .desktop-step-status { color: var(--danger); }
+.desktop-step-flag { font-size: var(--fs-2xs); color: var(--accent); border: 1px solid var(--accent); border-radius: var(--r-pill); padding: 0 var(--s-2); }
+.desktop-step-detail { color: var(--muted); flex-basis: 100%; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .desktop-control * { transition: none !important; animation: none !important; } }

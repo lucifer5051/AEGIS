@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowDown, CheckCircle2, Check, ShieldQuestion, Wrench, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowDown, CheckCircle2, Check, Monitor, ShieldQuestion, Square, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
 import { useResource, formatClock } from "../lib/useResource";
-import { api, type Approval, type Brief } from "../lib/api";
+import { api, type Approval, type Brief, type DesktopControlStatus } from "../lib/api";
 import { Markdown } from "../components/Markdown";
 import { Composer } from "../components/Composer";
 import { ErrorState } from "../components/ui";
@@ -17,6 +17,173 @@ const CATEGORY_LABEL: Record<string, string> = {
   scheduled_task: "Scheduled",
   app_web_media: "App / browser",
 };
+
+const STEP_VERB: Record<string, string> = {
+  focus_window: "Focus window",
+  click: "Click",
+  toggle: "Toggle",
+  invoke: "Invoke",
+  type: "Type",
+  set_value: "Set value",
+  key: "Press keys",
+  scroll: "Scroll",
+  launch: "Launch app",
+  wait: "Wait",
+  done: "Done",
+  ask: "Ask",
+  refuse: "Refuse",
+};
+
+/** Typed desktop control: request box, live steps, Stop, and the one pending
+ *  desktop approval. Hidden entirely when the backend has no worker. */
+export function DesktopControlPanel() {
+  const [status, setStatus] = useState<DesktopControlStatus | null>(null);
+  const [available, setAvailable] = useState<boolean | null>(null);
+  const [goal, setGoal] = useState("");
+  const [busyStarting, setBusyStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [runId, setRunId] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await api.desktopControlStatus();
+      setStatus(next);
+      setAvailable(true);
+      setError(null);
+    } catch {
+      setAvailable(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const busy = status?.busy ?? false;
+  const run = status?.last ?? null;
+  const pending = status?.pending_approval ?? null;
+  const active = busy || run?.status === "running" || run?.status === "awaiting_approval";
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => void refresh(), 1200);
+    return () => window.clearInterval(timer);
+  }, [active, refresh]);
+
+  useEffect(() => {
+    if (run && !runId) setRunId(run.run_id);
+  }, [run, runId]);
+
+  const start = async () => {
+    const text = goal.trim();
+    if (!text || busyStarting) return;
+    setBusyStarting(true);
+    setError(null);
+    try {
+      const started = await api.desktopControlRun(text);
+      setRunId(started.run_id);
+      setGoal("");
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusyStarting(false);
+    }
+  };
+
+  const stop = async () => {
+    try {
+      await api.desktopControlStop();
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
+  const decide = async (approvalId: string, decision: "approve" | "reject") => {
+    try {
+      await api.desktopControlApproval(approvalId, decision);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
+  if (available === false) return null;
+
+  return (
+    <section className="desktop-control" aria-label="Desktop control">
+      <div className="desktop-control-head">
+        <Monitor size={15} aria-hidden="true" />
+        <h2>Desktop control</h2>
+        <span className="desktop-control-mode">local model · your permission rules apply</span>
+      </div>
+      <form
+        className="desktop-control-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void start();
+        }}
+      >
+        <input
+          type="text"
+          value={goal}
+          onChange={(event) => setGoal(event.target.value)}
+          placeholder='e.g. "Open Notepad, write a shopping list and save it"'
+          aria-label="Typed desktop task"
+          disabled={busy}
+        />
+        {busy ? (
+          <button type="button" className="btn btn-sm" onClick={() => void stop()}>
+            <Square size={12} aria-hidden="true" /> Stop
+          </button>
+        ) : (
+          <button type="submit" className="btn btn-primary btn-sm" disabled={!goal.trim() || busyStarting}>
+            Run
+          </button>
+        )}
+      </form>
+      {error ? (
+        <p className="desktop-control-error" role="alert">{error}</p>
+      ) : null}
+      {pending ? (
+        <div className="approval" role="alert">
+          <h3><ShieldQuestion size={14} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />Desktop action needs approval</h3>
+          <dl className="approval-facts">
+            <dt>Action</dt><dd className="mono-sm">{pending.action}</dd>
+            <dt>Window</dt><dd className="mono-sm">{pending.window || "—"}</dd>
+            <dt>Control</dt><dd className="mono-sm">{pending.control || "—"}</dd>
+            <dt>Risk</dt><dd>{pending.risk}</dd>
+          </dl>
+          {pending.detail ? <p className="approval-note mono-sm">{pending.detail}</p> : null}
+          <div className="approval-actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void decide(pending.approval_id, "approve")}>
+              <Check size={12} aria-hidden="true" /> Approve and run
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => void decide(pending.approval_id, "reject")}>
+              <X size={12} aria-hidden="true" /> Reject
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {run && run.steps.length ? (
+        <ol className="desktop-steps">
+          {run.steps.map((step, index) => (
+            <li className={`desktop-step desktop-step-${step.status}`} key={`${step.step}-${index}`}>
+              <span className="desktop-step-verb">{STEP_VERB[step.parsed_action] ?? (step.parsed_action || "Step")}</span>
+              <span className="desktop-step-status">{step.status}</span>
+              {step.changed ? <span className="desktop-step-flag">verified</span> : null}
+              {step.detail ? <span className="desktop-step-detail mono-sm">{step.detail}</span> : null}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {run && !busy && run.message ? (
+        <p className="desktop-control-result">{run.message}</p>
+      ) : null}
+    </section>
+  );
+}
 
 function BriefBlock({ brief }: { brief: Brief }) {
   const parts = brief.parts ?? [];
@@ -457,6 +624,7 @@ export function ChatView() {
       </div>
 
       <ApprovalPin approvals={pendingApprovals} />
+      <DesktopControlPanel />
       <Composer models={visibleModels} activeModel={models.data?.active_model ?? ""} />
 
       {streamingElsewhere ? (

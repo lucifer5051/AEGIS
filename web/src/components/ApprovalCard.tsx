@@ -40,6 +40,18 @@ export function ApprovalCard({ approval, onDecided, rejectionNote, showTask = fa
   const argEntries = Object.entries(args);
   const reversible = approval.reversible === true;
   const hasDetails = approval.details_available !== false;
+  // Desktop control actions carry the exact window and control they touch.
+  const command = (args.command ?? null) as Record<string, unknown> | null;
+  const target = (command?.target ?? null) as Record<string, unknown> | null;
+  const desktopWindow = typeof target?.title === "string" ? target.title : null;
+  const desktopControl =
+    typeof target?.name === "string" && target.name
+      ? target.name
+      : typeof target?.automation_id === "string" && target.automation_id
+        ? `automation_id ${target.automation_id}`
+        : typeof target?.control_index === "number"
+          ? `control #${target.control_index}`
+          : null;
 
   return (
     <div className="approval" data-available={hasDetails ? "true" : "false"}>
@@ -55,6 +67,18 @@ export function ApprovalCard({ approval, onDecided, rejectionNote, showTask = fa
         <dd className="mono-sm">{approval.target || approval.target_resource || "—"}</dd>
         <dt>Risk</dt>
         <dd>{approval.risk_level || "unknown"}</dd>
+        {desktopWindow ? (
+          <>
+            <dt>Window</dt>
+            <dd className="mono-sm">{desktopWindow}</dd>
+          </>
+        ) : null}
+        {desktopControl ? (
+          <>
+            <dt>Control</dt>
+            <dd className="mono-sm">{desktopControl}</dd>
+          </>
+        ) : null}
         {showTask && approval.task_id ? (
           <>
             <dt>Task</dt>

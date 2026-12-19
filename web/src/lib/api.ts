@@ -375,7 +375,55 @@ export const api = {
   cancelTask: (id: string) => request<Record<string, unknown>>(`/api/task/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   cancelChat: (sessionId: string) =>
     request<{ status: string }>(`/api/chat/${encodeURIComponent(sessionId)}/cancel`, { method: "POST" }),
+  desktopControlStatus: () => request<DesktopControlStatus>("/api/desktop-control/status"),
+  desktopControlRun: (goal: string) =>
+    request<{ run_id: string; status: string }>("/api/desktop-control/run", {
+      method: "POST",
+      body: JSON.stringify({ goal }),
+    }),
+  desktopControlStop: () =>
+    request<{ stopped: boolean }>("/api/desktop-control/stop", { method: "POST" }),
+  desktopControlRunStatus: (runId: string) =>
+    request<DesktopControlRun>(`/api/desktop-control/run/${encodeURIComponent(runId)}`),
+  desktopControlApproval: (approvalId: string, decision: "approve" | "reject") =>
+    request<{ decision: string; resumed: boolean }>("/api/desktop-control/approval", {
+      method: "POST",
+      body: JSON.stringify({ approval_id: approvalId, decision }),
+    }),
 };
+
+export interface DesktopControlStep {
+  step: number;
+  proposed: string;
+  parsed_action: string;
+  status: string;
+  detail: string;
+  latency_s?: number;
+  verified?: boolean;
+  changed?: boolean;
+}
+
+export interface DesktopControlRun {
+  run_id: string;
+  goal: string;
+  status: string;
+  message: string;
+  steps: DesktopControlStep[];
+}
+
+export interface DesktopControlStatus {
+  busy: boolean;
+  pending_approval: {
+    run_id: string;
+    approval_id: string;
+    action: string;
+    window: string;
+    control: string;
+    risk: string;
+    detail: string;
+  } | null;
+  last: DesktopControlRun | null;
+}
 
 /* --------------------------------------------------------------- streaming -- */
 

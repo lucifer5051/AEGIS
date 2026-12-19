@@ -118,6 +118,17 @@ export function Permissions() {
       {payload.levels.map((level) => (
         <LevelCard key={level.level} level={level} current={payload.current.level} busy={busy} onChoose={choose} />
       ))}
+      <div className="settings-row" aria-label="Desktop control permissions">
+        <div>
+          <strong>Desktop control</strong>
+          <p className="settings-hint">
+            Typed computer tasks run one action at a time through the current level above. Actions that
+            delete, send, pay or run code always ask first or are refused, password fields are never read
+            or filled, and browsers always mean BrowserOS neo.
+          </p>
+        </div>
+        <span className="badge">{payload.current.name}</span>
+      </div>
     </div>
   );
 }
