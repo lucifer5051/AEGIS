@@ -354,8 +354,8 @@ class Supervisor:
             return None
 
     def _begin_goal_scope(self) -> None:
-        """Reset per-goal desktop scopes and small-model loop guard."""
-        self._loop_guard = LoopGuard(max_steps=12)
+        """Reset per-goal desktop scopes and small-model loop guards."""
+        self._task_loop_guards: Dict[str, LoopGuard] = {}
         hook = getattr(self, "on_goal_start", None)
         if hook is None:
             return
@@ -1126,13 +1126,17 @@ class Supervisor:
                     )
                 approval_request_id = pending_cp.get("approval_request_id")
 
-            # Loop guard: stop repeated/reworded identical calls & max steps
+            # Loop guard: per-task scope so separate tasks never collide
             # (skip when resuming an explicitly approved checkpoint).
             if pending_cp is None:
-                guard = getattr(self, "_loop_guard", None)
+                guards = getattr(self, "_task_loop_guards", None)
+                if guards is None:
+                    guards = {}
+                    self._task_loop_guards = guards
+                guard = guards.get(task.task_id)
                 if guard is None:
                     guard = LoopGuard(max_steps=12)
-                    self._loop_guard = guard
+                    guards[task.task_id] = guard
                 allowed, guard_reason = guard.check_and_record(
                     running_step.tool_name, running_step.arguments or {}
                 )
