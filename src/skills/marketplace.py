@@ -14,9 +14,11 @@ import os
 import sqlite3
 from typing import Any, Dict, List, Optional
 
+from src.storage.paths import get_default_data_dir
+
 logger = logging.getLogger(__name__)
 
-DB_PATH = r"C:\Users\digvi\.aegis\sage.db"
+DB_PATH = str(get_default_data_dir() / "sage.db")
 
 BUILTIN_SKILLS: List[Dict[str, Any]] = [
     {
