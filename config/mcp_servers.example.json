@@ -5,7 +5,7 @@
       "command": "python",
       "args": ["examples/mcp_demo_server/server.py"],
       "env_allow": ["SAGE_DEMO_NOTES_DIR"],
-      "enabled": true,
+      "enabled": false,
       "tools_allow": ["notes_list", "notes_read", "clock_now", "calc", "notes_add"],
       "tools_deny": [],
       "risk_overrides": {

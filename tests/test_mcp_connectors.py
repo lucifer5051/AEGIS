@@ -11,6 +11,30 @@ from src.tools.broker import ToolBroker
 from src.trust.capability import ActionRisk
 
 
+def test_example_config_disables_all_servers_and_anchors_demo_script() -> None:
+    root = Path(__file__).resolve().parent.parent
+    cfg_path = root / "config" / "mcp_servers.example.json"
+    reg = MCPRegistry.load(
+        example_path=cfg_path,
+        user_path=root / "nonexistent_user_mcp.json",
+        project_root=root,
+    )
+    all_servers = reg.list_servers()
+    assert all_servers
+    assert all(s.enabled is False for s in all_servers), [s.name for s in all_servers if s.enabled]
+    assert reg.list_servers(enabled_only=True) == []
+
+    demo = reg.get("demo")
+    assert demo is not None
+    expected_script = str((root / "examples" / "mcp_demo_server" / "server.py").resolve())
+    assert demo.args[0] == expected_script
+    assert Path(demo.args[0]).is_absolute()
+
+    fs = reg.get("filesystem")
+    assert fs is not None
+    assert Path(fs.args[-1]).resolve() == root.resolve()
+
+
 def test_example_config_disables_external_connectors_and_excludes_archived() -> None:
     root = Path(__file__).resolve().parent.parent
     cfg_path = root / "config" / "mcp_servers.example.json"

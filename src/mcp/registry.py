@@ -130,7 +130,7 @@ class MCPRegistry:
                     if ".." in candidate.parts:
                         raise MCPConfigError(f"Relative MCP argument path cannot contain '..': {arg!r}")
                     resolved = (root / candidate).resolve()
-                    if resolved.exists() and resolved.is_file():
+                    if resolved.exists():
                         args[idx] = str(resolved)
                 if args != list(sc.args):
                     sc = sc.model_copy(update={"args": args})
