@@ -1341,11 +1341,64 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             payload.update(extra)
         emit("done", payload)
 
+    _DAILY_BRIEF_RE = re.compile(
+        r"\b(what needs me today|daily brief(?:ing)?|morning brief|today'?s brief)\b",
+        re.IGNORECASE,
+    )
+
+    def _collect_daily_brief() -> Dict[str, Any]:
+        from pathlib import Path
+        from src.manager.briefing import build_daily_brief
+
+        downloads_dir = Path.home() / "Downloads"
+        recent_downloads: Optional[List[str]] = None
+        if downloads_dir.exists() and downloads_dir.is_dir():
+            try:
+                files = sorted(
+                    (p for p in downloads_dir.iterdir() if p.is_file()),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                recent_downloads = [p.name for p in files[:8]]
+            except OSError:
+                recent_downloads = None
+        brief = build_daily_brief(
+            unread_mail=None,
+            events_today=None,
+            recent_downloads=recent_downloads,
+        )
+        data = brief.model_dump()
+        data["markdown"] = brief.render_markdown()
+        return data
+
+    @router.get("/api/brief/daily")
+    def get_daily_brief(request: Request):
+        check_token(request)
+        return _collect_daily_brief()
+
     @router.post("/api/chat/stream")
     async def chat_stream(body: ChatBody, request: Request):
         check_token(request)
         reg, session, text = _prepare_chat(body)
         session_id = session.session_id
+
+        if _DAILY_BRIEF_RE.search(text or ""):
+            brief_data = await asyncio.to_thread(_collect_daily_brief)
+            md = brief_data["markdown"]
+
+            async def _brief_stream():
+                yield _sse("token", {"text": md})
+                yield _sse(
+                    "done",
+                    {
+                        "session_id": session_id,
+                        "intent": "daily_brief",
+                        "ok": True,
+                        "brief": brief_data,
+                    },
+                )
+
+            return StreamingResponse(_brief_stream(), media_type="text/event-stream")
 
         # A play request is searched once, here, with yt-dlp (search only), and
         # becomes a single "open this watch URL" action. It never becomes a
