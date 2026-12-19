@@ -4,7 +4,7 @@
 **Status**: ACTIVE / FOUNDATIONAL SPECIFICATION  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: Low-Overhead Pipeline Latency Instrumentation, Event Schemas, and Percentile Tracking  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

@@ -23,7 +23,7 @@ The recommended architecture is a **Hybrid Dual-Engine Model**:
 
 ## 2. Current SAGE Architecture Audit
 
-Every proposed integration point was verified directly against the local SAGE repository (`C:\Users\digvi\OneDrive\Desktop\project\aeigs`).
+Every proposed integration point was verified directly against the local SAGE repository (`%USERPROFILE%\OneDrive\Desktop\project\aeigs`).
 
 | Subsystem Component | Exact Source File | Callable Class / Interface | Verified Invariants & Integration Points |
 | :--- | :--- | :--- | :--- |

@@ -4,7 +4,7 @@
 **Status**: IMPLEMENTED  
 **Date**: 2026-09-20  
 **Scope**: First AEGIS Domain Schema Layer — EKM/Memory, Projects, Conversations  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 **Implemented In**: Migrations 0002, 0003  
 
 ---

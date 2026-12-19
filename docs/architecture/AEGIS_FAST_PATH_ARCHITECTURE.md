@@ -4,7 +4,7 @@
 **Status**: ACTIVE / ARCHITECTURAL EXTENSION  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: Low-Latency Execution Routing, Fast Decision Engine Abstraction, and Escalation Rules  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

@@ -6,7 +6,7 @@
 **Status**: APPROVED / ACTIVE ARCHITECTURAL AMENDMENT  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: Formal Performance Extension to Frozen Technical Foundation  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

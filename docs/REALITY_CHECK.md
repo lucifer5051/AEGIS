@@ -351,7 +351,7 @@ Implemented in `src/desktop/policy.py`, `src/desktop/broker_integration.py`, `sr
 
 ### Part D: Demo Readiness Inventory (Read-Only)
 
-- **Start commands:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe sage_desktop.py` (native PySide6 UI; note `Launch_SAGE.bat` has stale path `aeigs`) or `python sage_ui.py` (FastAPI dashboard).
+- **Start commands:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe sage_desktop.py` (native PySide6 UI; note `Launch_SAGE.bat` has stale path `aeigs`) or `python sage_ui.py` (FastAPI dashboard).
 - **NL task submission:** Yes (`SageDesktopService.send_message` -> `FridayConversationHandler`, except when `model_override` is explicitly selected, which bypasses `Supervisor`/tools).
 - **Step progress:** Partial (`ActivityWidget` + `EventBus` show tool/step/approval events, but `src/ui/bridge.py` does not subscribe to `Supervisor._notifications` `step_progress`).
 - **Approvals & previews:** Yes for display + `ApprovalStore` approve/reject (`ApprovalWidget` + `GET /api/approvals`), **Gap:** `SageDesktopService.approve_request` does not call `Supervisor.approve_step` + `resume_task`.

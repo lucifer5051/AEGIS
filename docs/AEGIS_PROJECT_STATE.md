@@ -50,7 +50,7 @@ Security / Permissions (Deterministic Trust Core Boundary)
 
 | Location | Path | Purpose | Notes |
 |---|---|---|---|
-| **Canonical Development Repository** | C:\Users\digvi\OneDrive\Desktop\project\aeigs | Git source repository (OneDrive synced) | Only canonical development path from Prompt 003A onward |
+| **Canonical Development Repository** | %USERPROFILE%\OneDrive\Desktop\project\aeigs | Git source repository (OneDrive synced) | Only canonical development path from Prompt 003A onward |
 | **Recovery / Bootstrap Copy** | C:\AEGIS | Preserved intact -- strictly untouched recovery copy | Do NOT modify |
 | **AEGIS Runtime Home** | %USERPROFILE%\.aegis\ | Runtime data root (outside OneDrive) | Confirmed present |
 | **Virtual Environment** | %USERPROFILE%\.aegis\venv | Isolated Python 3.12 venv | Confirmed present (True) |
@@ -197,7 +197,7 @@ src/storage/paths.py::validate_database_path().
 Key source, test, schema, specification and configuration directories/files:
 
 ```
-C:\Users\digvi\OneDrive\Desktop\project\aeigs\  <- Canonical repo root
+%USERPROFILE%\OneDrive\Desktop\project\aeigs\  <- Canonical repo root
 
 src/
   config/            IMPLEMENTED: 5-tier config loader, 13-domain Pydantic schemas
@@ -426,8 +426,8 @@ pyproject.toml       Build, pytest, ruff, mypy config
 | Item | Value |
 |---|---|
 | Python version | 3.12.10 (MSC v.1943 64-bit AMD64) |
-| Host interpreter | C:\Users\digvi\AppData\Local\Programs\Python\Python312\python.exe |
-| Virtual environment path | C:\Users\digvi\.aegis\venv |
+| Host interpreter | %USERPROFILE%\AppData\Local\Programs\Python\Python312\python.exe |
+| Virtual environment path | %USERPROFILE%\.aegis\venv |
 | Virtual environment status | PRESENT on host |
 | Running in venv during Prompt 016? | YES -- all test, lint, format, typecheck, and runtime operations executed via venv |
 
@@ -489,7 +489,7 @@ joint attention model.
 ```
 ALLOWED:    %USERPROFILE%\.aegis\models\fast-decision\von\<version>\
 FORBIDDEN:  C:\AEGIS\
-FORBIDDEN:  C:\Users\digvi\OneDrive\
+FORBIDDEN:  %USERPROFILE%\OneDrive\
 FORBIDDEN:  <any path inside Git repo>
 ```
 
@@ -673,7 +673,7 @@ These invariants MUST NEVER be violated by any future implementation prompt:
 
 | Decision | Value / Rationale | Source |
 |---|---|---|
-| Canonical repo location | C:\Users\digvi\OneDrive\Desktop\project\aeigs (OneDrive for source backup) | Prompt 003A; AEGIS_FOUNDATION_MANIFEST.md S1 |
+| Canonical repo location | %USERPROFILE%\OneDrive\Desktop\project\aeigs (OneDrive for source backup) | Prompt 003A; AEGIS_FOUNDATION_MANIFEST.md S1 |
 | Recovery copy | C:\AEGIS -- strictly preserved, never modified | Prompt 003A |
 | Python version | 3.12.x -- requires-python = ">=3.12, <3.13" | pyproject.toml |
 | Venv location | %USERPROFILE%\.aegis\venv (outside OneDrive to prevent sync lock) | AEGIS_DEVELOPMENT_ENVIRONMENT_SPECIFICATION.md S2 |
@@ -2342,20 +2342,20 @@ All transaction entry points, intervening writes, batch executions, cursor opera
 
 ## 1. Source Files & Implementation Scope Inspected
 
-- [src/storage/database.py](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/storage/database.py):
+- [src/storage/database.py](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/storage/database.py):
   - `_is_begin_statement()`, `_is_transaction_end_statement()`, `is_safe_read_statement()`, `_is_write_statement()`.
   - Subclasses `CoordinatedCursor`, `CoordinatedConnection`, `CoordinatedSQLCipherCursor`, and `CoordinatedSQLCipherConnection`.
   - Enforcement paths for `execute()`, `executemany()`, `executescript()`, `commit()`, `rollback()`, and `close()`.
   - Transaction-lifetime shared lock registration, inheritance, and release via `ConnectionCoordinator`.
   - `DatabaseAccessLock` implementation on Windows (`kernel32.LockFileEx` / `UnlockFileEx` on `<db>.access.lock`) and POSIX (`fcntl.flock`).
   - Stale connection invalidation on drain completion.
-- [src/security/database_key_rotation.py](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/security/database_key_rotation.py):
+- [src/security/database_key_rotation.py](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/security/database_key_rotation.py):
   - Exclusive access lock lifecycle in `rotate_database_key()` (`DatabaseAccessLock.acquire_exclusive()`).
   - Integration between `ExclusiveDatabaseLock` (directory/staging guard), `ConnectionCoordinator.drain()` (handle tracking & backoff), and `DatabaseAccessLock` (kernel-enforced reader/writer byte lock).
   - Pre-swap WAL truncation, parity verification, and Step 9 atomic replacement (`os.replace`) fail-closed abort guards.
-- [src/storage/__init__.py](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/storage/__init__.py):
+- [src/storage/__init__.py](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/storage/__init__.py):
   - Public export of `DatabaseAccessLock`.
-- [tests/test_database_encryption.py](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/tests/test_database_encryption.py):
+- [tests/test_database_encryption.py](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/tests/test_database_encryption.py):
   - Implementation, synchronization, and assertion structure of adversarial regression Tests 65 through 72.
 
 ---
@@ -2424,7 +2424,7 @@ The full test suite reported 4 failing test cases. Each failure was independentl
 
 | Failing Test | Exception Type & Message | Failure Root Cause & Classification |
 |---|---|---|
-| `tests/test_environment_validation.py::test_02_running_in_isolated_virtual_environment` | `AssertionError: Execution is not running inside a virtual environment` | **Environmental**. The test asserts `sys.prefix != sys.base_prefix` and expects a `.aegis/venv` container. The execution environment executes via system Python (`C:\Users\digvi\AppData\Local\Programs\Python\Python312\python.exe`). Unrelated to database rotation or security changes. |
+| `tests/test_environment_validation.py::test_02_running_in_isolated_virtual_environment` | `AssertionError: Execution is not running inside a virtual environment` | **Environmental**. The test asserts `sys.prefix != sys.base_prefix` and expects a `.aegis/venv` container. The execution environment executes via system Python (`%USERPROFILE%\AppData\Local\Programs\Python\Python312\python.exe`). Unrelated to database rotation or security changes. |
 | `tests/test_local_reasoning.py::test_09_offline_smoke_test_reasoning_cycle` | `ReasoningExecutionError: llama-cpp-python is not installed in the environment: No module named 'llama_cpp'` | **Missing Optional Dependency**. The local reasoning provider attempts to import `llama_cpp`, an optional heavy C++ native dependency that is not installed in the system environment. Unrelated to database rotation. |
 | `tests/test_local_reasoning.py::test_10_system_prompt_reasoning_conditioning` | `ReasoningExecutionError: llama-cpp-python is not installed in the environment: No module named 'llama_cpp'` | **Missing Optional Dependency**. Same as test 09. |
 | `tests/test_local_reasoning.py::test_11_qualification_profiling_and_persistence` | `ReasoningExecutionError: llama-cpp-python is not installed in the environment: No module named 'llama_cpp'` | **Missing Optional Dependency**. Same as test 09. |
@@ -2545,30 +2545,30 @@ All criteria for closure are fulfilled:
 
 **Date**: 2026-10-27  
 **Objective**: Final test-environment verification pass using the canonical AEGIS virtual environment.  
-**Target Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
-**Target Interpreter**: `C:\Users\digvi\.aegis\venv\Scripts\python.exe`
+**Target Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
+**Target Interpreter**: `%USERPROFILE%\.aegis\venv\Scripts\python.exe`
 
 ---
 
 ## 1. Environment & Interpreter Verification
 
-- **Executable**: `C:\Users\digvi\.aegis\venv\Scripts\python.exe`
-- **sys.prefix**: `C:\Users\digvi\.aegis\venv`
-- **sys.base_prefix**: `C:\Users\digvi\AppData\Local\Programs\Python\Python312`
+- **Executable**: `%USERPROFILE%\.aegis\venv\Scripts\python.exe`
+- **sys.prefix**: `%USERPROFILE%\.aegis\venv`
+- **sys.base_prefix**: `%USERPROFILE%\AppData\Local\Programs\Python\Python312`
 - **Virtualenv Isolation**: Verified (`sys.prefix != sys.base_prefix`).
-- **Optional Dependencies (`llama_cpp`)**: Verified installed at `C:\Users\digvi\.aegis\venv\Lib\site-packages\llama_cpp\__init__.py`.
+- **Optional Dependencies (`llama_cpp`)**: Verified installed at `%USERPROFILE%\.aegis\venv\Lib\site-packages\llama_cpp\__init__.py`.
 
 ---
 
 ## 2. Test Execution & Results
 
 ### 2.1 Database Encryption Test Suite
-- **Command**: `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`
+- **Command**: `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`
 - **Exit Code**: `0`
 - **Result**: `72 passed in 29.79s` (100% passing across all 72 tests).
 
 ### 2.2 Complete Repository Test Suite
-- **Command**: `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest -q`
+- **Command**: `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest -q`
 - **Exit Code**: `0`
 - **Result**: `757 passed in 119.03s (0:01:59)` (100% passing across all 757 tests).
 
@@ -2589,7 +2589,7 @@ In previous prompts using the system Python interpreter, 4 tests failed:
 
 ## 3. Test 71 Verification Confirmation
 
-Confirmed that [Test 71](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/tests/test_database_encryption.py#L3565-L3610) (`test_71_stale_connection_after_successful_rotation`):
+Confirmed that [Test 71](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/tests/test_database_encryption.py#L3565-L3610) (`test_71_stale_connection_after_successful_rotation`):
 1. **Specific Exceptions**: Catches only `(sqlcipher_dbapi2.ProgrammingError, sqlite3.ProgrammingError, DatabaseDrainingError, DatabaseConnectionError)`.
 2. **Error Message Verification**: Enforces that the exception text specifically indicates `"closed"` or `"drain"`.
 3. **Data Integrity**: Validates that active database records match `[(1, "initial")]` post-rotation with zero stale write leakage.
@@ -2619,7 +2619,7 @@ The database access lock protocol, transaction-lifetime shared locks, mutual exc
 |---|---|
 | `git status` | 5 modified unstaged files (Prompts 048–059 work); 0 untracked |
 | Latest commit | `ea0168a feat(security,storage): database rotation concurrency hardening (Prompt 047)` |
-| Python executable | `C:\Users\digvi\.aegis\venv\Scripts\python.exe` (sys.prefix = `C:\Users\digvi\.aegis\venv`) |
+| Python executable | `%USERPROFILE%\.aegis\venv\Scripts\python.exe` (sys.prefix = `%USERPROFILE%\.aegis\venv`) |
 | Database encryption suite | **72/72 passed, 28.53 s, exit 0** |
 | Full repository suite | **757/757 passed, 105.18 s, exit 0** |
 
@@ -2734,7 +2734,7 @@ CLI (src/cli.py:181)
 - The spec (`AEGIS_FAST_DECISION_ENGINE.md`) correctly documents the advisory-only invariant, but the downstream consumer that would act on this signal does not exist.
 
 #### Layer E – Model Selection
-- Only one provider exists: `LlamaCppReasoningProvider` (Qwen 3.5B Q4KM, 2.74 GB, verified present at `C:\Users\digvi\.aegis\models\local-llm\qwen35\qwen35-4b-q4km.gguf`).
+- Only one provider exists: `LlamaCppReasoningProvider` (Qwen 3.5B Q4KM, 2.74 GB, verified present at `%USERPROFILE%\.aegis\models\local-llm\qwen35\qwen35-4b-q4km.gguf`).
 - No cloud providers (OpenAI, Anthropic, Gemini, Groq) are implemented.
 - `model_policy/` module exists and is tested (`test_model_policy.py`, 21 tests passing). Policy infrastructure is present for future multi-model routing.
 - **Status:** Single-model, single-provider. Policy infrastructure is scaffolded but unused.
@@ -3026,7 +3026,7 @@ Added 	ests/test_replanning.py with 9 integration tests:
 - 	est_state_continuity_and_checkpoints: **PASSED** (Test I: durable checkpoints PLAN_FORMULATED, REPLAN_TRIGGERED, REPLAN_COMMITTED, PRE_EXECUTION, POST_EXECUTION and step states persist in SQLite)
 
 **Test suite command:**
-C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_replanning.py -v
+%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_replanning.py -v
 **Result:** 9 passed in 2.09s (Exit Code: 0)
 
 ---
@@ -3034,11 +3034,11 @@ C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_replanning.py
 ## 6. Regression and Full-Suite Verification
 
 1. **Database Encryption Suite:**
-   C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q
+   %USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q
    **Result:** 72 passed in 28.43s (Exit Code: 0)
 
 2. **Complete Repository Test Suite:**
-   C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest -q
+   %USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest -q
    **Result:** 766 passed in 121.29s (Exit Code: 0)
    (Baseline was 757 passed; +9 new replanning integration tests = 766 passed, 0 failures, 0 errors).
 
@@ -3112,7 +3112,7 @@ Created comprehensive test suite `tests/test_gateway_trustcore.py` verifying tes
 2. Gateway + Replanning + Encryption regression:
    - `pytest tests/test_remote_gateway.py tests/test_replanning.py tests/test_database_encryption.py`: **109 passed in 34.23s**
 3. Full repository test suite:
-   - `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest -q`: **776 passed in 107.35s (Exit Code: 0)**
+   - `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest -q`: **776 passed in 107.35s (Exit Code: 0)**
    - (Baseline: 766 passed; +10 new TrustCore gateway tests = 776 passed, 0 failures, 0 errors).
 
 ---
@@ -3226,15 +3226,15 @@ Suite: `tests/test_fast_decision_routing.py`
 - **Test H (`test_case_h_decision_and_replanning_cooperate`):** Replan triggers revised decision query on observation, preserves completed step records, and drives to goal completion. **PASSED**
 - **Test I (`test_case_i_decision_observable_runtime_consequences`):** Observes strategy, interface invocation, output artifacts, and task metadata persistence in `StateStore`. **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_fast_decision_routing.py -v`
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_fast_decision_routing.py -v`
 **Result:** 9 passed in 3.79s (Exit Code: 0)
 
 ### 7. Regression & Full Suite Verification
 1. **Database Encryption Suite:**
-   `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`
+   `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`
    **Result:** 72 passed in 33.15s (Exit Code: 0)
 2. **Complete Repository Test Suite:**
-   `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest -q`
+   `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest -q`
    **Result:** 785 passed in 159.44s (Exit Code: 0)
    *(Baseline was 776 passed; +9 new fast decision routing tests = 785 passed, 0 failures, 0 errors)*.
 
@@ -3318,7 +3318,7 @@ Suite: `tests/test_context_budgeting.py` (12 tests)
 - `test_11_assembler_compact_context_method`: **PASSED**
 - `test_12_supervisor_replanning_uses_bounded_context`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_context_budgeting.py -v`
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_context_budgeting.py -v`
 **Result:** 12 passed in 1.84s (Exit Code: 0)
 
 ### 6. Regression & Full Suite Verification
@@ -3326,10 +3326,10 @@ Suite: `tests/test_context_budgeting.py` (12 tests)
    `pytest tests/test_context_budgeting.py tests/test_fast_decision_routing.py tests/test_replanning.py tests/test_ekm_memory_runtime.py tests/test_lesson_retrieval_context.py -q`
    **Result:** 68 passed in 7.98s (Exit Code: 0)
 2. **Database Encryption Suite:**
-   `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`
+   `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`
    **Result:** 72 passed in 25.89s (Exit Code: 0)
 3. **Full Repository Test Suite:**
-   `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest -q`
+   `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest -q`
    **Result:** 797 passed in 181.24s (Exit Code: 0)
    *(Baseline was 785 passed; +12 new context budgeting integration tests = 797 passed, 0 failures, 0 errors)*.
 
@@ -3426,7 +3426,7 @@ The following Prompt 060 findings remain open for subsequent scheduled prompts:
 - `test_11_context_budget_compliance_with_lessons`: **PASSED**
 - `test_12_lessons_never_override_trustcore_authorizations`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_experience_feedback_loop.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_experience_feedback_loop.py -v`  
 **Result:** 12 passed in 1.86s (Exit Code: 0)
 
 ### Related Regression Suites
@@ -3434,11 +3434,11 @@ The following Prompt 060 findings remain open for subsequent scheduled prompts:
 **Result:** 140 passed in 32.80s (Exit Code: 0)
 
 ### Database Encryption Test Suite
-`C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`  
+`%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_database_encryption.py -q`  
 **Result:** 72 passed (Exit Code: 0)
 
 ### Full Repository Regression Test Suite
-`C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest -q`  
+`%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest -q`  
 **Result:** 809 passed in 203.40s (Exit Code: 0)  
 *(Baseline: 797 passed; +12 new experience feedback loop tests = 809 passed, 0 failures, 0 errors)*
 
@@ -3530,7 +3530,7 @@ As an autonomous AI agent, SAGE must never silently present a generic fallback a
 - `test_12_experience_feedback_records_appropriate_degradation_events`: **PASSED**
 - `test_13_existing_task_execution_behavior_remains_compatible`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_task_synthesizer_degradation.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_task_synthesizer_degradation.py -v`  
 **Result:** 13 passed in 1.08s (Exit Code: 0)
 
 ### Related Regression Suites
@@ -3639,7 +3639,7 @@ The final remaining Prompt 060 audit finding open for subsequent prompts:
 - `TestSupervisorSubtaskIntegration::test_supervisor_create_subtask`: **PASSED**
 - `TestSupervisorSubtaskIntegration::test_supervisor_execute_skill_creates_hierarchical_checkpoints`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_checkpoint_hierarchy.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_checkpoint_hierarchy.py -v`  
 **Result:** 23 passed in 2.57s (Exit Code: 0)
 
 ### Full Regression Test Suite
@@ -3749,7 +3749,7 @@ Prompt 068 implemented the foundational **SAGE Unified Memory Engine** to provid
 - `TestUnifiedMemorySupervisorIntegration::test_experience_service_records_to_unified_memory`: **PASSED**
 - `TestUnifiedMemorySupervisorIntegration::test_context_assembler_augments_from_unified_memory`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_unified_memory_engine.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_unified_memory_engine.py -v`  
 **Result:** 21 passed in 0.65s (Exit Code: 0)
 
 ### Targeted Integration Suites:
@@ -3837,7 +3837,7 @@ Prompt 069 establishes the unified Configuration and Policy System for SAGE, pro
 - `TestPolicyPersistenceAndRollback::test_zero_secret_rejection`: **PASSED**
 - `TestSupervisorConfigurationIntegration::test_supervisor_initializes_with_config_manager`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_policy_configuration_system.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_policy_configuration_system.py -v`  
 **Result:** 21 passed in 0.54s (Exit Code: 0)
 
 ### Targeted Integration Suites:
@@ -3926,7 +3926,7 @@ Prompt 070 implements the persistent background worker and scheduling subsystem 
 - `TestUnifiedMemoryIntegration::test_completed_job_records_outcome_to_memory`: **PASSED**
 - `TestZeroSecretEnforcement::test_job_with_secrets_rejected`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_background_worker_scheduler.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_background_worker_scheduler.py -v`  
 **Result:** 19 passed in 3.26s (Exit Code: 0)
 
 ### Targeted Integration Suites:
@@ -4014,7 +4014,7 @@ Prompt 071 establishes the unified Model Gateway for SAGE, delivering a producti
 - `TestSupervisorAndPlannerIntegration::test_supervisor_executes_goal_using_model_gateway`: **PASSED**
 - `TestSupervisorAndPlannerIntegration::test_task_synthesizer_with_gateway_reasoning_provider`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_model_gateway.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_model_gateway.py -v`  
 **Result:** 18 passed in 7.15s (Exit Code: 0)
 
 ### Targeted Integration Suites:
@@ -4085,7 +4085,7 @@ Total: **94 passed in 45.78s**
 - `test_gateway_poll_and_process_cycle`: **PASSED**
 - `test_permission_denied_for_unauthorized_task_request`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_communication_gateway.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_communication_gateway.py -v`  
 **Result:** 19 passed in 1.39s (Exit Code: 0)
 
 ### Targeted Legacy Gateway Suites:
@@ -4151,7 +4151,7 @@ Total: **58 passed in 10.81s**
 - `test_background_worker_registration_and_concurrency`: **PASSED**
 - `test_disabled_messaging_channels_allow_local_operation`: **PASSED**
 
-**Command:** `C:\Users\digvi\.aegis\venv\Scripts\python.exe -m pytest tests/test_application_runtime.py -v`  
+**Command:** `%USERPROFILE%\.aegis\venv\Scripts\python.exe -m pytest tests/test_application_runtime.py -v`  
 **Result:** 13 passed in 1.76s (Exit Code: 0)
 
 ### Communication Gateway Suite:
@@ -4439,7 +4439,7 @@ Transformed the SAGE user experience into a unified, standalone native Windows d
   - Enhanced `LocalOfflineChatProvider` to detect JSON schema / structured planning requests and return valid execution plans for `StructuredPlanner`.
   - Added synthesis pattern recognition for final user-facing task summaries.
 - **Standalone Application Launcher (`sage_desktop.py`)**:
-  - Direct entry point opening native Windows desktop window via `C:\Users\digvi\.aegis\venv\Scripts\python.exe sage_desktop.py`. Does not require Chrome, browser tabs, or external web servers.
+  - Direct entry point opening native Windows desktop window via `%USERPROFILE%\.aegis\venv\Scripts\python.exe sage_desktop.py`. Does not require Chrome, browser tabs, or external web servers.
 - **Web Dashboard Compatibility**:
   - Updated `src/ui/static/index.html` to align with the unified Friday architecture by removing the separate submit task form and updating the conversation header to "FRIDAY AGENT & CONVERSATION".
 

@@ -4,7 +4,7 @@
 **Status**: ARCHITECTURAL SPECIFICATION ONLY — NOT IMPLEMENTED  
 **Date**: 2026-09-17  
 **Scope**: Canonical Relational Data Model, Second-Brain EKM, Temporal State, Audit, and Storage Lifecycle for AEGIS  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 
@@ -17,11 +17,11 @@ AEGIS adopts **SQLite** (version 3.40+ compatible) as its singular, canonical lo
 * **Zero Configuration Deployment**: SQLite runs embedded in-process, requiring zero external server configuration, zero network listener binding, and zero port contention on Windows.
 
 ### 1.2 Storage Separation & OneDrive Operational Constraint
-The canonical repository is hosted within Microsoft OneDrive at `C:\Users\digvi\OneDrive\Desktop\project\aeigs`. The database architecture explicitly partitions file types to isolate repository source code from active database I/O:
+The canonical repository is hosted within Microsoft OneDrive at `%USERPROFILE%\OneDrive\Desktop\project\aeigs`. The database architecture explicitly partitions file types to isolate repository source code from active database I/O:
 
 | Layer | Path / Classification | Characteristics & OneDrive Handling |
 | :--- | :--- | :--- |
-| **A. Repository Source & Schemas** | `C:\Users\digvi\OneDrive\Desktop\project\aeigs\` | Declarative markdown, JSON schemas, documentation, tools. Safely synchronized by OneDrive. |
+| **A. Repository Source & Schemas** | `%USERPROFILE%\OneDrive\Desktop\project\aeigs\` | Declarative markdown, JSON schemas, documentation, tools. Safely synchronized by OneDrive. |
 | **B. Authoritative Database File** | `data/aegis_authoritative.db` | Primary SQLite relational file. ACID transactions, immutable event logs, authoritative user records. |
 | **C. SQLite Journal / WAL Files** | `data/aegis_authoritative.db-wal`, `*-shm` | Write-Ahead Log. High-frequency random I/O. **Operational Risk**: OneDrive synchronization can conflict with Windows shared-memory file locks (`EPERM` / `file locked`). |
 | **D. Derived & Rebuildable Indexes** | `runtime/indexes/*.vec`, `*.fts` | Secondary FTS5 and vector index files. Rebuildable deterministically from Authoritative DB. |

@@ -4,7 +4,7 @@
 **Status**: ACTIVE / FOUNDATIONAL SPECIFICATION  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: Deterministic, Controlled Hardware Performance Characterization and Profile State Transitions  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

@@ -4,7 +4,7 @@
 **Status**: ARCHITECTURAL SPECIFICATION ONLY — NOT IMPLEMENTED  
 **Date**: 2026-09-17  
 **Scope**: Relational Mapping, Entity Graph Topologies, Cascade Deletion Boundaries, and Data Flow Pathways  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

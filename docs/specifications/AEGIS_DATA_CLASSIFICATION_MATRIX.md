@@ -4,7 +4,7 @@
 **Status**: ARCHITECTURAL SPECIFICATION ONLY — NOT IMPLEMENTED  
 **Date**: 2026-09-17  
 **Scope**: Canonical Data Classification, Backup Eligibility, Deletion Behavior, Rebuildability, and Security Categorization across all AEGIS Domains  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

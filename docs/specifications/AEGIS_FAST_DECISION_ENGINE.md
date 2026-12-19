@@ -4,7 +4,7 @@
 **Status**: APPROVED / ACTIVE SPECIFICATION  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: Provider-Neutral Fast Decision Abstraction, Von Option-Marker Provider, and Local Checkpoint Verification  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

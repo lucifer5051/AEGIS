@@ -47,13 +47,13 @@ While SQLCipher 4.19.0 Community page-level encryption, Windows DPAPI master key
    sqlite_version: 3.53.4
    ```
 3. **Connection Factories:**
-   - [`create_connection()`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/storage/database.py#L98) in `src/storage/database.py`:
+   - [`create_connection()`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/storage/database.py#L98) in `src/storage/database.py`:
      - Line 140: If encryption is required/detected, validates `SQLCIPHER_AVAILABLE`.
      - Line 164: Connects via `sqlcipher3.connect(...)`.
      - Line 169: Sets `conn.row_factory = sqlcipher3.Row`.
      - Line 174-175: Binds raw key via `PRAGMA key = "x'<HEX>'";` immediately before any query.
      - Line 179-184: Executes fail-closed authentication test `SELECT count(*) FROM sqlite_master;`. If authentication fails (wrong key or corrupted header), closes connection and raises `DatabaseConnectionError`.
-   - [`open_database()`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/storage/database.py#L225) in `src/storage/database.py`:
+   - [`open_database()`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/storage/database.py#L225) in `src/storage/database.py`:
      - Wraps `create_connection()` in context manager, propagating encryption parameters and rolling back transactions on unhandled exceptions.
 4. **Binary Page Inspection:**
    - Raw binary inspection of encrypted database files created by `create_connection` or `migrate_database_to_encrypted` confirms that the standard 16-byte header `b"SQLite format 3\x00"` is absent at byte offset 0.
@@ -69,7 +69,7 @@ While SQLCipher 4.19.0 Community page-level encryption, Windows DPAPI master key
 #### Classification: **FAIL** (Plaintext Sensitive Backups Persist on Disk)
 
 #### Verified Facts & Code Path Analysis:
-In [`src/storage/database.py:360-368`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/storage/database.py#L360-L368), `migrate_database_to_encrypted()` performs backup snapshot creation:
+In [`src/storage/database.py:360-368`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/storage/database.py#L360-L368), `migrate_database_to_encrypted()` performs backup snapshot creation:
 ```python
 # 1. Create pre-migration backup snapshot
 b_dir = Path(backup_dir) if backup_dir else src.parent / "backups"
@@ -85,7 +85,7 @@ except Exception as exc:
 1. **Source State at Backup Time:** `src` is the unencrypted plaintext SQLite database.
 2. **Copy Mechanism:** `shutil.copy2(src, backup_path)` performs a raw byte copy of the plaintext database file.
 3. **Encryption State of Backup:** The backup file `{src.stem}_pre_encryption_backup.db` is 100% **PLAINTEXT**.
-4. **Test Confirmation:** In [`tests/test_database_encryption.py:322`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/tests/test_database_encryption.py#L322):
+4. **Test Confirmation:** In [`tests/test_database_encryption.py:322`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/tests/test_database_encryption.py#L322):
    ```python
    assert not is_database_encrypted(backup_file)
    ```
@@ -103,7 +103,7 @@ Whole-database encryption on `aegis.db` is completely bypassed if an attacker or
 ### 3.3 Automatic Migration Safety (Phase D)
 
 #### Verified Facts:
-1. **Trigger Path:** [`src/storage/database.py:473-494`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/storage/database.py#L473-L494) in `initialize_runtime_database()`:
+1. **Trigger Path:** [`src/storage/database.py:473-494`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/storage/database.py#L473-L494) in `initialize_runtime_database()`:
    ```python
    use_encryption = encrypted
    if use_encryption is None:
@@ -123,11 +123,11 @@ Whole-database encryption on `aegis.db` is completely bypassed if an attacker or
 ### 3.4 Key Management & Rotation (Phase E)
 
 #### Verified Facts:
-1. **Key Generation:** [`src/security/database_key.py:66`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/security/database_key.py#L66) generates 256 bits via `AES256GCMCipher.generate_random_key()` (`secrets.token_bytes(32)` via `AESGCM.generate_key`).
+1. **Key Generation:** [`src/security/database_key.py:66`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/security/database_key.py#L66) generates 256 bits via `AES256GCMCipher.generate_random_key()` (`secrets.token_bytes(32)` via `AESGCM.generate_key`).
 2. **DPAPI Protection:** Protected using Windows DPAPI via `WindowsDPAPIKeyProtector.protect(raw_key, optional_entropy=b"aegis:database_master_key:v1")`.
 3. **Key File Location:** `%USERPROFILE%\.aegis\keys\aegis_db.key.enc`.
 4. **Key Rotation Flaw (Finding SEC-038-02):**
-   [`src/security/database_key.py:124-150`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/security/database_key.py#L124-L150):
+   [`src/security/database_key.py:124-150`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/security/database_key.py#L124-L150):
    ```python
    def rotate_key(self, new_key: Optional[bytes] = None) -> Tuple[bytes, bytes]:
        old_key = self.get_key()
@@ -138,7 +138,7 @@ Whole-database encryption on `aegis.db` is completely bypassed if an attacker or
        return old_key, fresh_key
    ```
    `rotate_key()` writes `fresh_key` to `self._key_path` and returns `(old_key, fresh_key)`. **It never re-encrypts the database file using `PRAGMA rekey`**. Calling `rotate_key()` immediately breaks database authentication on next startup.
-5. **Key Destruction:** [`destroy_key()`](file:///c:/Users/digvi/OneDrive/Desktop/project/aeigs/src/security/database_key.py#L152) calls `self._key_path.unlink()`. It removes the file entry from the filesystem, but does not overwrite the disk sectors before unlinking.
+5. **Key Destruction:** [`destroy_key()`](file:///%USERPROFILE%/OneDrive/Desktop/project/aeigs/src/security/database_key.py#L152) calls `self._key_path.unlink()`. It removes the file entry from the filesystem, but does not overwrite the disk sectors before unlinking.
 
 ---
 
@@ -172,7 +172,7 @@ Whole-database encryption on `aegis.db` is completely bypassed if an attacker or
 #### Verified Facts:
 1. **Executed Command in Prompt 037:**
    ```powershell
-   & "C:\Users\digvi\.aegis\venv\Scripts\pytest.exe" tests\ -q --ignore=tests\test_e2e_demonstration.py --ignore=tests\test_agent_loop_e2e.py
+   & "%USERPROFILE%\.aegis\venv\Scripts\pytest.exe" tests\ -q --ignore=tests\test_e2e_demonstration.py --ignore=tests\test_agent_loop_e2e.py
    ```
    - **Output:** Exactly **685 passed** in 52.02s.
 2. **Excluded Test Files:**

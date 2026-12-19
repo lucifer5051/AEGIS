@@ -6,7 +6,7 @@ Eight minutes, in this order. Every command here was run on 2026-12-11 against
 ## Before the owner arrives (2 minutes, do this early)
 
 ```bash
-cd C:\Users\digvi\OneDrive\Desktop\project\AEGIS-main
+cd %USERPROFILE%\OneDrive\Desktop\project\AEGIS-main
 ollama list                      # qwen3.5:4b must be listed and the service running
 python -m src.cli doctor
 python -m src.cli level          # shows the level and the table

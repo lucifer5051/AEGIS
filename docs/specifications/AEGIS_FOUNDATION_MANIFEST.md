@@ -8,15 +8,15 @@
 ---
 
 ## 1. Project Location & Repository Status
-* **Canonical Project Root**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`
+* **Canonical Project Root**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`
 * **Previous Temporary Root**: `C:\AEGIS` (Preserved intact as temporary recovery copy)
 * **Repository Relocation**: Completed
 * **OneDrive Awareness & Architectural Decision**:
-  * The canonical AEGIS development repository is intentionally located inside OneDrive at `C:\Users\digvi\OneDrive\Desktop\project\aeigs`.
+  * The canonical AEGIS development repository is intentionally located inside OneDrive at `%USERPROFILE%\OneDrive\Desktop\project\aeigs`.
   * From Prompt 003A onward, this path is the ONLY canonical development repository.
   * **Operational Risk Note**: OneDrive synchronization may interact with Git index lock files (`.git/index.lock`), SQLite WAL journal files, virtual environments, and high-frequency runtime cache/log files. These risks are acknowledged and will be handled through architecture/runtime decisions in subsequent phases.
-* **Repository Status**: Valid local Git repository at `C:\Users\digvi\OneDrive\Desktop\project\aeigs\.git`. No remote configured. No commits created.
-* **Ignore Configuration**: Standard Windows/Python `.gitignore` deployed at `C:\Users\digvi\OneDrive\Desktop\project\aeigs\.gitignore`.
+* **Repository Status**: Valid local Git repository at `%USERPROFILE%\OneDrive\Desktop\project\aeigs\.git`. No remote configured. No commits created.
+* **Ignore Configuration**: Standard Windows/Python `.gitignore` deployed at `%USERPROFILE%\OneDrive\Desktop\project\aeigs\.gitignore`.
 
 ---
 
@@ -61,7 +61,7 @@
 ---
 
 ## 4. Planned Language & Runtime Version
-* **Target Python Version**: Python 3.12.x (Binding to `C:\Users\digvi\AppData\Local\Programs\Python\Python312\python.exe`)
+* **Target Python Version**: Python 3.12.x (Binding to `%USERPROFILE%\AppData\Local\Programs\Python\Python312\python.exe`)
 * **Environment Strategy**: Isolated project-local virtual environment (`.venv`) to be established in a future prompt.
 
 ---

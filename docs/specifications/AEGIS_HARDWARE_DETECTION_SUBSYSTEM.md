@@ -4,7 +4,7 @@
 **Status**: ACTIVE / FOUNDATIONAL  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: Read-Only Hardware Detection, Normalization, Diagnostics, and Profile Invariants  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

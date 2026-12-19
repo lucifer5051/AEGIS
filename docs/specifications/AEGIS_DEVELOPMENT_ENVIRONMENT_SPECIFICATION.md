@@ -4,23 +4,23 @@
 **Status**: ACTIVE DEVELOPMENT ENVIRONMENT SPECIFICATION  
 **Date**: 2026-09-17  
 **Phase**: DEVELOPMENT_ENVIRONMENT_PROVISIONED  
-**Canonical Project Root**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Project Root**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 
 ## 1. Python Runtime Specification
 * **Target Version**: Python 3.12.x (Verified host installation: `Python 3.12.10`, MSC v.1943 64-bit AMD64).
-* **Host Base Interpreter**: `C:\Users\digvi\AppData\Local\Programs\Python\Python312\python.exe`.
+* **Host Base Interpreter**: `%USERPROFILE%\AppData\Local\Programs\Python\Python312\python.exe`.
 * **Package Installer**: `pip 25.0.1` (Isolated within venv).
 
 ---
 
 ## 2. Virtual Environment Location & OneDrive Architectural Strategy
-* **Virtual Environment Path**: `%USERPROFILE%\.aegis\venv` (Resolved: `C:\Users\digvi\.aegis\venv`).
+* **Virtual Environment Path**: `%USERPROFILE%\.aegis\venv` (Resolved: `%USERPROFILE%\.aegis\venv`).
 * **OneDrive Isolation Decision**:
-  * The canonical repository source code, documentation, schemas, and tests reside in `C:\Users\digvi\OneDrive\Desktop\project\aeigs`.
+  * The canonical repository source code, documentation, schemas, and tests reside in `%USERPROFILE%\OneDrive\Desktop\project\aeigs`.
   * The Python virtual environment directory contains thousands of rapidly changing `.py`, `.pyc`, `.exe`, and `.pyd` package files.
-  * Placing the virtual environment at `C:\Users\digvi\.aegis\venv` isolates it **completely outside the Microsoft OneDrive synchronization root** (`C:\Users\digvi\OneDrive\`), permanently preventing:
+  * Placing the virtual environment at `%USERPROFILE%\.aegis\venv` isolates it **completely outside the Microsoft OneDrive synchronization root** (`%USERPROFILE%\OneDrive\`), permanently preventing:
     1. OneDrive file-locking conflicts (`EPERM` / `PermissionError`) during package installations and bytecode generation.
     2. Excessive background OneDrive network bandwidth consumption.
     3. Accidental source-control pollution or Git tracking of virtual environment internals.

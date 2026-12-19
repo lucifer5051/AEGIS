@@ -6,7 +6,7 @@
 **Prompt**: 011  
 **Status**: APPROVED & IMPLEMENTED  
 **Date**: 2026-09-20  
-**Canonical Project Root**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Project Root**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 **Recovery Copy Target**: `C:\AEGIS` (Strictly untouched)  
 
 ---
@@ -52,7 +52,7 @@ Only directories actively required by currently initialized subsystems are creat
 ## 3. Critical OneDrive Separation Rationale
 
 The canonical Git repository resides at:
-`C:\Users\digvi\OneDrive\Desktop\project\aeigs`
+`%USERPROFILE%\OneDrive\Desktop\project\aeigs`
 
 The active SQLite database is **strictly prohibited** from residing inside the repository, inside `C:\AEGIS`, or anywhere within the Microsoft OneDrive filesystem tree.
 
@@ -69,9 +69,9 @@ The active SQLite database is **strictly prohibited** from residing inside the r
 
 | Asset Category | Location | Management Authority | Git Tracked |
 | :--- | :--- | :--- | :--- |
-| **Source Code** | `C:\Users\digvi\OneDrive\Desktop\project\aeigs\src\` | Git / Developer | Yes |
-| **Migration SQL** | `C:\Users\digvi\OneDrive\Desktop\project\aeigs\migrations\` | Git / Developer | Yes |
-| **Schema Manifests** | `C:\Users\digvi\OneDrive\Desktop\project\aeigs\schemas\` | Git / Developer | Yes |
+| **Source Code** | `%USERPROFILE%\OneDrive\Desktop\project\aeigs\src\` | Git / Developer | Yes |
+| **Migration SQL** | `%USERPROFILE%\OneDrive\Desktop\project\aeigs\migrations\` | Git / Developer | Yes |
+| **Schema Manifests** | `%USERPROFILE%\OneDrive\Desktop\project\aeigs\schemas\` | Git / Developer | Yes |
 | **Active Database** | `%USERPROFILE%\.aegis\data\aegis.db` | AEGIS Storage Runtime | **NO** (Strictly Ignored) |
 | **WAL & SHM Files** | `%USERPROFILE%\.aegis\data\aegis.db-*` | SQLite Engine | **NO** (Strictly Ignored) |
 | **Pre-Migration Backups** | `%USERPROFILE%\.aegis\backups\` | Storage Backup Hook | **NO** (Strictly Ignored) |

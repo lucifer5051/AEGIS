@@ -598,7 +598,7 @@ Ingress (User input / Tool result)
 
 Prior to implementing AEGIS code and services, the following technical prerequisites must be established:
 1. **Canonical Workspace Location & OneDrive Coordination**:
-   * The canonical repository is established at `C:\Users\digvi\OneDrive\Desktop\project\aeigs`. Runtime state, high-frequency caches, SQLite WAL journals, and virtual environment structures must be coordinated with OneDrive synchronization to mitigate potential file-locking conflicts.
+   * The canonical repository is established at `%USERPROFILE%\OneDrive\Desktop\project\aeigs`. Runtime state, high-frequency caches, SQLite WAL journals, and virtual environment structures must be coordinated with OneDrive synchronization to mitigate potential file-locking conflicts.
 2. **Dedicated Isolated Virtual Environment**:
    * Creation of an isolated Python 3.12 virtual environment (`.venv`) dedicated exclusively to AEGIS to isolate dependencies from system packages.
 3. **Repository Initialization**:

@@ -4,7 +4,7 @@
 **Status**: ACTIVE / ARCHITECTURAL EXTENSION  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: End-to-End Latency Reduction, Component Residency, Multi-Tier Caching, Resource Management, and Graceful Degradation  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

@@ -4,7 +4,7 @@
 **Status**: ACTIVE / FOUNDATIONAL  
 **Author**: AEGIS Architecture & Core Foundation Team  
 **Scope**: Configuration Schemas, Precedence Model, Loading, Validation, and Invariants  
-**Canonical Repository**: `C:\Users\digvi\OneDrive\Desktop\project\aeigs`  
+**Canonical Repository**: `%USERPROFILE%\OneDrive\Desktop\project\aeigs`  
 
 ---
 

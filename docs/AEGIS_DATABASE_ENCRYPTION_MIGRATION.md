@@ -22,7 +22,7 @@ Before running migration procedures, verify the operational environment:
 1. **Python Environment:** Python 3.12.10 running in `.aegis/venv`.
 2. **SQLCipher Driver:** `sqlcipher3` 0.6.4 installed and importable.
    ```powershell
-   & "C:\Users\digvi\.aegis\venv\Scripts\python.exe" -c "import sqlcipher3; print(sqlcipher3.__version__)"
+   & "%USERPROFILE%\.aegis\venv\Scripts\python.exe" -c "import sqlcipher3; print(sqlcipher3.__version__)"
    # Output must be: 0.6.4
    ```
 3. **Storage Boundary Enforcement:**
