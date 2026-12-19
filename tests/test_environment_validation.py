@@ -75,7 +75,7 @@ def test_05_foundation_manifest_exists():
     manifest = get_canonical_root() / "docs" / "specifications" / "AEGIS_FOUNDATION_MANIFEST.md"
     assert manifest.is_file(), f"Manifest not found at: {manifest}"
     content = manifest.read_text(encoding="utf-8")
-    assert "C:\\Users\\digvi\\OneDrive\\Desktop\\project\\aeigs" in content
+    assert "%USERPROFILE%\\OneDrive\\Desktop\\project\\aeigs" in content
 
 
 def test_06_database_schema_architecture_exists():
