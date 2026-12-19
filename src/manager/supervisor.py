@@ -48,6 +48,7 @@ from src.agent.loop_guard import (
     should_compact,
     verify_artifact,
 )
+from src.trust.taint import TAINT_APPROVAL_REASON, TaintTracker
 from src.manager.context import ContextAssembler, ContextIR
 from src.manager.errors import (
     StepNotFoundError,
@@ -353,9 +354,22 @@ class Supervisor:
             )
             return None
 
+    def _get_taint_tracker(self, task: TaskRecord) -> TaintTracker:
+        trackers = getattr(self, "_task_taint_trackers", None)
+        if trackers is None:
+            trackers = {}
+            self._task_taint_trackers = trackers
+        tracker = trackers.get(task.task_id)
+        if tracker is None:
+            goal_text = str(getattr(task, "goal", "") or getattr(task, "title", "") or "")
+            tracker = TaintTracker(user_messages=goal_text)
+            trackers[task.task_id] = tracker
+        return tracker
+
     def _begin_goal_scope(self) -> None:
-        """Reset per-goal desktop scopes and small-model loop guards."""
+        """Reset per-goal desktop scopes, loop guards, and taint trackers."""
         self._task_loop_guards: Dict[str, LoopGuard] = {}
+        self._task_taint_trackers: Dict[str, TaintTracker] = {}
         hook = getattr(self, "on_goal_start", None)
         if hook is None:
             return
@@ -1126,6 +1140,60 @@ class Supervisor:
                     )
                 approval_request_id = pending_cp.get("approval_request_id")
 
+            # Deterministic taint rule: while a task has seen untrusted external
+            # data, any side-effect tool or untrusted-origin argument requires
+            # explicit user approval at EVERY permission level (L1-L4).
+            tracker = self._get_taint_tracker(task)
+            if pending_cp is None:
+                safe_tools: frozenset[str] = frozenset()
+                user_msg_low = tracker.user_messages.lower()
+                if any(k in user_msg_low for k in ("pdf", "docx", "word doc", "xlsx", "excel", "spreadsheet", "pptx", "csv", "markdown")):
+                    safe_tools = frozenset({"make_pdf", "make_docx", "make_xlsx", "make_pptx", "make_csv", "make_markdown"})
+                needs_taint_approval, taint_reason = tracker.check_tool_call(
+                    running_step.tool_name,
+                    running_step.arguments or {},
+                    safe_artifact_tools=safe_tools,
+                )
+                if needs_taint_approval:
+                    reason_text = taint_reason or TAINT_APPROVAL_REASON
+                    taint_req_id: Optional[str] = None
+                    approval_store = getattr(self._authority, "_approval_store", None)
+                    if approval_store is not None and hasattr(approval_store, "create_request"):
+                        try:
+                            rec = approval_store.create_request(
+                                action_name=running_step.action_name or running_step.tool_name,
+                                action_risk_level="HIGH",
+                                target_resource=running_step.tool_name,
+                                parameters_summary=f"{reason_text} | tool={running_step.tool_name}",
+                                task_id=task.task_id,
+                                project_id=task.project_id,
+                            )
+                            taint_req_id = rec.request_id
+                        except Exception:
+                            taint_req_id = None
+                    binding_hash = self._step_binding_hash(
+                        step.step_id, running_step.tool_name, running_step.arguments
+                    )
+                    self._store.create_checkpoint(
+                        task_id=task.task_id,
+                        step_id=step.step_id,
+                        checkpoint_seq=next_seq + 1,
+                        snapshot={
+                            "event": "STEP_AWAITING_APPROVAL",
+                            "step_id": step.step_id,
+                            "step_index": step.step_index,
+                            "approval_request_id": taint_req_id,
+                            "binding_sha256": binding_hash,
+                            "taint_approval": True,
+                            "reason": reason_text,
+                        },
+                    )
+                    return self._store.transition_step_state(
+                        step.step_id,
+                        StepState.AWAITING_APPROVAL,
+                        result_summary=reason_text,
+                    )
+
             # Loop guard: per-task scope so separate tasks never collide
             # (skip when resuming an explicitly approved checkpoint).
             if pending_cp is None:
@@ -1175,6 +1243,7 @@ class Supervisor:
 
             if tool_result.status == ToolResultStatus.SUCCESS:
                 raw_out = str(tool_result.output or "")
+                tracker.record_result(running_step.tool_name, raw_out)
                 # Verify produced artifact before claiming success/delivery.
                 if running_step.tool_name in {"make_pdf", "make_docx", "make_xlsx", "make_pptx", "generate_file"}:
                     artifact_path: Optional[str] = None
