@@ -916,3 +916,41 @@ def test_important_existing_file_edit_is_high_risk(tmp_path):
     engine = PolicyEngine(autonomy_tier=AutonomyTier.STRICT_MANUAL)
     assert engine.evaluate("filesystem.write_important").risk == ActionRisk.HIGH
     assert engine.evaluate("filesystem.write").risk == ActionRisk.MEDIUM
+
+
+def test_filesystem_delete_and_process_run_are_critical():
+    """Explicitly assert current intended risk for filesystem.delete and process.run.
+
+    Commit 73537b2 intentionally raised both actions from HIGH to CRITICAL so
+    they require explicit human approval even at FULL_BOUNDED (Tier 3).
+    """
+    for tier in AutonomyTier:
+        engine = PolicyEngine(autonomy_tier=tier)
+        del_res = engine.evaluate("filesystem.delete")
+        # Raised from HIGH to CRITICAL in 73537b2.
+        assert del_res.risk == ActionRisk.CRITICAL
+        assert del_res.decision == PolicyDecision.ESCALATE
+
+        run_res = engine.evaluate("process.run")
+        # Raised from HIGH to CRITICAL in 73537b2.
+        assert run_res.risk == ActionRisk.CRITICAL
+        assert run_res.decision == PolicyDecision.ESCALATE
+
+
+@pytest.mark.parametrize(
+    "action_name",
+    [
+        "filesystem.delete",  # delete
+        "process.run",        # run-code
+        "network.write",      # send (external write)
+        "mail.send",          # send (unrecognised => fail-closed CRITICAL)
+        "payment.charge",     # pay (unrecognised => fail-closed CRITICAL)
+    ],
+)
+@pytest.mark.parametrize("tier", list(AutonomyTier))
+def test_critical_action_matrix_asks_at_every_level(action_name, tier):
+    """Delete, run-code, send, and pay must ESCALATE at every autonomy tier."""
+    engine = PolicyEngine(autonomy_tier=tier)
+    result = engine.evaluate(action_name)
+    assert result.risk == ActionRisk.CRITICAL
+    assert result.decision == PolicyDecision.ESCALATE
