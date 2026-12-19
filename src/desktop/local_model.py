@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1:11434"
 DEFAULT_MODEL = "qwen3.5:4b"
-REQUEST_TIMEOUT = 180
+REQUEST_TIMEOUT = 60
 
 
 class LocalModelError(RuntimeError):
@@ -107,7 +107,8 @@ class OllamaClient:
             headers={"Content-Type": "application/json"}, method="POST")
         started = _time.time()
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as f:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=self.timeout) as f:
                 data = json.load(f)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise LocalModelError(f"Ollama generate failed: {exc}") from exc

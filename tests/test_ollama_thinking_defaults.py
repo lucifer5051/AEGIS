@@ -160,3 +160,31 @@ def test_supervisor_gateway_reasoning_uses_chat_think_false():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_desktop_local_model_uses_think_false_and_bounded_timeout():
+    from src.desktop import local_model
+
+    assert local_model.REQUEST_TIMEOUT <= 60
+    captured = {}
+
+    class StubHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", 0))
+            captured["payload"] = json.loads(self.rfile.read(ln).decode("utf-8"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"response": '{"action": "done"}'}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _start_stub(StubHandler)
+    try:
+        client = local_model.OllamaClient(host=url.replace("http://", ""), model="qwen3.5:4b")
+        reply = client.generate("sys", "open calc")
+        assert reply.text == '{"action": "done"}'
+        assert captured["payload"]["think"] is False
+    finally:
+        srv.shutdown()
+        srv.server_close()

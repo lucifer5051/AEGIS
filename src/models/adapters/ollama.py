@@ -216,6 +216,8 @@ class OllamaProviderAdapter(BaseModelProvider):
         if reasoning_override:
             default_predict = max(request.max_tokens or 0, 2048)
             timeout = max(float(timeout) if timeout is not None else 0.0, 180.0)
+        elif is_planning:
+            timeout = min(float(timeout), 60.0) if timeout is not None else 60.0
 
         options: Dict[str, Any] = {
             "temperature": request.temperature,
