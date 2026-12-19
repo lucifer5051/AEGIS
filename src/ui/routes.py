@@ -1394,6 +1394,43 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
     def _collect_daily_brief() -> Dict[str, Any]:
         from pathlib import Path
         from src.manager.briefing import build_daily_brief
+        from src.trust.taint import TaintTracker
+
+        app = get_app()
+        broker = _pick(app, "_tool_broker", "tool_broker")
+        registered = set()
+        if broker is not None and hasattr(broker, "list_tools"):
+            try:
+                listed = broker.list_tools()
+                registered = set(listed.keys() if isinstance(listed, dict) else listed)
+            except Exception:
+                registered = set()
+
+        taint = TaintTracker(user_messages="What needs me today?")
+        mail_tool = "mcp.google_workspace.search_gmail_messages"
+        events_tool = "mcp.google_workspace.list_events"
+        unread_mail: Optional[List[str]] = None
+        events_today: Optional[List[str]] = None
+
+        if broker is not None and mail_tool in registered:
+            try:
+                res = broker.invoke(tool_name=mail_tool, args={"query": "is:unread"}, actor="web-user")
+                raw = str(getattr(res, "output", "") or "")
+                taint.record_result(mail_tool, raw)
+                unread_mail = [line.strip()[:200] for line in raw.splitlines() if line.strip()][:8]
+            except Exception:
+                unread_mail = None
+
+        if broker is not None and events_tool in registered:
+            try:
+                res = broker.invoke(tool_name=events_tool, args={}, actor="web-user")
+                raw = str(getattr(res, "output", "") or "")
+                taint.record_result(events_tool, raw)
+                events_today = [line.strip()[:200] for line in raw.splitlines() if line.strip()][:8]
+            except Exception:
+                events_today = None
+
+        google_enabled = mail_tool in registered or events_tool in registered
 
         downloads_dir = Path.home() / "Downloads"
         recent_downloads: Optional[List[str]] = None
@@ -1408,12 +1445,23 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             except OSError:
                 recent_downloads = None
         brief = build_daily_brief(
-            unread_mail=None,
-            events_today=None,
+            unread_mail=unread_mail,
+            events_today=events_today,
             recent_downloads=recent_downloads,
         )
+        md = brief.render_markdown()
+        connector_notice = ""
+        if not google_enabled:
+            connector_notice = (
+                "Google connector is disabled — mail and calendar were not checked."
+            )
+            md = f"{md}\n\n_{connector_notice}_"
         data = brief.model_dump()
-        data["markdown"] = brief.render_markdown()
+        data["markdown"] = md
+        data["google_connector_enabled"] = google_enabled
+        data["tainted"] = taint.tainted
+        data["untrusted_data"] = taint.tainted
+        data["connector_notice"] = connector_notice
         return data
 
     @router.get("/api/brief/daily")
