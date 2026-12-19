@@ -40,6 +40,14 @@ from src.manager.briefing import (
     ExecutionBudget,
     ProvenanceType,
 )
+from src.agent.loop_guard import (
+    LoopGuard,
+    cap_tool_result,
+    compact_turns,
+    select_tools_for_category,
+    should_compact,
+    verify_artifact,
+)
 from src.manager.context import ContextAssembler, ContextIR
 from src.manager.errors import (
     StepNotFoundError,
@@ -346,7 +354,8 @@ class Supervisor:
             return None
 
     def _begin_goal_scope(self) -> None:
-        """Reset per-goal desktop scopes (e.g. documents SAGE created)."""
+        """Reset per-goal desktop scopes and small-model loop guard."""
+        self._loop_guard = LoopGuard(max_steps=12)
         hook = getattr(self, "on_goal_start", None)
         if hook is None:
             return
@@ -354,6 +363,41 @@ class Supervisor:
             hook()
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("Goal-start hook failed: %s", type(exc).__name__)
+
+    def _select_planner_tools(self, goal_text: str, catalog: Dict[str, Any], max_tools: int = 8) -> List[str]:
+        """Select at most ``max_tools`` (<=8) tool names by deterministic task category."""
+        low = (goal_text or "").lower()
+        if any(w in low for w in ("email", "gmail", "mail", "inbox", "reply")):
+            category = "mail"
+        elif any(w in low for w in ("pdf", "docx", "word", "xlsx", "excel", "pptx", "document", "summarize")):
+            category = "docs"
+        elif any(w in low for w in ("file", "folder", "download", "organize", "csv")):
+            category = "files"
+        elif any(w in low for w in ("search", "research", "web", "browse", "url", "http")):
+            category = "web"
+        elif any(w in low for w in ("open", "launch", "click", "calculator", "notepad", "window", "desktop")):
+            category = "desktop"
+        else:
+            category = "code"
+        return select_tools_for_category(category, list(catalog.keys()), max_tools=min(max_tools, 8))
+
+    def _maybe_compact_observations(
+        self,
+        goal_text: str,
+        observations: List[str],
+        num_ctx: int = 8192,
+    ) -> Optional[Dict[str, Any]]:
+        """Compact raw observations into a structured state note past ~60% context."""
+        used_tokens = sum(len(o) // 4 + 1 for o in observations) + (len(goal_text) // 4 + 1)
+        if not should_compact(used_tokens, num_ctx):
+            return None
+        return compact_turns(
+            goal=goal_text,
+            done=[o[:160] for o in observations[-6:]],
+            pending=[],
+            facts=[],
+            files=[],
+        )
 
     def _append_auto_observation(self, context_ir: ContextIR, line: str) -> ContextIR:
         """Return a ContextIR whose planner prompt carries *line* as an observation."""
@@ -1082,6 +1126,27 @@ class Supervisor:
                     )
                 approval_request_id = pending_cp.get("approval_request_id")
 
+            # Loop guard: stop repeated/reworded identical calls & max steps
+            # (skip when resuming an explicitly approved checkpoint).
+            if pending_cp is None:
+                guard = getattr(self, "_loop_guard", None)
+                if guard is None:
+                    guard = LoopGuard(max_steps=12)
+                    self._loop_guard = guard
+                allowed, guard_reason = guard.check_and_record(
+                    running_step.tool_name, running_step.arguments or {}
+                )
+                if not allowed:
+                    summary = LoopGuard.format_final_message(
+                        done=[f"{guard.steps_taken} step(s) attempted"],
+                        failed=[guard_reason],
+                    )
+                    return self._store.transition_step_state(
+                        step.step_id,
+                        StepState.FAILED,
+                        result_summary=summary,
+                    )
+
             # Tool action must go through ToolBroker (which verifies capability via TrustAuthority)
             tool_result = self._tools.invoke(
                 tool_name=running_step.tool_name,
@@ -1105,10 +1170,32 @@ class Supervisor:
                 next_seq += 1
 
             if tool_result.status == ToolResultStatus.SUCCESS:
+                raw_out = str(tool_result.output or "")
+                # Verify produced artifact before claiming success/delivery.
+                if running_step.tool_name in {"make_pdf", "make_docx", "make_xlsx", "make_pptx", "generate_file"}:
+                    artifact_path: Optional[str] = None
+                    try:
+                        parsed = json.loads(raw_out) if raw_out.strip().startswith("{") else {}
+                        if isinstance(parsed, dict):
+                            artifact_path = parsed.get("path") or parsed.get("file_path") or parsed.get("output_path")
+                    except Exception:
+                        artifact_path = None
+                    if artifact_path:
+                        ok_art, art_msg = verify_artifact(artifact_path)
+                        if not ok_art:
+                            return self._store.transition_step_state(
+                                step.step_id,
+                                StepState.FAILED,
+                                result_summary=f"Artifact verification failed: {art_msg}",
+                            )
+                capped = cap_tool_result(running_step.tool_name, raw_out)
+                stored_out = capped["summary"]
+                if capped["truncated"] and capped["handle"]:
+                    stored_out = f"{stored_out}\n[truncated; full output cached at {capped['handle']}]"
                 completed_step = self._store.transition_step_state(
                     step.step_id,
                     StepState.COMPLETED,
-                    result_summary=tool_result.output,
+                    result_summary=stored_out,
                 )
                 self._store.create_checkpoint(
                     task_id=task.task_id,
@@ -1117,7 +1204,7 @@ class Supervisor:
                     snapshot={
                         "step_completed": True,
                         "step_index": step.step_index,
-                        "output": tool_result.output,
+                        "output": stored_out,
                     },
                 )
                 return completed_step
