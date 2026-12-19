@@ -245,13 +245,18 @@ def test_make_pdf_tool_writes_inside_the_workspace(tmp_path, monkeypatch):
     written = workspace / "solar.pdf"
     assert written.exists()
     assert written.read_bytes().startswith(b"%PDF-")
-    # second write must not overwrite
+    # second write must pick a unique name, not overwrite and not crash
     again = broker.invoke(
         "make_pdf",
         {"title": "Solar", "text": "Summary body", "filename": "solar.pdf"},
         actor="test",
     )
-    assert again.status == ToolResultStatus.ERROR
+    assert again.status == ToolResultStatus.SUCCESS, again.error_summary
+    import json as _json
+
+    second_path = _json.loads(again.output)["path"]
+    assert second_path != str(written)
+    assert Path(second_path).exists()
     conn.close()
 
 

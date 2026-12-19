@@ -128,7 +128,8 @@ def _generated_files(result: Any) -> List[Dict[str, Any]]:
     """
     files: List[Dict[str, Any]] = []
     for obs in getattr(result, "observations", None) or []:
-        if str(getattr(obs, "tool_name", "")) != "generate_file":
+        tool = str(getattr(obs, "tool_name", ""))
+        if tool not in ("generate_file", "make_pdf"):
             continue
         if int(getattr(obs, "exit_code", 1) or 0) != 0:
             continue
@@ -136,8 +137,10 @@ def _generated_files(result: Any) -> List[Dict[str, Any]]:
             payload = json.loads(str(getattr(obs, "raw_output", "") or ""))
         except (TypeError, ValueError):
             continue
-        if not isinstance(payload, dict) or not payload.get("name"):
+        if not isinstance(payload, dict) or not payload.get("path"):
             continue
+        payload = dict(payload)
+        payload.setdefault("name", Path(str(payload["path"])).name)
         files.append({key: payload[key] for key in _FILE_TYPES if key in payload})
     return files
 

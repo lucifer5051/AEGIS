@@ -708,7 +708,14 @@ def classify_part(text: str, has_history: bool = False, has_attachments: bool = 
         cue_hits = 2
         references = ()
     if references and not has_history:
-        missing.append("what the reference points to")
+        # "make a PDF and give it here" — "it" points at the artifact this same
+        # request creates, so it is not a dangling reference to history.
+        forward_ref = bool(
+            re.search(r"\b(create|make|build|generate|produce|draft|write)\b", lowered)
+            and re.search(r"\b(give|send|show|bring)\s+(?:it|that|them)\s*(?:here|to\s*me|in\s+(?:this\s+)?chat|over)\b", lowered)
+        )
+        if not forward_ref:
+            missing.append("what the reference points to")
     # "Make it better" with history continues the previous part; without it,
     # the target is unknown even though the verb is a creation verb.
     if lowered.startswith("make it") and not has_history:

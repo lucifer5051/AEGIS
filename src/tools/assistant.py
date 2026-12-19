@@ -37,6 +37,7 @@ from src.tools.email_sender import (
 )
 from src.tools.models import ParamType, ToolDefinition, ToolParameterSchema
 from src.tools.pdf_writer import write_pdf
+from src.tools.generate import output_dir
 from src.tools.sanitizer import sanitize_output
 from src.tools.web_research import (
     MAX_SOURCES,
@@ -170,30 +171,38 @@ def slugify(value: str, fallback: str = "summary") -> str:
 
 
 def resolve_pdf_path(filename: str, workspace_roots: Sequence[Path]) -> Path:
-    """Validate a PDF file name and return its path inside the workspace root."""
+    """Validate a PDF file name and return its path inside the output folder."""
     name = filename.strip()
     if "/" in name or "\\" in name or name.startswith("."):
-        raise ValueError("PDF file name must be a bare file name inside the workspace")
+        raise ValueError("PDF file name must be a bare file name inside the output folder")
     if not _FILENAME_RE.match(name):
         raise ValueError("PDF file name may only use A-Z a-z 0-9 . _ space and -")
     if not name.lower().endswith(".pdf"):
         raise ValueError("PDF file name must end with .pdf")
-    root = Path(workspace_roots[0]).expanduser().resolve()
+    root = (workspace_roots[0]).expanduser().resolve()
     candidate = (root / name).resolve()
     if root != candidate.parent:
-        raise ValueError("PDF output must stay inside the workspace root")
+        raise ValueError("PDF output must stay inside the output folder")
     return candidate
 
 
 class _MakePdfHandler:
     def __init__(self, workspace_roots: Sequence[Path]) -> None:
-        self._roots = list(workspace_roots) or workspace_roots_default()
+        self._roots = list(workspace_roots) or [output_dir()]
 
     def __call__(self, args: Dict[str, Any], scope: Any = None) -> str:
         title = str(args.get("title", "")).strip() or "Untitled"
         text = str(args.get("text", ""))
         raw_name = str(args.get("filename") or "").strip() or f"{slugify(title)}.pdf"
         path = resolve_pdf_path(raw_name, self._roots)
+        if path.exists():
+            # Same rule as generate_file: never crash on an existing name, pick
+            # tokenization_overview-2.pdf instead.
+            stem, suffix = path.stem, path.suffix
+            n = 2
+            while path.exists():
+                path = path.with_name(f"{stem}-{n}{suffix}")
+                n += 1
         size = write_pdf(path, title, text)
         return json.dumps({"status": "written", "path": str(path), "bytes": size})
 
