@@ -51,7 +51,10 @@ test("390x844-mobile: navigation is reachable and the composer stays usable", as
 
   await page.getByRole("button", { name: /open navigation/i }).click();
   await expect(shell).toHaveAttribute("data-drawer", "open");
-  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Artifacts", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  const artifacts = nav.getByRole("button", { name: "Artifacts", exact: true });
+  if (!(await artifacts.isVisible())) await nav.getByText(/^More\b/).click();
+  await artifacts.click();
   await expect(page.getByRole("heading", { level: 1, name: /^Artifacts$/ })).toBeVisible();
 
   await goToView(page, "chat");
@@ -83,12 +86,15 @@ test("768x1024-tablet: the inspector panel fits without overlapping content", as
     await toggle.click();
     const panel = page.locator(".inspector");
     if (await panel.isVisible()) {
+      await expect
+        .poll(async () => {
+          const box = await panel.boundingBox();
+          return box ? Math.round(box.x + box.width) : -1;
+        }, { message: "inspector panel settles inside the viewport" })
+        .toBeLessThanOrEqual(768);
       const box = await panel.boundingBox();
       expect(box).not.toBeNull();
-      if (box) {
-        expect(box.x).toBeGreaterThanOrEqual(0);
-        expect(box.x + box.width).toBeLessThanOrEqual(769);
-      }
+      if (box) expect(box.x).toBeGreaterThanOrEqual(0);
       await expectNoHorizontalOverflow(page);
     }
     await toggle.click();

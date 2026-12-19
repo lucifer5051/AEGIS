@@ -1876,7 +1876,7 @@ table.data tr:hover td {
 
   .inspector {
     position: fixed;
-    inset: 0 0 0 auto;
+    inset: var(--topbar-h) 0 0 auto;
     width: min(92vw, 380px);
     z-index: 45;
     box-shadow: var(--shadow-2);
