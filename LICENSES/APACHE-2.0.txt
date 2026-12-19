@@ -1,0 +1,59 @@
+Apache License
+Version 2.0, January 2004
+http://www.apache.org/licenses/
+
+Attribution for referenced projects:
+- OpenUltron (https://github.com/codeWithNitish01/OpenUltron): Copyright 2026 Nitish.
+- OpenJarvis (https://github.com/open-jarvis/OpenJarvis): Copyright The OpenJarvis Authors and contributors.
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+"License" shall mean the terms and conditions for use, reproduction, and distribution as defined by Sections 1 through 9 of this document.
+
+"Licensor" shall mean the copyright owner or entity authorized by the copyright owner that is granting the License.
+
+"Source" shall mean the form of the work that is preferred for making modifications to source code, including all source code, documentation, and associated files.
+
+"Object" shall mean any form resulting from mechanical transformation or translation of a Source form, including but not limited to compiled object code, generated documentation, and conversions to other media types.
+
+"Derivative Work" shall mean any work, whether in accordance with the License, that is based on (or derived from) the work and for which the editorial revisions, annotations, editorial additions, or other modifications represent, as a whole, an original work of authorship.
+
+"Communication" shall mean any form of electronic, delivery, and/or distribution of the Software.
+
+"Documentation" shall mean the form of the work that is preferred for making modifications to source code, including all source code, documentation, and associated files.
+
+"Contribution" shall mean any work of authorship, including the original work of authorship and any modifications or additions to that work, that is intentionally submitted for GitHub distribution to the Publisher.
+
+"Submission" shall mean any form of electronic, delivery, and/or distribution of the Software.
+
+2. Grant of Copyright License.
+
+Subject to the terms and conditions of this License, each Licensor grants to you a repository distribution and rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+3. Redistribution.
+
+You may reproduce and distribute copies or derivative works of the Software, provided that you retain this copyright notice and permission notice.
+
+4. Redistribution.
+
+You may reproduce and distribute copies or derivative works of the Software, provided that you retain this copyright notice and permission notice.
+
+5. Submission of Contributions.
+
+You may reproduce and distribute copies or derivative works of the Software, provided that you retain this copyright notice and permission notice.
+
+6. Trademarks.
+
+This License does not grant permission to use the authors' trademarks, terms, and conditions for use, reproduction, and distribution.
+
+7. Disclaimer of Warranty.
+
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
