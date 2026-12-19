@@ -72,6 +72,7 @@ from src.skills.registry import SkillRegistry
 from src.storage.database import initialize_runtime_database
 from src.tools.broker import ToolBroker
 from src.tools.builtin import register_builtin_tools
+from src.tools.document_reader import register_document_reader_tools
 from src.trust import build_trust_authority
 from src.trust.approval import ApprovalStore
 from src.trust.authority import TrustAuthority
@@ -240,6 +241,7 @@ class SageApplication:
         )
         self._forge_store = ForgedSkillStore(resolved_forge_dir)
         register_builtin_tools(self._tool_broker, forge_store=self._forge_store)
+        register_document_reader_tools(self._tool_broker)
 
         self._skill_registry = SkillRegistry()
         register_first_party_skills(self._skill_registry, self._tool_broker)
@@ -335,6 +337,7 @@ class SageApplication:
                 "name": srv_cfg.name,
                 "state": "STOPPED" if srv_cfg.enabled else "DISABLED",
                 "enabled": srv_cfg.enabled,
+                "read_only": "--read-only" in srv_cfg.args,
                 "tool_count": 0,
                 "tools": [],
                 "reason": None,
