@@ -426,6 +426,13 @@ AI coding and documentation assistants may be used during development. They are 
 
 Reference: [OpenUltron](https://github.com/codeWithNitish01/OpenUltron)/[OpenJarvis](https://github.com/open-jarvis/OpenJarvis) and [Parachuting](https://github.com/pesach/Parachuting)/Freefall — desktop-control patterns for numbered controls, stopping when the owner moves the mouse, strict command parsing, window identity checks, changed-window detection and password exclusion.
 
+Additional open-source projects integrated or referenced (with license and copy status) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md):
+- **MarkItDown** (MIT) — document-to-Markdown dependency (`document.read`).
+- **Docling** (MIT) — optional reference only (not installed by default).
+- **workspace-mcp** (MIT) — external Google Workspace MCP connector config (disabled, `--read-only`).
+- **MCP Reference Servers** (MIT) — Filesystem, Fetch, Memory, Time configs (disabled by default; archived Google Drive, GitHub, Slack excluded).
+- **Agent Skills specification** — `skills/*/SKILL.md` layout (all 8 SAGE skills are original text).
+
 ---
 
 ## Naming and license
