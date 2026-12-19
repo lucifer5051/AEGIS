@@ -349,6 +349,44 @@ def test_our_own_cursor_motion_does_not_self_abort(monkeypatch):
     assert broker.calls == ["focus_window", "type", "wait"] or "type" in broker.calls
 
 
+def test_canonical_lookup_resolves_windows_control_step():
+    from src.desktop.config import WindowsMCPConfig
+    from src.desktop.policy import (
+        CANONICAL_TOOL_MAP,
+        WINDOWS_CONTROL_STEP_POLICY,
+        WindowsDesktopToolPolicy,
+    )
+    policy = WindowsDesktopToolPolicy(WindowsMCPConfig(enabled=True))
+    for raw in ("windows.control_step", "control_step", "controlstep"):
+        resolved = policy.resolve_canonical_tool(raw)
+        assert resolved == WINDOWS_CONTROL_STEP_POLICY, raw
+        assert resolved.sage_name == "windows.control_step"
+        assert resolved.action_name == "desktop.control_step"
+    assert CANONICAL_TOOL_MAP["controlstep"] is WINDOWS_CONTROL_STEP_POLICY
+
+
+def test_parser_accepts_launch_action():
+    """launch is advertised in the system prompt and handled by the worker;
+    the strict parser must accept it instead of raising 'unknown action'."""
+    from src.desktop.commands import parse_command
+    cmd = parse_command({"action": "launch", "launch": "calc.exe"})
+    assert cmd.action == "launch"
+    assert cmd.launch == "calc.exe"
+
+
+def test_generic_desktop_registration_leaves_control_step_to_worker():
+    """The control worker owns windows.control_step; the generic action
+    registration must not register a no-op handler for it first."""
+    from src.desktop.broker_integration import register_desktop_action_tools
+    from src.desktop.config import WindowsMCPConfig
+    from src.desktop.policy import WindowsDesktopToolPolicy
+    from src.tools.broker import ToolBroker
+    policy = WindowsDesktopToolPolicy(WindowsMCPConfig(enabled=True))
+    broker = ToolBroker(None)
+    register_desktop_action_tools(broker, object(), policy)
+    assert "windows.control_step" not in broker._tools
+
+
 def test_supervisor_classifier_routes_only_computer_tasks():
     assert Supervisor._is_desktop_control_goal("open Notepad, write a shopping list and save it")
     assert Supervisor._is_desktop_control_goal("Open Calculator and work out 25x4")

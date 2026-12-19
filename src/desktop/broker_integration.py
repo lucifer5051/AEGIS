@@ -15,6 +15,7 @@ from src.desktop.mcp_client import WindowsMCPClient
 from src.desktop.policy import (
     CANONICAL_TOOL_MAP,
     DESKTOP_FOCUS_DRIFT,
+    WINDOWS_CONTROL_STEP_POLICY,
     WindowsDesktopToolPolicy,
     resolve_hwnd_process,
 )
@@ -441,6 +442,10 @@ def register_desktop_action_tools(
 
     for name, canonical in CANONICAL_TOOL_MAP.items():
         if canonical.sage_name in broker._tools:
+            continue
+        if canonical.action_name == WINDOWS_CONTROL_STEP_POLICY.action_name:
+            # The control worker registers windows.control_step with its own
+            # handler; the generic action adapter has no handler for it.
             continue
 
         params = build_tool_parameters(canonical.sage_name)

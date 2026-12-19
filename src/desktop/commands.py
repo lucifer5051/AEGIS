@@ -27,6 +27,7 @@ ACTIONS = frozenset({
     "set_value",
     "invoke",
     "focus_window",
+    "launch",
     "wait",
     "done",
     "ask",

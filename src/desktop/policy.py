@@ -151,6 +151,17 @@ class ToolPolicyMetadata:
     description: str
 
 
+# Typed desktop control (round 4): one guarded UIA action per call.
+WINDOWS_CONTROL_STEP_POLICY = ToolPolicyMetadata(
+    sage_name="windows.control_step",
+    action_name="desktop.control_step",
+    risk=ActionRisk.MEDIUM,
+    description=("Execute one validated desktop control command (click, toggle, "
+                 "type, scroll, key, set value) on a confirmed window, by control "
+                 "first with SendInput only as fallback. Password fields are refused."),
+)
+
+
 # Canonical mapping from supported upstream tool names to SAGE tool models
 CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
     "snapshot": ToolPolicyMetadata(
@@ -237,17 +248,8 @@ CANONICAL_TOOL_MAP: Dict[str, ToolPolicyMetadata] = {
         risk=ActionRisk.LOW,
         description="Read or release desktop control status.",
     ),
+    "controlstep": WINDOWS_CONTROL_STEP_POLICY,
 }
-
-# Typed desktop control (round 4): one guarded UIA action per call.
-WINDOWS_CONTROL_STEP_POLICY = ToolPolicyMetadata(
-    sage_name="windows.control_step",
-    action_name="desktop.control_step",
-    risk=ActionRisk.MEDIUM,
-    description=("Execute one validated desktop control command (click, toggle, "
-                 "type, scroll, key, set value) on a confirmed window, by control "
-                 "first with SendInput only as fallback. Password fields are refused."),
-)
 
 
 # Aliases for upstream naming variations (e.g. ui_click -> click)

@@ -299,7 +299,7 @@ class DesktopControlWorker:
                 name="command", param_type="object", required=True,
                 description="One validated desktop control command JSON object.",
             )],
-            scope=__import__("src.trust.policy", fromlist=["ResourceScope"]).ResourceScope(),
+            scope=__import__("src.trust.capability", fromlist=["ResourceScope"]).ResourceScope(),
             timeout_seconds=30.0,
         )
         self._broker.register(definition, inline_handler=handler)
