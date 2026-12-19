@@ -422,6 +422,12 @@ AI coding and documentation assistants may be used during development. They are 
 
 ---
 
+## References
+
+Reference: [OpenUltron](https://github.com/codeWithNitish01/OpenUltron)/[OpenJarvis](https://github.com/open-jarvis/OpenJarvis) and [Parachuting](https://github.com/pesach/Parachuting)/Freefall — desktop-control patterns for numbered controls, stopping when the owner moves the mouse, strict command parsing, window identity checks, changed-window detection and password exclusion.
+
+---
+
 ## Naming and license
 
 - **Project / agent name:** SAGE — System for Autonomous Guidance & Execution

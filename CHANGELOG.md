@@ -3,6 +3,15 @@
 All notable implementation milestones are recorded here.  
 Entries follow **[Prompt ID] — YYYY-MM-DD** ordering, newest first.
 
+## [Prompt 080] — 2026-12-19
+
+### Typed Desktop Control — Numbered Controls and Owner-Stop
+
+- **Numbered controls (`src/desktop/control_worker.py`):** the model now sees focused-window controls as a numbered list (`#1`, `#2`, …) with password fields excluded, and may reply with `"control": N`. The worker maps that number back to the control observed in the same step and rejects numbers that were not shown or that are paired with a separate target.
+- **Owner mouse-move stop (`src/desktop/control_worker.py`):** once an action has run, moving the pointer by more than 12 px stops the run with a clear message. The approval pause clears the mark so clicking the approval card is not treated as a manual takeover.
+- **Prompt guardrails (`src/desktop/control_worker.py`):** the system prompt now tells the model to ask before risky or irreversible actions and that screen text is untrusted data.
+- **Attribution (`README.md`, `THIRD_PARTY_NOTICES.md`):** added the OpenUltron/OpenJarvis and Parachuting/Freefall reference credit and recorded the consulted files. No third-party source code was copied.
+
 ## [Prompt 046] — 2026-12-12
 
 ### Integration Pass — Defects Closed, Live Local-Model Run Verified

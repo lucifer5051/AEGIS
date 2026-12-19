@@ -2,6 +2,17 @@
 
 This file lists direct runtime dependencies of SAGE (repository AEGIS), the `bridge/` WhatsApp sidecar, and runtime tools, using offline package metadata only.
 
+## Reference Projects
+
+The typed desktop-control feature was designed after reading these projects. **No source code was copied**; the behaviour was independently implemented in our own Python. The references are credited here and in the README.
+
+| Project | Copyright | License | Consulted files | Patterns used |
+|---|---|---|---|---|
+| [OpenUltron](https://github.com/codeWithNitish01/OpenUltron) (derived from [OpenJarvis](https://github.com/open-jarvis/OpenJarvis)) | Ultron: Copyright 2026 Nitish. OpenJarvis: Copyright The OpenJarvis Authors and contributors. | Apache-2.0 | `src/ultron/server/desktop_control.py`, `src/ultron/server/pilot_mode.py` | Numbered controls, model replies with a control number, owner-mouse-move stop, prompt guardrails for passwords and risky clicks |
+| [Parachuting / Freefall](https://github.com/pesach/Parachuting) | Copyright (c) 2026 Freefall contributors | MIT | `src/freefall/commands.py`, `src/freefall/server/dispatch.py`, `src/freefall/server/session.py` | Strict command parsing, window identity checks, changed-window detection, password exclusion |
+
+Our implementation lives in `src/desktop/control_worker.py`, `src/desktop/commands.py`, `src/desktop/window_gate.py`, and `src/desktop/uia_control.py`. The original licence texts are available in the linked repositories (`LICENSE` and `NOTICE` for OpenUltron/OpenJarvis; `LICENSE` for Parachuting).
+
 ## Python Runtime & Core Dependencies (`pyproject.toml` & installed venv metadata)
 
 Note: `pyproject.toml` declares `dependencies = []` during architecture phases; the packages below are installed in the local runtime environment.
