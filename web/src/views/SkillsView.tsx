@@ -1,11 +1,23 @@
+import { useState } from "react";
 import { useResource } from "../lib/useResource";
 import { api } from "../lib/api";
 import { Chip, ErrorState, Loading, ViewHead, EmptyState } from "../components/ui";
 
 export function SkillsView() {
   const skills = useResource(() => api.skills(), []);
+  const [selectedSkill, setSelectedSkill] = useState<{ name: string; body: string } | null>(null);
 
   const list = skills.data?.skills ?? [];
+  const agentSkills = skills.data?.agent_skills ?? [];
+
+  async function openAgentSkill(name: string) {
+    if (selectedSkill?.name === name) {
+      setSelectedSkill(null);
+      return;
+    }
+    const detail = await api.agentSkill(name);
+    setSelectedSkill({ name: detail.name, body: detail.body });
+  }
 
   return (
     <div className="view-inner">
@@ -44,6 +56,33 @@ export function SkillsView() {
             );
           })}
         </div>
+      ) : null}
+
+      {agentSkills.length ? (
+        <section style={{ marginTop: 24 }}>
+          <h3 style={{ marginBottom: 8 }}>Agent Skills (SKILL.md)</h3>
+          <div className="grid-cards">
+            {agentSkills.map((s) => (
+              <article className="card" key={s.name}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <h3>{s.name}</h3>
+                  <Chip tone="accent">lazy loaded</Chip>
+                </div>
+                <p>{s.description}</p>
+                <div className="card-foot">
+                  <button type="button" className="btn btn-ghost" onClick={() => void openAgentSkill(s.name)}>
+                    {selectedSkill?.name === s.name ? "Hide details" : "Inspect SKILL.md"}
+                  </button>
+                </div>
+                {selectedSkill?.name === s.name ? (
+                  <pre className="mono-sm" style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>
+                    {selectedSkill.body}
+                  </pre>
+                ) : null}
+              </article>
+            ))}
+          </div>
+        </section>
       ) : null}
     </div>
   );

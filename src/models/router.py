@@ -6,8 +6,12 @@ Canonical Reference:
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from src.storage.paths import get_default_data_dir
 
 from src.config.policy_models import NetworkMode, ResolvedConfiguration, SecurityPolicy
 from src.models.domain import (
@@ -47,6 +51,9 @@ class ModelRouter:
             TaskCategory.VISION: "vision",
         }
 
+    def _routing_file(self, path: Optional[Path] = None) -> Path:
+        return Path(path) if path is not None else (get_default_data_dir() / "model_routing.json")
+
     def get_task_mappings(self) -> Dict[str, str]:
         """Return editable snapshot of task-category -> model/alias mappings."""
         return {cat.value: alias for cat, alias in self._task_aliases.items()}
@@ -58,6 +65,32 @@ class ModelRouter:
         if not clean:
             raise ValueError("Model target cannot be empty.")
         self._task_aliases[cat] = clean
+
+    def save_task_mappings(self, path: Optional[Path] = None) -> Path:
+        """Persist current task-category -> model/alias mappings to JSON."""
+        target = self._routing_file(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(self.get_task_mappings(), indent=2), encoding="utf-8")
+        return target
+
+    def load_task_mappings(self, path: Optional[Path] = None) -> bool:
+        """Load persisted task-category mappings if present. Returns True if loaded."""
+        target = self._routing_file(path)
+        if not target.exists():
+            return False
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Could not load model routing from %s: %s", target, exc)
+            return False
+        if not isinstance(raw, dict):
+            return False
+        for k, v in raw.items():
+            try:
+                self.set_task_mapping(k, v)
+            except (ValueError, KeyError):
+                logger.debug("Ignoring unknown task mapping %r=%r", k, v)
+        return True
 
     def route(
         self,

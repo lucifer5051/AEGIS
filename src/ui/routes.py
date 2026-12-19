@@ -506,6 +506,36 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             "checked_at": _iso_now(),
         }
 
+    @router.get("/api/models/routing")
+    async def get_model_routing(request: Request):
+        check_token(request)
+        app = get_app()
+        gateway = _pick(app, "model_gateway", "_model_gateway")
+        m_router = getattr(gateway, "router", None)
+        if m_router is None:
+            return {"mappings": {}, "persisted": False}
+        m_router.load_task_mappings()
+        return {"mappings": m_router.get_task_mappings(), "persisted": True}
+
+    @router.put("/api/models/routing")
+    async def put_model_routing(request: Request, body: Dict[str, Any] = Body(...)):
+        check_token(request)
+        app = get_app()
+        gateway = _pick(app, "model_gateway", "_model_gateway")
+        m_router = getattr(gateway, "router", None)
+        if m_router is None:
+            raise HTTPException(status_code=503, detail="Model router is unavailable.")
+        mappings = body.get("mappings")
+        if not isinstance(mappings, dict):
+            raise HTTPException(status_code=422, detail="'mappings' object is required.")
+        try:
+            for category, target in mappings.items():
+                m_router.set_task_mapping(str(category), str(target))
+            m_router.save_task_mappings()
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return {"mappings": m_router.get_task_mappings(), "saved": True}
+
     # --------------------------------------------------------------- agents
 
     @router.get("/api/agents")
@@ -525,13 +555,28 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         check_token(request)
         app = get_app()
         try:
+            from src.skills.agent_skills import discover_agent_skills
             from src.skills.marketplace import list_installed_and_available_skills
 
             registry = _pick(app, "skill_registry", "_skill_registry")
             skills = list_installed_and_available_skills(registry)
+            agent_skills = [
+                {"name": s.name, "description": s.description}
+                for s in discover_agent_skills()
+            ]
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Could not list skills: {exc}")
-        return {"skills": _dump(skills)}
+        return {"skills": _dump(skills), "agent_skills": agent_skills}
+
+    @router.get("/api/skills/agent/{skill_name}")
+    async def get_agent_skill(skill_name: str, request: Request):
+        check_token(request)
+        from src.skills.agent_skills import load_agent_skill
+
+        doc = load_agent_skill(skill_name)
+        if doc is None:
+            raise HTTPException(status_code=404, detail=f"Agent skill '{skill_name}' not found.")
+        return {"name": doc.name, "description": doc.description, "body": doc.body}
 
     # ------------------------------------------------------------ workflows
 

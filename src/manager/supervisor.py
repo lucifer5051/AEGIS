@@ -1925,7 +1925,9 @@ class Supervisor:
                         capability_gap=gap,
                     )
                 if shortlist:
-                    shortlist_names = [t.name for t in shortlist]
+                    shortlist_names = self._select_planner_tools(
+                        goal_text, {t.name: t for t in shortlist}, max_tools=8
+                    )
 
         effective_planning_mode = planning_mode or self._planning_mode
         if effective_planning_mode == "incremental" and hasattr(planner, "provider"):
@@ -2343,6 +2345,23 @@ class Supervisor:
                     new_obs_history.append(
                         f"Step '{planned_step.description}' [{planned_step.tool}] failed: {sanitized_obs}"
                     )
+                    compacted_note = self._maybe_compact_observations(
+                        context_ir.active_goal, new_obs_history
+                    )
+                    if compacted_note is not None:
+                        existing_compact_cps = self._store.list_checkpoints(task.task_id)
+                        self._store.create_checkpoint(
+                            task_id=task.task_id,
+                            step_id=step_record.step_id,
+                            checkpoint_seq=len(existing_compact_cps) + 1,
+                            snapshot={
+                                "event": "CONTEXT_COMPACTED",
+                                "note": compacted_note,
+                            },
+                        )
+                        new_obs_history = [
+                            f"Compacted state: {json.dumps(compacted_note)}"
+                        ] + new_obs_history[-2:]
                     new_recent_events = list(context_ir.recent_events)
                     new_recent_events.append(
                         f"Replan #{replan_count}: completed {len(completed_steps)} steps; step '{planned_step.description}' failed."

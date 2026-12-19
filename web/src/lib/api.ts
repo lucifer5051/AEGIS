@@ -298,8 +298,22 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
   models: () => request<ModelsResponse>("/api/models"),
+  modelRouting: () => request<{ mappings: Record<string, string>; persisted: boolean }>("/api/models/routing"),
+  saveModelRouting: (mappings: Record<string, string>) =>
+    request<{ mappings: Record<string, string>; saved: boolean }>("/api/models/routing", {
+      method: "PUT",
+      body: JSON.stringify({ mappings }),
+    }),
   agents: () => request<{ agents: AgentProfile[] }>("/api/agents"),
-  skills: () => request<{ skills: SkillRecord[] }>("/api/skills"),
+  skills: () =>
+    request<{
+      skills: SkillRecord[];
+      agent_skills?: { name: string; description: string }[];
+    }>("/api/skills"),
+  agentSkill: (name: string) =>
+    request<{ name: string; description: string; body: string }>(
+      `/api/skills/agent/${encodeURIComponent(name)}`,
+    ),
   workflows: () => request<{ workflows: Record<string, unknown>[] }>("/api/workflows"),
   tasks: () => request<{ tasks: TaskRecord[] }>("/api/tasks/recent"),
   task: (id: string) => request<Record<string, unknown>>(`/api/task/${encodeURIComponent(id)}`),
