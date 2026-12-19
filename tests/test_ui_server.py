@@ -507,3 +507,39 @@ def test_approve_completed_file_task_records_file_card(tmp_path, monkeypatch):
     assert "```generate-file" in content
     assert "solar.pdf" in content
     assert "/api/artifacts/download?name=solar.pdf" in content
+
+
+def test_unattended_available_when_runtime_exposes_conn_only():
+    """Runtime keeps its SQLite handle as `_conn`; /api/unattended must find it."""
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    app = types.SimpleNamespace(_conn=conn)
+    client = _make_client(app)
+    r = client.get("/api/unattended", headers={"X-SAGE-Token": TOKEN})
+    assert r.status_code == 200
+    assert "running" in r.json()
+
+
+def test_desktop_control_approval_card_and_approve_resumes_worker():
+    from types import SimpleNamespace
+    from src.ui.routes import pending_desktop_control_approval
+
+    rec = _make_approval(request_id="r-ctrl")
+    calls = []
+    worker = SimpleNamespace(
+        pending_approval=lambda: {"approval_id": "r-ctrl", "control": "launch: Calculator"},
+        approve_pending=lambda request_id, decision: calls.append((request_id, decision)) or True,
+    )
+    app = _make_sage_app(approvals=[rec])
+    app._desktop_control_worker = worker
+    app._approval_store.get_request.return_value = rec
+
+    payload = pending_desktop_control_approval(app)
+    assert payload is not None
+    assert payload["request_id"] == "r-ctrl"
+    assert payload["desktop_control"] is True
+
+    client = _make_client(app)
+    r = client.post("/api/approval/r-ctrl/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
+    assert r.status_code == 200
+    assert calls == [("r-ctrl", "approve")]
+    app._approval_store.approve_request.assert_not_called()

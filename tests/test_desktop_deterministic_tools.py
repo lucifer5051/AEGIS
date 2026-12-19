@@ -208,12 +208,15 @@ def test_open_local_file_refuses_missing_and_unknown_app(tmp_path: Path):
     assert launched == []
 
 
-def test_open_local_file_defaults_to_the_configured_browser(tmp_path: Path):
+def test_open_local_file_defaults_to_the_configured_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import src.desktop.browser_resolver as resolver_mod
+
     backend = _FakeNotepad()
     launched: List[Tuple[str, str]] = []
     neo = tmp_path / "BrowserClaw" / "Application" / "chrome.exe"
     neo.parent.mkdir(parents=True, exist_ok=True)
     neo.write_bytes(b"MZ")
+    monkeypatch.setattr(resolver_mod, "neo_path", lambda: str(neo))
 
     def _launcher(exe: str, path: str) -> None:
         launched.append((exe, path))
@@ -268,21 +271,28 @@ def test_tools_register_with_broker_and_previews_are_explicit(tmp_path: Path):
 # Opening a web page: real browser executable, http(s) only, no page actions.
 # ---------------------------------------------------------------------------
 
-def test_open_web_page_launches_browser_with_url(tmp_path: Path):
+def test_open_web_page_launches_browser_with_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import src.desktop.browser_resolver as resolver_mod
+
     calls: List[Tuple[str, str]] = []
     backend = _FakeNotepad()
+    neo = tmp_path / "BrowserClaw" / "Application" / "chrome.exe"
+    neo.parent.mkdir(parents=True, exist_ok=True)
+    neo.write_bytes(b"MZ")
+    monkeypatch.setattr(resolver_mod, "neo_path", lambda: str(neo))
     tools, _ = _make_tools(
         tmp_path,
         backend,
         launcher=lambda exe, arg: calls.append((exe, arg)),
         resolver=lambda exe: r"C:\Program Files\Edge\msedge.exe",
-        browser_executable=r"C:\Program Files\Edge\msedge.exe",
+        browser_executable=str(neo),
     )
 
     result = tools.open_web_page("https://www.youtube.com")
 
-    assert result == {"url": "https://www.youtube.com", "browser": "msedge.exe", "launched": True}
-    assert calls == [(r"C:\Program Files\Edge\msedge.exe", "https://www.youtube.com")]
+    # BrowserOS neo only: the started exe is neo's full path, never Edge/Chrome.
+    assert result == {"url": "https://www.youtube.com", "browser": "chrome.exe", "launched": True}
+    assert calls == [(str(neo), "https://www.youtube.com")]
 
 
 @pytest.mark.parametrize(
@@ -308,40 +318,61 @@ def test_open_web_page_rejects_anything_but_plain_https(tmp_path: Path, url: str
         tools.open_web_page(url)
 
 
-def test_open_local_file_routes_urls_to_the_browser(tmp_path: Path):
+def test_open_local_file_routes_urls_to_the_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import src.desktop.browser_resolver as resolver_mod
+
     calls: List[Tuple[str, str]] = []
     backend = _FakeNotepad()
+    neo = tmp_path / "BrowserClaw" / "Application" / "chrome.exe"
+    neo.parent.mkdir(parents=True, exist_ok=True)
+    neo.write_bytes(b"MZ")
+    monkeypatch.setattr(resolver_mod, "neo_path", lambda: str(neo))
     tools, _ = _make_tools(
         tmp_path,
         backend,
         launcher=lambda exe, arg: calls.append((exe, arg)),
         resolver=lambda exe: r"C:\Program Files\Edge\msedge.exe",
-        browser_executable=r"C:\Program Files\Edge\msedge.exe",
+        browser_executable=str(neo),
     )
 
     tools.open_local_file("https://www.youtube.com", app="browser")
 
-    assert calls == [(r"C:\Program Files\Edge\msedge.exe", "https://www.youtube.com")]
+    assert calls == [(str(neo), "https://www.youtube.com")]
 
 
-def test_browser_names_resolve_to_the_one_browser(tmp_path: Path):
-    from src.desktop.browser_resolver import resolve_browser
+def test_browser_names_resolve_to_the_one_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import src.desktop.browser_resolver as resolver_mod
+
+    neo = tmp_path / "BrowserClaw" / "Application" / "chrome.exe"
+    neo.parent.mkdir(parents=True, exist_ok=True)
+    neo.write_bytes(b"MZ")
+    monkeypatch.setattr(resolver_mod, "neo_path", lambda: str(neo))
+    browser_words = {"browser", "broswser", "chrome", "neo", "browseros", "firefox"}
+    monkeypatch.setattr(
+        resolver_mod,
+        "resolve_browser",
+        lambda name: str(neo) if str(name).strip().lower() in browser_words else None,
+    )
 
     _, policy = _make_tools(
         tmp_path,
         _FakeNotepad(),
         allowed_apps=["notepad.exe", "msedge.exe"],
-        browser_executable=r"C:\fake\BrowserClaw\Application\chrome.exe",
+        browser_executable=str(neo),
     )
 
-    # Every browser word — vague or named — means the one browser SAGE opens.
+    # Every browser word — vague or named — means the one browser SAGE opens,
+    # allowed by FULL PATH: chrome.exe is not in allowed_applications.
     assert policy.validate_application_launch("browser") == "chrome.exe"
     assert policy.validate_application_launch("broswser") == "chrome.exe"
     assert policy.validate_application_launch("Chrome") == "chrome.exe"
-    if resolve_browser("chrome"):
-        assert policy.validate_application_launch("neo") == "chrome.exe"
-        assert policy.validate_application_launch("browseros") == "chrome.exe"
-        assert policy.validate_application_launch("Firefox") == "chrome.exe"
+    assert policy.validate_application_launch("neo") == "chrome.exe"
+    assert policy.validate_application_launch("browseros") == "chrome.exe"
+    assert policy.validate_application_launch("Firefox") == "chrome.exe"
+    assert policy.validate_application_launch(str(neo)) == "chrome.exe"
+    # Another browser's full path is refused even when it is also chrome.exe.
+    with pytest.raises(DesktopSecurityError, match="BrowserOS neo"):
+        policy.validate_application_launch(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
     # An unknown name fails closed and names the one browser.
     with pytest.raises(DesktopSecurityError, match="not in the permitted application allowlist"):
         policy.validate_application_launch("notabrowser")

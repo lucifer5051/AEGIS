@@ -572,7 +572,20 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                             task_state = getattr(getattr(t_res, "state", None), "value", None)
                 return rec, task_state
 
-            rec, task_state = await asyncio.to_thread(_do_approve)
+            desktop_resumed = False
+            worker = getattr(_sage_app, "_desktop_control_worker", None)
+            if worker is not None:
+                try:
+                    pending = worker.pending_approval()
+                    if pending and str(pending.get("approval_id")) == request_id:
+                        desktop_resumed = bool(await asyncio.to_thread(worker.approve_pending, request_id, "approve"))
+                except Exception:
+                    logger.debug("Could not resume desktop control for %s", request_id, exc_info=True)
+            if desktop_resumed:
+                rec = _sage_app.approval_store.get_request(request_id)
+                task_state = None
+            else:
+                rec, task_state = await asyncio.to_thread(_do_approve)
 
             def _task_failure_reason() -> str:
                 try:
@@ -597,7 +610,9 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 status="APPROVED",
                 request_id=request_id,
             )
-            if task_state is None:
+            if desktop_resumed:
+                outcome = "Approved. Continuing the desktop-control step now."
+            elif task_state is None:
                 outcome = "Approved. The approved step will now run."
             elif task_state == "COMPLETED":
                 audit = await asyncio.to_thread(audit_task_outcome, rec.task_id)
@@ -657,7 +672,20 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                                 task_state = getattr(getattr(t_res, "state", None), "value", None)
                 return rec, task_state
 
-            rec, task_state = await asyncio.to_thread(_do_reject)
+            desktop_rejected = False
+            worker = getattr(_sage_app, "_desktop_control_worker", None)
+            if worker is not None:
+                try:
+                    pending = worker.pending_approval()
+                    if pending and str(pending.get("approval_id")) == request_id:
+                        desktop_rejected = bool(await asyncio.to_thread(worker.approve_pending, request_id, "reject"))
+                except Exception:
+                    logger.debug("Could not reject desktop control for %s", request_id, exc_info=True)
+            if desktop_rejected:
+                rec = _sage_app.approval_store.get_request(request_id)
+                task_state = None
+            else:
+                rec, task_state = await asyncio.to_thread(_do_reject)
             bus = get_event_bus()
             bus.emit(
                 EventType.APPROVAL_REJECTED,

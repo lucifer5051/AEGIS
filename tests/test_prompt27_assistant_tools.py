@@ -232,6 +232,16 @@ def test_write_pdf_refuses_overwrite(tmp_path):
         write_pdf(target, "T", "body")
 
 
+_FULL_REPORT = (
+    "Introduction\n\n"
+    + ("Solar power converts sunlight into electricity with steadily falling costs. " * 90)
+    + "\n\nFindings\n\n"
+    + "Sources: https://en.wikipedia.org/wiki/Solar_energy "
+    + "https://www.iea.org/energy-system/renewables/solar-pv "
+    + "https://www.nrel.gov/research/re-photovoltaics.html\n"
+)
+
+
 def test_make_pdf_writes_only_to_artifacts_never_cwd(tmp_path, monkeypatch):
     # Round 5: make_pdf must write into SAGE_HOME/artifacts regardless of the
     # process cwd; the repo/workspace must stay clean and the card must carry
@@ -244,7 +254,7 @@ def test_make_pdf_writes_only_to_artifacts_never_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(workspace)  # cwd must be irrelevant
     result = broker.invoke(
         "make_pdf",
-        {"title": "Solar", "text": "Summary body", "filename": "solar.pdf"},
+        {"title": "Solar Power Report", "text": _FULL_REPORT, "filename": "solar.pdf"},
         actor="test",
     )
     assert result.status == ToolResultStatus.SUCCESS, result.error_summary
@@ -261,7 +271,7 @@ def test_make_pdf_writes_only_to_artifacts_never_cwd(tmp_path, monkeypatch):
     # second write must pick a unique name, not overwrite and not crash
     again = broker.invoke(
         "make_pdf",
-        {"title": "Solar", "text": "Summary body", "filename": "solar.pdf"},
+        {"title": "Solar Power Report", "text": _FULL_REPORT, "filename": "solar.pdf"},
         actor="test",
     )
     assert again.status == ToolResultStatus.SUCCESS, again.error_summary
@@ -555,3 +565,63 @@ def test_intent_routes_cover_research_pdf_email():
     for tool in ("web_research", "make_pdf", "email_send"):
         assert tool in research["prefer"]
     assert any(tool.startswith("windows.") for tool in research.get("exclude", []))
+
+
+def test_make_pdf_quality_gate_rejects_thin_report_and_accepts_complete_one(tmp_path, monkeypatch):
+    from src.tools.assistant import pdf_quality_gaps
+
+    assert "a real descriptive title" in pdf_quality_gaps("", "body")
+    gaps = pdf_quality_gaps("Solar Power Report", "Summary body")
+    assert any("600 words" in g for g in gaps)
+    assert any("3 distinct cited" in g for g in gaps)
+    assert any("section headings" in g for g in gaps)
+    assert pdf_quality_gaps("Solar Power Report", _FULL_REPORT) == []
+
+    conn, _authority, broker, _store, _workspace = _setup(
+        tmp_path, monkeypatch, AutonomyTier.FULL_BOUNDED
+    )
+    result = broker.invoke(
+        "make_pdf",
+        {"title": "Solar Power Report", "text": "Summary body", "filename": "thin.pdf"},
+        actor="test",
+    )
+    assert result.status == ToolResultStatus.ERROR
+    assert "600 words" in (result.error_summary or "")
+    conn.close()
+
+
+def test_compose_research_report_builds_a_cited_gate_passing_pdf_text():
+    from src.tools.assistant import compose_research_report, parse_research_sources, pdf_quality_gaps
+
+    raw = (
+        "--- BEGIN UNTRUSTED EXTERNAL CONTENT ---\n"
+        "[1] Abacus <https://en.wikipedia.org/wiki/Abacus>\n"
+        + ("An abacus is a hand-operated calculating tool. " * 40)
+        + "\n[2] Roman abacus <https://en.wikipedia.org/wiki/Roman_abacus>\n"
+        + ("Romans used portable counting boards. " * 40)
+        + "\n[3] Suanpan <https://en.wikipedia.org/wiki/Suanpan>\n"
+        + ("The suanpan is a Chinese abacus. " * 40)
+    )
+    assert len(parse_research_sources(raw)) == 3
+    title, report = compose_research_report(
+        "make a pdf about the history of the abacus and give it here", [raw]
+    )
+    assert title == "The history of the abacus"
+    assert pdf_quality_gaps(title, report) == []
+    assert "https://en.wikipedia.org/wiki/Suanpan" in report
+
+
+def test_reconcile_appended_fetched_pages_for_thin_extracts():
+    from src.tools.assistant import compose_research_report, parse_research_sources, pdf_quality_gaps
+
+    extracts = "[1] Abacus <https://en.wikipedia.org/wiki/Abacus>\nShort extract."
+    pages = [
+        f"[{i}] Source {i} <https://en.wikipedia.org/wiki/Topic_{i}>\n" + ("Long page text. " * 80)
+        for i in range(1, 4)
+    ]
+    assert len(parse_research_sources(extracts)) == 1
+    title, report = compose_research_report(
+        "make a pdf about the abacus", [extracts, *pages], fallback_title="History of the Abacus"
+    )
+    assert title == "History of the Abacus"
+    assert pdf_quality_gaps(title, report) == []

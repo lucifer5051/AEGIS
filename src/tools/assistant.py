@@ -21,7 +21,7 @@ import os
 import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.tools.email_sender import (
     MAX_BODY,
@@ -186,6 +186,89 @@ def resolve_pdf_path(filename: str, workspace_roots: Sequence[Path]) -> Path:
     return candidate
 
 
+_URL_RE = re.compile(r"https?://[^\s)\]>\"',;]+")
+_HEADING_RE = re.compile(r"^\s*(?:#{1,4}\s+\S|\*\*[^*\n]{2,80}\*\*\s*$|[A-Z][A-Za-z0-9 ,&/():_-]{2,80}\s*$)")
+_RESEARCH_BLOCK_RE = re.compile(r"^\[(\d+)\]\s+(.*?)\s+<([^>]+)>\s*$")
+
+
+def parse_research_sources(text: str) -> List[tuple]:
+    """Extract (title, url, extract) blocks from web_research tool output."""
+    sources: List[tuple] = []
+    title = ""
+    url = ""
+    body: List[str] = []
+
+    def flush() -> None:
+        if url:
+            sources.append((title or url, url, " ".join(body).strip()))
+
+    for line in (text or "").splitlines():
+        line = line.strip()
+        match = _RESEARCH_BLOCK_RE.match(line)
+        if match:
+            flush()
+            title, url, body = match.group(2).strip(), match.group(3).strip(), []
+        elif url and line and "UNTRUSTED EXTERNAL CONTENT" not in line:
+            body.append(line)
+    flush()
+    return sources
+
+
+def compose_research_report(
+    goal: str, observation_texts: Sequence[str], fallback_title: str = ""
+) -> Tuple[str, str]:
+    """Build a full cited report from research results when model text is thin."""
+    sources: List[tuple] = []
+    seen = set()
+    for text in observation_texts:
+        for title, url, body in parse_research_sources(str(text or "")):
+            if url not in seen:
+                seen.add(url)
+                sources.append((title, url, body))
+    topic = (fallback_title or "").strip()
+    if not topic or topic.lower() == "untitled":
+        topic = re.sub(
+            r"^(please\s+)?(do\s+research\s+on|research|make\s+a\s+pdf\s+about|write\s+a\s+report\s+on)\s+",
+            "",
+            goal.strip(),
+            flags=re.I,
+        )
+        topic = re.sub(r"\s+and\s+(give|send|share)\s+.*$", "", topic, flags=re.I).strip(" .?!") or "Research Report"
+        topic = topic[:1].upper() + topic[1:]
+    lines = [
+        "Overview",
+        "",
+        f"This report covers {topic} and draws on {len(sources)} cited sources.",
+        "",
+    ]
+    for index, (title, url, body) in enumerate(sources, start=1):
+        lines.extend([f"Section {index}: {title}", "", body or f"Source: {url}", f"Source URL: {url}", ""])
+    lines.extend(["Sources", ""])
+    for title, url, _body in sources:
+        lines.append(f"- {title}: {url}")
+    return topic, "\n".join(lines)
+
+
+def pdf_quality_gaps(title: str, text: str) -> List[str]:
+    """Return the report requirements a PDF's title/text do not meet yet."""
+    gaps: List[str] = []
+    if not title.strip() or title.strip().lower() == "untitled":
+        gaps.append("a real descriptive title")
+    if len(text.split()) < 600:
+        gaps.append(f"at least 600 words (got {len(text.split())})")
+    headings = [
+        line
+        for line in text.splitlines()
+        if _HEADING_RE.match(line) and not _URL_RE.search(line)
+    ]
+    if len(headings) < 2:
+        gaps.append("at least two section headings")
+    urls = {u.rstrip(".,)") for u in _URL_RE.findall(text)}
+    if len(urls) < 3:
+        gaps.append(f"at least 3 distinct cited source URLs (got {len(urls)})")
+    return gaps
+
+
 class _MakePdfHandler:
     def __init__(self, workspace_roots: Sequence[Path]) -> None:
         self._roots = list(workspace_roots) or [output_dir()]
@@ -193,6 +276,14 @@ class _MakePdfHandler:
     def __call__(self, args: Dict[str, Any], scope: Any = None) -> str:
         title = str(args.get("title", "")).strip() or "Untitled"
         text = str(args.get("text", ""))
+        gaps = pdf_quality_gaps(title, text)
+        if gaps:
+            err = ValueError("make_pdf refused:" + "; ".join(gaps))
+            err.policy_hint = (
+                "The report needs " + "; ".join(gaps)
+                + ". Write a full report with titled sections and cite the research sources."
+            )
+            raise err
         raw_name = str(args.get("filename") or "").strip() or f"{slugify(title)}.pdf"
         # Keep the strict name rule (bare .pdf file name, no traversal):
         # generate_file sanitizes odd names silently, make_pdf must refuse them.

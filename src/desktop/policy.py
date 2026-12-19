@@ -542,17 +542,29 @@ class WindowsDesktopToolPolicy:
                 f"Application target contains path traversal sequence '..': '{cleaned}'"
             )
 
-        # A full executable path is allowlisted only when it is BrowserOS neo's
-        # exact install path: Chrome and neo are both chrome.exe, so the name
-        # alone cannot tell them apart.
+        # A full executable path is allowlisted by FULL PATH: BrowserOS neo's
+        # exact install path is allowed (Chrome and neo are both chrome.exe, so
+        # the name alone cannot tell them apart); any other browser path is
+        # refused; a non-browser app is allowed when its exe is allowlisted.
         if Path(cleaned).is_absolute() or "/" in cleaned or "\\" in cleaned:
-            from src.desktop.browser_resolver import neo_path
+            from src.desktop.browser_resolver import known_browser_names, neo_path
 
+            base = Path(cleaned).name.lower()
             if os.path.normcase(os.path.abspath(cleaned)) == os.path.normcase(os.path.abspath(neo_path())):
-                return Path(cleaned).name.lower()
+                return base
+            browser_names = {name.lower() for name in known_browser_names()} | {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"}
+            if base in browser_names:
+                raise DesktopSecurityError(
+                    f"Application path '{cleaned}' is not BrowserOS neo ({neo_path()}). "
+                    "SAGE opens neo only.",
+                    reason_code=DESKTOP_FOREGROUND_DENIED,
+                )
+            if base in self._allowed_apps_norm:
+                return base
             raise DesktopSecurityError(
                 f"Application path '{cleaned}' is not in the permitted application "
-                f"allowlist. Only BrowserOS neo is allowed by path: {neo_path()}.",
+                f"allowlist: {sorted(self._allowed_apps_norm)}. BrowserOS neo is allowed "
+                f"by full path only: {neo_path()}.",
                 reason_code=DESKTOP_FOREGROUND_DENIED,
             )
 
@@ -572,7 +584,8 @@ class WindowsDesktopToolPolicy:
                         f"({neo_path()}). SAGE opens neo only.",
                         reason_code=DESKTOP_FOREGROUND_DENIED,
                     )
-                base_name = Path(resolved).name.lower()
+                # Allowed by FULL PATH: the neo path itself, whatever its exe name.
+                return Path(resolved).name.lower()
             else:
                 from src.desktop.browser_resolver import installed_browsers, known_browser_names, neo_path
 

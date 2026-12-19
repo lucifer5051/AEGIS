@@ -25,6 +25,7 @@ import logging
 import os
 import queue
 import re
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -261,6 +262,31 @@ def pending_approval_for_task(app: Any, task_id: Any) -> Optional[Dict[str, Any]
                 return approval_payload(app, approval)
     except Exception:
         logger.debug("Could not list pending approvals", exc_info=True)
+    return None
+
+
+def pending_desktop_control_approval(app: Any) -> Optional[Dict[str, Any]]:
+    """Return the desktop-control worker's waiting approval as a chat card."""
+    worker = _pick(app, "_desktop_control_worker", "desktop_control_worker")
+    if worker is None:
+        return None
+    try:
+        pending = worker.pending_approval()
+    except Exception:
+        logger.debug("Could not read desktop control approval", exc_info=True)
+        return None
+    if not pending or not pending.get("approval_id"):
+        return None
+    approval_id = str(pending["approval_id"])
+    store = _pick(app, "approval_store", "_approval_store")
+    try:
+        for approval in (store.list_pending() if store is not None else []):
+            if getattr(approval, "request_id", None) == approval_id:
+                payload = approval_payload(app, approval)
+                payload["desktop_control"] = True
+                return payload
+    except Exception:
+        logger.debug("Could not match desktop control approval %s", approval_id, exc_info=True)
     return None
 
 
@@ -635,7 +661,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         runner = getattr(app, "_unattended_runner", None)
         if runner is not None:
             return runner
-        conn = _pick(app, "_state_db", "state_db", "db_conn") or _scheduler_conn()
+        conn = _pick(app, "_conn", "db_conn", "_state_db", "state_db") or _scheduler_conn()
         store = _pick(app, "_scheduler_store", "scheduler_store")
 
         def task_source():
@@ -1028,22 +1054,70 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
     # it" only makes sense against the previous request. Planning such a message
     # on its own produces a bogus new goal (e.g. creating "untitled").
     _FOLLOWUP_MAX_WORDS = 12
-    _FOLLOWUP_CUES = re.compile(
+    #: Words that point back at the earlier turn instead of naming their own target.
+    _FOLLOWUP_BACKREF = re.compile(
+        r"\b(same|again|instead|it|that|them|this|those|there|previous|earlier)\b|"
+        r"\b(i said|i meant|like i said)\b|^that's not|^thats not",
+        re.IGNORECASE,
+    )
+    #: Short openers that do not name a subject by themselves ("no, shorter").
+    _FOLLOWUP_LEAD = re.compile(
         r"^(no|not|nope|yes|yeah|yep|i said|like i said|that's not|thats not|i meant|"
-        r"instead|actually|again|also|and |then |too |just |only |plus )",
+        r"instead|actually|again|also|and|then|too|just|only|plus)\b",
+        re.IGNORECASE,
+    )
+    #: Action verbs, artifact nouns and fillers that carry no subject of their own.
+    _NON_SUBJECT = frozenset(
+        "make create build generate produce draft write give send show bring bring put "
+        "do does did done get got take put use add change turn convert save export "
+        "print open play start stop set keep let put run go please kindly can could "
+        "would will should me my mine us our i you your the a an to for of on in at "
+        "into as as by with from and or but not very more less better shorter longer "
+        "smaller bigger again too also just only now ok okay yes yeah no nope this "
+        "that these those it its here there one some any all thing things stuff "
+        "version copy one pdf pdfs file files document documents report reports "
+        "summary list table chart image text answer reply response output".split()
+    )
+    _FOLLOWUP_TOPIC = re.compile(
+        r"\b(about|on|regarding|covering|explaining|comparing|into|around|related\s+to)\s+"
+        r"(?!me\b|it\b|that\b|this\b|them\b|those\b|these\b|us\b|here\b|my\b)[a-z0-9]",
         re.IGNORECASE,
     )
 
+    def _norm_msg(value: Any) -> str:
+        return " ".join(str(value or "").lower().split())
+
+    def _earlier_user(history: List[Any], text: str) -> List[str]:
+        current = _norm_msg(text)
+        return [
+            _norm_msg(getattr(m, "content", ""))
+            for m in history
+            if str(getattr(m, "role", "") or "").lower() == "user"
+            and _norm_msg(getattr(m, "content", ""))
+            and _norm_msg(getattr(m, "content", "")) != current
+        ]
+
+    def _names_own_subject(text: str) -> bool:
+        if _FOLLOWUP_TOPIC.search(text):
+            return True
+        tokens = re.findall(r"[a-z0-9']+", text.lower())
+        return any(tok not in _NON_SUBJECT and len(tok) > 2 for tok in tokens)
+
     def _is_followup(text: str, history: List[Any]) -> bool:
+        # A first message in a chat can never be a follow-up, and a message that
+        # names its own subject stands on its own without the earlier turn.
+        if not _earlier_user(history, text):
+            return False
         if len(text.split()) > _FOLLOWUP_MAX_WORDS:
             return False
-        if _FOLLOWUP_CUES.match(text):
-            return True
-        # Pronoun-only references ("play it", "open that") need prior context too.
         lowered = text.lower().strip()
-        if len(lowered.split()) <= 6 and re.search(r"\b(it|that|them|this|those|there)\b", lowered):
-            return any(str(getattr(m, "role", "") or "") == "user" for m in history)
-        return False
+        if _FOLLOWUP_BACKREF.search(lowered):
+            return True
+        lead = _FOLLOWUP_LEAD.match(lowered)
+        if not lead:
+            return False
+        rest = lowered[lead.end():].lstrip(" ,.:")
+        return not _names_own_subject(rest)
 
     def _resolve_followup(text: str, session_id: str) -> str:
         """Rewrite a short follow-up against the previous user request.
@@ -1485,6 +1559,8 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                             approval_payload = pending_approval_for_task(
                                 get_app(), detail.get("task_id")
                             )
+                        if approval_payload is None:
+                            approval_payload = pending_desktop_control_approval(get_app())
                         summary = _summarize_task(detail, approval_payload)
                         if approval_payload is not None:
                             # Every part of the turn gets its own approval card;

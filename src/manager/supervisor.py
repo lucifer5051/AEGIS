@@ -23,7 +23,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from src.decision.models import FastDecisionRequest, RequestContext
@@ -906,6 +906,8 @@ class Supervisor:
                 )
 
             # Step is PENDING: execute it
+            if step.tool_name == "make_pdf":
+                step = self._enrich_pdf_step(task, step)
             step_result = self._execute_step(task, step, actor=actor)
             if step_result.state == StepState.FAILED:
                 return self._store.transition_task_state(
@@ -926,6 +928,117 @@ class Supervisor:
         completed_task = self._store.transition_task_state(task_id, TaskState.COMPLETED)
         logger.info("Task completed: task_id=%r", task_id)
         return completed_task
+
+    def _ask_model_to_pick_tool(self, goal_text: str, catalog: Dict[str, Any]) -> List[Any]:
+        """Before refusing, show the model the real tool list and retry twice."""
+        from src.models.domain import ModelRequest, TaskCategory
+
+        tool_lines = "\n".join(
+            f"- {name}: {(getattr(t, 'description', '') or '').splitlines()[0]}"
+            for name, t in sorted(catalog.items())
+        )
+        prompt = (
+            f"Goal: {goal_text}\n\nAvailable tools:\n{tool_lines}\n\n"
+            "Pick the one tool that can make progress on this goal, or null if none can. "
+            'Reply with JSON only: {"tool": "<name>"} or {"tool": null}.'
+        )
+        for attempt in range(2):
+            try:
+                resp = self._model_gateway.generate(
+                    ModelRequest(
+                        prompt=prompt,
+                        task_category=TaskCategory.GENERAL_CHAT,
+                        max_tokens=200,
+                        temperature=0.0,
+                        request_id=f"tool-list-retry-{attempt}",
+                    ),
+                    allow_fallback=True,
+                )
+                text = str(getattr(resp, "content", "") or "")
+                match = re.search(r'"tool"\s*:\s*"([^"]+)"', text)
+                if match and match.group(1) in catalog:
+                    return [catalog[match.group(1)]]
+            except Exception:
+                logger.debug("Tool-list retry %d failed", attempt, exc_info=True)
+        return []
+
+    def _compose_full_pdf_report(
+        self,
+        goal: str,
+        fallback_title: str,
+        obs_texts: List[str],
+        project_id: Optional[str] = None,
+    ) -> Tuple[str, str]:
+        """Compose a cited report, fetching research/pages when extracts are thin."""
+        import json as _json
+
+        from src.tools.assistant import compose_research_report, parse_research_sources, pdf_quality_gaps
+
+        title, report = compose_research_report(goal, obs_texts, fallback_title=fallback_title)
+        if not pdf_quality_gaps(title, report) or self._tools is None:
+            return title, report
+        try:
+            catalog = self._tools.list_tools() or {}
+        except Exception:
+            return title, report
+        if "web_research" in catalog:
+            topic = title if title.lower() != "untitled" else goal
+            try:
+                research = self._tools.invoke(
+                    "web_research",
+                    {"query": topic, "max_sources": 5},
+                    actor="supervisor",
+                    project_id=project_id,
+                )
+                if getattr(research, "output", ""):
+                    obs_texts.append(str(research.output))
+                    title, report = compose_research_report(goal, obs_texts, fallback_title=fallback_title)
+            except Exception:
+                logger.debug("Automatic research before make_pdf failed", exc_info=True)
+        if pdf_quality_gaps(title, report) and "web_fetch_text" in catalog:
+            for index, (src_title, url, _body) in enumerate(
+                parse_research_sources("\n".join(obs_texts))[:3], start=1
+            ):
+                try:
+                    fetched = self._tools.invoke(
+                        "web_fetch_text", {"url": url}, actor="supervisor", project_id=project_id
+                    )
+                    raw = str(getattr(fetched, "output", "") or "")
+                    try:
+                        page = str(_json.loads(raw).get("text", ""))
+                    except Exception:
+                        page = raw
+                    if page:
+                        obs_texts.append(f"[{index}] {src_title} <{url}>\n{page}")
+                except Exception:
+                    logger.debug("Page fetch for %s failed", url, exc_info=True)
+            title, report = compose_research_report(goal, obs_texts, fallback_title=fallback_title)
+        return title, report
+
+    def _enrich_pdf_step(self, task: TaskRecord, step: StepRecord) -> StepRecord:
+        """Replace thin make_pdf text with a full report built from research results."""
+        from src.tools.assistant import pdf_quality_gaps
+
+        args = dict(step.arguments or {})
+        title = str(args.get("title", ""))
+        if not pdf_quality_gaps(title, str(args.get("text", ""))):
+            return step
+        goal = str(getattr(task, "title", "") or "")
+        obs_texts: List[str] = []
+        try:
+            for prior in self._store.list_task_steps(task.task_id):
+                if prior.tool_name in RESEARCH_TOOLS and prior.result_summary:
+                    obs_texts.append(str(prior.result_summary))
+        except Exception:
+            logger.debug("Could not read prior research steps", exc_info=True)
+        new_title, report = self._compose_full_pdf_report(
+            goal, title, obs_texts, project_id=getattr(task, "project_id", None)
+        )
+        if pdf_quality_gaps(new_title, report):
+            return step
+        args["title"] = new_title
+        args["text"] = report
+        return self._store.update_step_arguments(step.step_id, args)
 
     def _execute_step(
         self,
@@ -1583,6 +1696,8 @@ class Supervisor:
                     top_k=5,
                     min_score=0.1,
                 )
+                if not shortlist and self._model_gateway is not None:
+                    shortlist = self._ask_model_to_pick_tool(goal_text, catalog)
                 if not shortlist and self._model_gateway is not None:
                     gap = CapabilityGap(
                         task_text=goal_text,
@@ -2812,10 +2927,15 @@ class Supervisor:
         seen_calls: set[tuple[str, str]] = set()
         all_observations: List[StepObservation] = []
         completed_steps: List[Dict[str, Any]] = []
+        # Research budget is per task, not per resume: an approved search step
+        # must not reset the cap and invite the same search again.
+        used_research_calls = 0
         for s in steps:
             if s.state != StepState.COMPLETED:
                 continue
             tname = s.tool_name or s.action_name
+            if tname in RESEARCH_TOOLS:
+                used_research_calls += 1
             seen_calls.add((tname, json.dumps(s.arguments, sort_keys=True, default=str)))
             raw_obs = s.result_summary or ""
             trunc_obs = raw_obs[:800]
@@ -2852,6 +2972,7 @@ class Supervisor:
             start_step_idx=len(steps),
             routing_decision=None,
             t_start=t_start,
+            research_calls=used_research_calls,
         )
 
     def _run_incremental_loop(
@@ -2870,14 +2991,14 @@ class Supervisor:
         start_step_idx: int,
         routing_decision: Any,
         t_start: float,
+        research_calls: int = 0,
     ) -> "GoalExecutionResult":
         """Core bounded one-action-at-a-time loop."""
         from src.reasoning.models import ReasoningRequest
 
-        research_calls = 0
-
         catalog = self._tools.list_tools() if self._tools is not None else {}
         allowed_tools = list(shortlist_names) if shortlist_names is not None else sorted(catalog.keys())
+        research_rejections = 0
         tool_lines = []
         for name in allowed_tools:
             defn = catalog.get(name)
@@ -3042,6 +3163,25 @@ class Supervisor:
             # reword the same query until the step budget runs out.
             if tool_name in RESEARCH_TOOLS:
                 if research_calls >= MAX_RESEARCH_CALLS:
+                    research_rejections += 1
+                    if research_rejections > 2:
+                        # The model will not move on: end the task instead of
+                        # re-asking approval or looping to the step limit.
+                        err_msg = (
+                            f"Research budget of {MAX_RESEARCH_CALLS} calls is used up "
+                            "and the model kept searching; no deliverable was produced."
+                        )
+                        failed_task = self._store.transition_task_state(
+                            task.task_id, TaskState.FAILED, error_summary=err_msg
+                        )
+                        return GoalExecutionResult(
+                            goal_text=goal_text,
+                            success=False,
+                            synthesis=err_msg,
+                            task_record=failed_task,
+                            observations=all_observations,
+                            routing_decision=routing_decision,
+                        )
                     history_lines.append(
                         f"{step_idx + 1}. REJECTED {tool_name}: the research budget of "
                         f"{MAX_RESEARCH_CALLS} calls is used up. Do NOT search again. "
@@ -3051,6 +3191,28 @@ class Supervisor:
                     history_lines[:] = self._compact_history(history_lines)
                     continue
                 research_calls += 1
+            # A thin make_pdf text would be refused by the quality gate; when the
+            # research results already collected are enough, compose the full
+            # cited report from them instead of bouncing the model.
+            if tool_name == "make_pdf":
+                from src.tools.assistant import pdf_quality_gaps
+
+                if pdf_quality_gaps(str(args.get("title", "")), str(args.get("text", ""))):
+                    obs_texts = [
+                        str(getattr(o, "raw_output", None) or getattr(o, "output_summary", "") or "")
+                        for o in all_observations
+                        if getattr(o, "tool_name", "") in RESEARCH_TOOLS
+                    ]
+                    new_title, report = self._compose_full_pdf_report(
+                        goal_text,
+                        str(args.get("title", "")),
+                        obs_texts,
+                        project_id=getattr(task, "project_id", None),
+                    )
+                    if not pdf_quality_gaps(new_title, report):
+                        args = dict(args)
+                        args["title"] = new_title
+                        args["text"] = report
             # Item: a non-email task must never run email policy. The model may
             # invent a recipient (e.g. user@example.com on "play a song"); reject
             # the action here and feed the reason back instead of letting the

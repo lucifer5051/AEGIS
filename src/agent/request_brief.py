@@ -261,7 +261,21 @@ _EXTERNAL_PRONOUN_VERBS = {"send", "post", "share"}
 
 _FOLLOWUP_CUE = re.compile(
     r"^\s*(no|not|nope|instead|actually|yes|yeah|i said|i meant|again|and|"
-    r"also|then|too|just|only|plus|make it|do it|the other|now|ok(?:ay)?,?\s+)",
+    r"also|then|too|just|only|plus|make it|do it|do the same|same as|the other|now|ok(?:ay)?,?\s+)",
+    re.IGNORECASE,
+)
+
+# A request that names its own subject or artifact ("research batteries and
+# make a PDF, then give it here") resolves its own pronouns inside the turn.
+# Only a bare "send it" / "do the same" with no subject depends on history.
+_OWN_SUBJECT = re.compile(
+    r"\b(pdf|report|document|docx?|spreadsheet|xlsx?|csv|slides?|presentation|"
+    r"pptx?|markdown|md|txt|image|picture|chart|graph|table|list|summary|notes?|"
+    r"draft|letter|email|essay|article|guide|plan|script|code|memo|outline|"
+    r"explanation|analysis|overview|write-?up|briefing)\b"
+    r"|\b(?:about|on|regarding|covering|explaining|comparing|into|around|"
+    r"related\s+to)\s+(?!me\b|it\b|that\b|this\b|them\b|those\b|these\b|us\b|"
+    r"here\b|my\b|the\s+same\b)[a-z]{2,}",
     re.IGNORECASE,
 )
 
@@ -708,11 +722,16 @@ def classify_part(text: str, has_history: bool = False, has_attachments: bool = 
         cue_hits = 2
         references = ()
     if references and not has_history:
-        # "make a PDF and give it here" — "it" points at the artifact this same
-        # request creates, so it is not a dangling reference to history.
+        # "make a PDF and give it here", "research batteries and send it to me":
+        # the pronoun points at the artifact or topic this same request names,
+        # so it is not a dangling reference to history. A request that names its
+        # own subject never needs a missing antecedent.
         forward_ref = bool(
-            re.search(r"\b(create|make|build|generate|produce|draft|write)\b", lowered)
-            and re.search(r"\b(give|send|show|bring)\s+(?:it|that|them)\s*(?:here|to\s*me|in\s+(?:this\s+)?chat|over)\b", lowered)
+            _OWN_SUBJECT.search(lowered)
+            or (
+                re.search(r"\b(create|make|build|generate|produce|draft|write)\b", lowered)
+                and re.search(r"\b(give|send|show|bring)\s+(?:it|that|them)\s*(?:here|to\s+me|in\s+(?:this\s+)?chat|over)\b", lowered)
+            )
         )
         if not forward_ref:
             missing.append("what the reference points to")
@@ -1124,7 +1143,12 @@ def build_brief(
         for m in history
         if str(getattr(m, "role", "") or "").lower() == "user"
     ]
-    earlier_user = [m for m in earlier_user if m][-6:]
+    earlier_user = [m for m in earlier_user if m]
+    # The first message in a chat can never be a follow-up: callers may pass the
+    # current user turn at the tail of history, so drop it before deciding.
+    if earlier_user and earlier_user[-1] == _normalize(original):
+        earlier_user = earlier_user[:-1]
+    earlier_user = earlier_user[-6:]
     has_history = bool(earlier_user)
     history_blob = _turn_blob(history, budget_tokens=REFINE_HISTORY_TOKENS)
 

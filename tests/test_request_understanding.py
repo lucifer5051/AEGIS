@@ -255,3 +255,79 @@ def test_a_real_outward_send_still_asks_its_destination():
     brief = build_brief("Share the new pricing page.", tool_names=TOOLS)
     assert brief.question and "who or where" in brief.question.lower()
     assert any(part.category is PartCategory.EXTERNAL for part in brief.parts)
+
+
+TOPICS_20 = [
+    "batteries",
+    "vertical farming",
+    "algae",
+    "small modular reactors",
+    "solar power",
+    "wind turbines",
+    "heat pumps",
+    "green hydrogen",
+    "desalination",
+    "electric vehicles",
+    "ocean plastic",
+    "urban gardening",
+    "bees",
+    "perovskite solar cells",
+    "carbon capture",
+    "grid storage",
+    "microplastics",
+    "kelp farming",
+    "geothermal energy",
+    "tidal power",
+]
+
+RESEARCH_PHRASINGS = (
+    "do research on {topic}, make a PDF and give it here",
+    "research {topic} and send it to me as a PDF",
+    "look into {topic} and give me a report",
+    "write a summary about {topic}",
+    "do research on {topic}, make a PDF and give it to me",
+)
+
+
+@pytest.mark.parametrize(
+    "topic, template",
+    [
+        (topic, RESEARCH_PHRASINGS[index % len(RESEARCH_PHRASINGS)])
+        for index, topic in enumerate(TOPICS_20)
+    ],
+    ids=lambda value: value[:28] if isinstance(value, str) else str(value),
+)
+def test_first_message_with_its_own_topic_is_never_a_followup(topic, template):
+    # A first message in a chat can never be a follow-up, and a request that
+    # names its own topic or artifact never needs a missing antecedent.
+    text = template.format(topic=topic)
+    brief = build_brief(text, history=[], tool_names=TOOLS, allow_model=False)
+    assert not brief.question, (text, brief.question)
+    for part in brief.parts:
+        assert "what the reference points to" not in part.missing, (text, part.missing)
+
+
+def test_first_message_with_itself_in_history_is_not_a_followup():
+    # The chat route records the user turn before reading history; that copy
+    # must never count as an earlier turn.
+    text = "do research on algae, make a PDF and give it here"
+    history = [SimpleNamespace(role="user", content=text)]
+    brief = build_brief(text, history=history, tool_names=TOOLS, allow_model=False)
+    assert not brief.question, brief.question
+    assert brief.parts[0].category is not PartCategory.QUESTION
+
+
+def test_bare_pronoun_first_message_still_asks():
+    brief = build_brief("send it to me", history=[], tool_names=TOOLS, allow_model=False)
+    assert brief.question and "apply that to" in brief.question.lower()
+
+
+def test_genuine_followups_still_resolve():
+    previous = "do research on solar power, make a PDF and give it here"
+    for text in ("do the same for wind", "now do it for batteries", "make it shorter"):
+        history = [SimpleNamespace(role="user", content=previous)]
+        brief = build_brief(text, history=history, tool_names=TOOLS, allow_model=False)
+        assert not any("what the reference points to" in part.missing for part in brief.parts), (
+            text,
+            brief.parts,
+        )
