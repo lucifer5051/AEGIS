@@ -572,3 +572,105 @@ class ConfirmationGate:
                 "updated_at": now,
             }
         )
+
+
+# ==============================================================================
+# DAILY BRIEF ("What needs me today?")
+# ==============================================================================
+
+
+class DailyDraftSuggestion(BaseModel):
+    """Suggested reply draft that is NEVER sent without explicit user approval."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    recipient: str
+    subject: str
+    body: str
+    requires_approval: bool = True
+    sent: bool = False
+
+
+class DailyBrief(BaseModel):
+    """Compact read-only daily brief combining mail, calendar, and recent downloads."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    generated_at: str = Field(default_factory=_now_utc)
+    unread_mail: List[str] = Field(default_factory=list)
+    events_today: List[str] = Field(default_factory=list)
+    recent_downloads: List[str] = Field(default_factory=list)
+    suggested_drafts: List[DailyDraftSuggestion] = Field(default_factory=list)
+    sources_checked: List[str] = Field(default_factory=list)
+    sources_unavailable: List[str] = Field(default_factory=list)
+
+    def render_markdown(self) -> str:
+        """Format the daily brief as one short human-readable summary."""
+        lines = ["## Daily Brief", ""]
+        lines.append(f"**Unread Mail ({len(self.unread_mail)})**")
+        lines.extend([f"- {m}" for m in self.unread_mail] or ["- None (or mail connector disabled)"])
+        lines.append("")
+        lines.append(f"**Today's Calendar ({len(self.events_today)})**")
+        lines.extend([f"- {e}" for e in self.events_today] or ["- No events (or calendar connector disabled)"])
+        lines.append("")
+        lines.append(f"**Recent Downloads ({len(self.recent_downloads)})**")
+        lines.extend([f"- {d}" for d in self.recent_downloads] or ["- No recent files"])
+        if self.suggested_drafts:
+            lines.append("")
+            lines.append("**Suggested Drafts (NOT sent — approval required)**")
+            for dr in self.suggested_drafts:
+                lines.append(f"- To: {dr.recipient} | Subject: {dr.subject} — {dr.body[:140]}")
+        if self.sources_unavailable:
+            lines.append("")
+            lines.append("Unavailable sources: " + ", ".join(self.sources_unavailable))
+        return "\n".join(lines)
+
+
+def build_daily_brief(
+    *,
+    unread_mail: Optional[Sequence[str]] = None,
+    events_today: Optional[Sequence[str]] = None,
+    recent_downloads: Optional[Sequence[str]] = None,
+    suggested_drafts: Optional[Sequence[DailyDraftSuggestion]] = None,
+    max_items: int = 8,
+) -> DailyBrief:
+    """Build a bounded, read-only daily brief. Never sends mail or fabricates data."""
+    cap = max(1, min(int(max_items), 20))
+    checked: List[str] = []
+    unavailable: List[str] = []
+
+    if unread_mail is None:
+        unavailable.append("mail")
+        mail_list: List[str] = []
+    else:
+        checked.append("mail")
+        mail_list = [str(m).strip()[:200] for m in unread_mail if str(m).strip()][:cap]
+
+    if events_today is None:
+        unavailable.append("calendar")
+        ev_list: List[str] = []
+    else:
+        checked.append("calendar")
+        ev_list = [str(e).strip()[:200] for e in events_today if str(e).strip()][:cap]
+
+    if recent_downloads is None:
+        unavailable.append("downloads")
+        dl_list: List[str] = []
+    else:
+        checked.append("downloads")
+        dl_list = [str(d).strip()[:200] for d in recent_downloads if str(d).strip()][:cap]
+
+    # Force sent=False and requires_approval=True on every draft defensively.
+    safe_drafts = [
+        d.model_copy(update={"sent": False, "requires_approval": True})
+        for d in (suggested_drafts or ())
+    ][:cap]
+
+    return DailyBrief(
+        unread_mail=mail_list,
+        events_today=ev_list,
+        recent_downloads=dl_list,
+        suggested_drafts=safe_drafts,
+        sources_checked=checked,
+        sources_unavailable=unavailable,
+    )
