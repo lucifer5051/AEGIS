@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_TEXT_LENGTH = 4000
@@ -92,7 +92,6 @@ class ControlTarget:
     name: str = ""
     automation_id: str = ""
     control_index: Optional[int] = None
-    identity: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -186,11 +185,11 @@ def _parse_target(raw: Any, *, require_control: bool = True) -> Optional[Control
     name = ""
     automation_id = ""
     control_index: Optional[int] = None
-    if "name" in raw and raw["name"] is not None:
+    if raw.get("name") not in (None, ""):
         name = _require_str(raw["name"], "target.name", MAX_CONTROL_ID)
         if not _CONTROL_ID_RE.match(name):
             raise CommandError("target.name has characters that are not allowed")
-    if "automation_id" in raw and raw["automation_id"] is not None:
+    if raw.get("automation_id") not in (None, ""):
         automation_id = _require_str(raw["automation_id"], "target.automation_id", MAX_CONTROL_ID)
         if not _CONTROL_ID_RE.match(automation_id):
             raise CommandError("target.automation_id has characters that are not allowed")

@@ -480,3 +480,58 @@ class TestSubprocessRunner:
         )
         assert code == 0
         assert "ok" in stdout
+
+
+class TestObjectParameterValidation:
+    def test_object_accepts_mapping_and_rejects_non_objects(self):
+        schema = ToolParameterSchema(name="command", param_type=ParamType.OBJECT, required=True)
+        payload = {"action": "focus_window", "target": {"hwnd": 100}, "items": [1, True, None]}
+        assert schema.validate(payload) == payload
+        with pytest.raises(ToolArgumentTypeError):
+            schema.validate("not an object")
+        with pytest.raises(ToolArgumentTypeError):
+            schema.validate([1, 2])
+        with pytest.raises(ToolArgumentTypeError):
+            schema.validate({"bad": object()})
+        with pytest.raises(ToolArgumentTypeError):
+            schema.validate({1: "non-string key"})
+
+    def test_object_fields_are_required_typed_and_closed(self):
+        schema = ToolParameterSchema(
+            name="command",
+            param_type=ParamType.OBJECT,
+            required=True,
+            fields=[
+                ToolParameterSchema(name="action", param_type=ParamType.STRING, required=True),
+                ToolParameterSchema(name="count", param_type=ParamType.INTEGER, required=False),
+            ],
+        )
+        assert schema.validate({"action": "type", "count": 2}) == {"action": "type", "count": 2}
+        with pytest.raises(ToolArgumentMissingError):
+            schema.validate({"count": 2})
+        with pytest.raises(ToolArgumentTypeError):
+            schema.validate({"action": "type", "unknown": 1})
+        with pytest.raises(ToolArgumentTypeError):
+            schema.validate({"action": "type", "count": "abc"})
+
+
+    def test_broker_accepts_object_argument_without_loosening_validation(self):
+        broker = ToolBroker(_make_authority())
+        seen = []
+        definition = ToolDefinition(
+            name="test.object",
+            action_name="filesystem.read",
+            risk=ActionRisk.LOW,
+            description="object param probe",
+            parameters=[ToolParameterSchema(
+                name="command", param_type=ParamType.OBJECT, required=True)],
+            scope=ResourceScope(),
+        )
+        broker.register(definition, inline_handler=lambda args, scope: seen.append(args) or "ok")
+        good = broker.invoke("test.object", {"command": {"action": "focus_window"}}, actor="test")
+        assert good.status == ToolResultStatus.SUCCESS, good.error_summary
+        assert seen == [{"command": {"action": "focus_window"}}]
+        bad = broker.invoke("test.object", {"command": "focus_window"}, actor="test")
+        assert bad.status == ToolResultStatus.ERROR
+        assert "object" in bad.error_summary
+        assert len(seen) == 1

@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from enum import Enum, unique
-from typing import Any, Dict, FrozenSet, Optional, Sequence
+from typing import Any, Dict, FrozenSet, Mapping, Optional, Sequence
 
 from src.tools.errors import (
     ToolArgumentBoundsError,
@@ -41,6 +41,7 @@ class ParamType(str, Enum):
     INTEGER = "integer"
     FLOAT = "float"
     BOOLEAN = "boolean"
+    OBJECT = "object"
     PATH = "path"  # Like STRING but subject to filesystem-scope validation
 
 
@@ -64,6 +65,9 @@ class ToolParameterSchema:
         max_value:     Maximum numeric value (applies to INTEGER/FLOAT only).
         max_length:    Maximum string length (applies to STRING/PATH only).
         allowed_values: If non-empty, value must be one of these (strings only).
+        fields:        For OBJECT parameters, optional nested schemas.  When
+                       given, unknown keys are rejected and each present key is
+                       validated against its schema.
     """
 
     name: str
@@ -74,6 +78,7 @@ class ToolParameterSchema:
     max_value: Optional[float] = None
     max_length: Optional[int] = None
     allowed_values: FrozenSet[str] = field(default_factory=frozenset)
+    fields: Sequence["ToolParameterSchema"] = field(default_factory=tuple)
 
     def validate(self, raw_value: Any) -> Any:
         """Validate and coerce *raw_value* to the declared type.
@@ -107,6 +112,10 @@ class ToolParameterSchema:
                     value = bool(raw_value)
                 else:
                     raise TypeError(f"Cannot coerce {type(raw_value).__name__} to boolean")
+            elif self.param_type == ParamType.OBJECT:
+                if not isinstance(raw_value, Mapping):
+                    raise TypeError("object must be a mapping")
+                value = self._validate_object(raw_value)
             else:
                 raise ToolArgumentTypeError(
                     f"Parameter '{self.name}': unsupported param_type {self.param_type!r}."
@@ -145,6 +154,56 @@ class ToolParameterSchema:
             )
 
         return value
+
+    def _validate_object(self, raw_value: Mapping) -> Dict[str, Any]:
+        """Validate an OBJECT parameter: string keys, JSON-safe values, nested fields."""
+        if not all(isinstance(key, str) for key in raw_value):
+            raise ToolArgumentTypeError(
+                f"Parameter '{self.name}': object keys must be strings."
+            )
+        for key, item in raw_value.items():
+            if not key or len(key) > 128 or "\x00" in key:
+                raise ToolArgumentBoundsError(
+                    f"Parameter '{self.name}': invalid object key {key!r}."
+                )
+            if not _is_json_safe(item):
+                raise ToolArgumentTypeError(
+                    f"Parameter '{self.name}': field '{key}' has unsupported type "
+                    f"{type(item).__name__}."
+                )
+        if not self.fields:
+            return dict(raw_value)
+        allowed = {schema.name: schema for schema in self.fields}
+        unknown = sorted(set(raw_value) - set(allowed))
+        if unknown:
+            raise ToolArgumentTypeError(
+                f"Parameter '{self.name}': unknown field(s): {', '.join(unknown)}."
+            )
+        result: Dict[str, Any] = {}
+        for schema in self.fields:
+            if schema.name not in raw_value:
+                if schema.required:
+                    raise ToolArgumentMissingError(
+                        f"Parameter '{self.name}.{schema.name}': required field missing."
+                    )
+                continue
+            try:
+                result[schema.name] = schema.validate(raw_value[schema.name])
+            except (ToolArgumentTypeError, ToolArgumentBoundsError, ToolArgumentMissingError) as exc:
+                raise type(exc)(f"Parameter '{self.name}'.{exc}") from exc
+        return result
+
+
+def _is_json_safe(value: Any) -> bool:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(_is_json_safe(item) for item in value)
+    if isinstance(value, Mapping):
+        return all(
+            isinstance(key, str) and _is_json_safe(item) for key, item in value.items()
+        )
+    return False
 
 
 # ---------------------------------------------------------------------------

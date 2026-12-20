@@ -126,6 +126,7 @@ _ACTION_RISK_TABLE: Dict[str, ActionRisk] = {
     "desktop.read": ActionRisk.LOW,
     "desktop.inspect": ActionRisk.LOW,
     "desktop.interact": ActionRisk.MEDIUM,
+    "desktop.control_step": ActionRisk.MEDIUM,
     "desktop.launch": ActionRisk.HIGH,
     "desktop.admin": ActionRisk.CRITICAL,
 }

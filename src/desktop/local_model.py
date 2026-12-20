@@ -21,6 +21,14 @@ DEFAULT_HOST = "127.0.0.1:11434"
 DEFAULT_MODEL = "qwen3.5:4b"
 REQUEST_TIMEOUT = 60
 
+# Loopback Ollama must never go through a system/env proxy.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF8", b"RIFF")
+
+
+def _valid_image_bytes(raw: Optional[bytes]) -> bool:
+    return bool(raw) and any(raw.startswith(magic) for magic in _IMAGE_MAGIC)
+
 
 class LocalModelError(RuntimeError):
     """Ollama is unreachable, the model is missing, or the call failed."""
@@ -45,12 +53,13 @@ class OllamaClient:
             raise LocalModelError("refusing non-local Ollama host")
         self.model = model
         self.timeout = timeout
+        self._vision_cache: Dict[str, bool] = {}
 
     # -- capability checks -------------------------------------------------
 
     def installed_models(self) -> List[str]:
         try:
-            with urllib.request.urlopen(f"http://{self.host}/api/tags", timeout=10) as f:
+            with _OPENER.open(f"http://{self.host}/api/tags", timeout=10) as f:
                 data = json.load(f)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise LocalModelError(f"Ollama not reachable at {self.host}: {exc}") from exc
@@ -64,13 +73,15 @@ class OllamaClient:
             f"http://{self.host}/api/show", data=payload,
             headers={"Content-Type": "application/json"}, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=30) as f:
+            with _OPENER.open(req, timeout=30) as f:
                 data = json.load(f)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise LocalModelError(f"could not query model {name}: {exc}") from exc
         caps = data.get("capabilities") or []
+        vision = "vision" in caps
+        self._vision_cache[name] = vision
         return {"model": name, "capabilities": caps,
-                "vision": "vision" in caps, "tools": "tools" in caps}
+                "vision": vision, "tools": "tools" in caps}
 
     def require_vision(self, model: Optional[str] = None) -> Dict[str, Any]:
         caps = self.model_capabilities(model)
@@ -88,9 +99,26 @@ class OllamaClient:
                  expect_json: bool = True) -> ModelReply:
         import time as _time
 
-        imgs: List[str] = []
-        for raw in ([image_jpeg] if image_jpeg is not None else []) + list(images or []):
-            imgs.append(base64.b64encode(raw).decode())
+        raw_images = [raw for raw in
+                      ([image_jpeg] if image_jpeg is not None else []) + list(images or [])]
+        valid_images = [raw for raw in raw_images if _valid_image_bytes(raw)]
+        if len(valid_images) != len(raw_images):
+            logger.warning(
+                "skipping %d empty or corrupt image(s) before Ollama generate",
+                len(raw_images) - len(valid_images))
+        if valid_images:
+            vision = self._vision_cache.get(self.model)
+            if vision is None:
+                try:
+                    vision = bool(self.model_capabilities(self.model)["vision"])
+                except LocalModelError as exc:
+                    logger.warning("could not check vision capability, skipping images: %s", exc)
+                    vision = False
+            if not vision:
+                logger.warning("model %s has no vision capability; skipping %d image(s)",
+                               self.model, len(valid_images))
+                valid_images = []
+        imgs: List[str] = [base64.b64encode(raw).decode() for raw in valid_images]
         payload: Dict[str, Any] = {
             "model": self.model,
             "stream": False,
@@ -107,9 +135,18 @@ class OllamaClient:
             headers={"Content-Type": "application/json"}, method="POST")
         started = _time.time()
         try:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=self.timeout) as f:
+            with _OPENER.open(req, timeout=self.timeout) as f:
                 data = json.load(f)
+        except urllib.error.HTTPError as exc:
+            body = ""
+            try:
+                body = exc.read().decode("utf-8", "replace")[:500]
+            except Exception:
+                pass
+            logger.warning("Ollama generate rejected request fields=%s: HTTP %s body=%s",
+                           sorted(k for k in payload if k != "prompt"), exc.code, body)
+            raise LocalModelError(
+                f"Ollama generate failed: HTTP {exc.code}: {body or exc.reason}") from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise LocalModelError(f"Ollama generate failed: {exc}") from exc
         return ModelReply(

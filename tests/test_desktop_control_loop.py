@@ -396,3 +396,120 @@ def test_supervisor_classifier_routes_only_computer_tasks():
     assert not Supervisor._is_desktop_control_goal("fix the failing pytest for the api")
     assert not Supervisor._is_desktop_control_goal("write a function that sums a list")
     assert not Supervisor._is_desktop_control_goal("")
+
+
+def test_control_worker_registers_object_param_with_real_broker():
+    """Regression: the real ToolBroker rejected windows.control_step with
+    "unsupported param_type 'object'" before the object type existed."""
+    import sqlite3
+
+    from src.desktop.commands import parse_command
+    from src.tools.broker import ToolBroker
+    from src.trust import AutonomyTier, build_trust_authority
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        """
+        CREATE TABLE audit_records (
+            audit_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, actor TEXT NOT NULL,
+            target_entity_type TEXT NOT NULL, target_entity_id TEXT NOT NULL,
+            project_id TEXT NULL, decision TEXT NOT NULL, policy_rule_id TEXT NOT NULL,
+            telemetry_json TEXT NOT NULL, timestamp TEXT NOT NULL
+        );
+        """
+    )
+    authority = build_trust_authority(conn, autonomy_tier=AutonomyTier.SUPERVISED)
+    broker = ToolBroker(authority)
+    executed = []
+    worker = DesktopControlWorker(
+        broker=broker, model=_FakeModel([]), execute_fn=lambda cmd: executed.append(cmd) or {"ok": True})
+    worker.register_broker_tool()
+    result = broker.invoke(
+        "windows.control_step",
+        {"command": {"action": "focus_window", "target": {
+            "hwnd": 100, "pid": 42, "title": "Calculator"}}},
+        actor="owner",
+    )
+    assert result.status == ToolResultStatus.SUCCESS, result.error_summary
+    assert len(executed) == 1
+    assert executed[0].action == "focus_window"
+
+    bad = broker.invoke("windows.control_step", {"command": "focus_window"}, actor="owner")
+    assert bad.status == ToolResultStatus.ERROR
+    assert "object" in bad.error_summary
+
+
+def test_normalize_command_unwraps_model_identity_target():
+    from src.desktop.commands import parse_command
+
+    worker = DesktopControlWorker(
+        broker=_FakeBroker(), model=_FakeModel([]), execute_fn=lambda cmd: {"ok": True})
+    observation = {"windows": [
+        {"hwnd": 1116088, "pid": 23036, "title": "Calculator", "process": "ApplicationFrameHost.exe"}
+    ]}
+    raw = json.dumps({"action": "focus_window", "target": {
+        "identity": {"hwnd": 1116088, "pid": 23036, "title": "Calculator"},
+        "process": "ApplicationFrameHost.exe"}})
+    normalized = worker._normalize_command(raw, observation)
+    assert normalized["target"] == {"hwnd": 1116088, "pid": 23036, "title": "Calculator"}
+    command = parse_command(normalized)
+    assert command.action == "focus_window"
+    assert parse_command(command.to_dict()) == command
+
+
+def _real_broker_with_control_tool():
+    import sqlite3
+
+    from src.tools.broker import ToolBroker
+    from src.trust import AutonomyTier, build_trust_authority
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        """
+        CREATE TABLE audit_records (
+            audit_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, actor TEXT NOT NULL,
+            target_entity_type TEXT NOT NULL, target_entity_id TEXT NOT NULL,
+            project_id TEXT NULL, decision TEXT NOT NULL, policy_rule_id TEXT NOT NULL,
+            telemetry_json TEXT NOT NULL, timestamp TEXT NOT NULL
+        );
+        """
+    )
+    authority = build_trust_authority(conn, autonomy_tier=AutonomyTier.SUPERVISED)
+    broker = ToolBroker(authority)
+    executed = []
+    worker = DesktopControlWorker(
+        broker=broker, model=_FakeModel([]), execute_fn=lambda cmd: executed.append(cmd) or {"ok": True})
+    worker.register_broker_tool()
+    return broker, executed
+
+
+def test_real_broker_rejects_object_missing_required_field():
+    broker, executed = _real_broker_with_control_tool()
+    result = broker.invoke("windows.control_step", {"command": {"action": "launch"}}, actor="owner")
+    assert result.status == ToolResultStatus.ERROR
+    assert "launch" in (result.error_summary or "")
+    assert executed == []
+
+
+def test_real_broker_rejects_object_with_wrong_field_type():
+    broker, executed = _real_broker_with_control_tool()
+    result = broker.invoke(
+        "windows.control_step",
+        {"command": {"action": "focus_window", "target": "Calculator"}},
+        actor="owner",
+    )
+    assert result.status == ToolResultStatus.ERROR
+    assert "target" in (result.error_summary or "")
+    assert executed == []
+
+
+def test_real_broker_rejects_object_with_unknown_field():
+    broker, executed = _real_broker_with_control_tool()
+    result = broker.invoke(
+        "windows.control_step",
+        {"command": {"action": "focus_window", "bogus_field": True}},
+        actor="owner",
+    )
+    assert result.status == ToolResultStatus.ERROR
+    assert "bogus_field" in (result.error_summary or "")
+    assert executed == []

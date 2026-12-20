@@ -599,10 +599,11 @@ class Supervisor:
             status = getattr(run, "status", "failed")
             message = getattr(run, "message", "") or status
             steps = getattr(run, "steps", None) or []
-        except Exception as exc:
+        except Exception:
+            logger.exception("desktop control goal failed to start")
             return GoalExecutionResult(
                 goal_text=goal_text, success=False,
-                synthesis=f"Desktop control could not run: {exc}",
+                synthesis="Desktop control could not run. Check the SAGE log for details.",
                 task_record=None, observations=[])
         lines = [f"Desktop control: {status} - {message}"]
         for s in steps[-12:]:

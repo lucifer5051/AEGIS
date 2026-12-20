@@ -12,12 +12,15 @@ Endpoints:
 from __future__ import annotations
 
 from dataclasses import asdict
+import logging
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from src.desktop import uia_control
 from src.desktop.control_service import get_control_worker
+
+logger = logging.getLogger(__name__)
 
 
 def _worker_for(app: Any) -> Any:
@@ -52,8 +55,9 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         _worker(request)
         try:
             windows = uia_control.list_windows()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"UI Automation unavailable: {exc}")
+        except Exception:
+            logger.exception("desktop control: listing windows failed")
+            raise HTTPException(status_code=503, detail="Windows could not be listed right now.")
         return {"windows": windows}
 
     @router.post("/api/desktop-control/run")

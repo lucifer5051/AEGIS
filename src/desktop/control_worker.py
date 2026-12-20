@@ -269,6 +269,7 @@ class DesktopControlWorker:
         """Register windows.control_step so TrustCore/Permissions gate it."""
         from src.desktop.policy import WINDOWS_CONTROL_STEP_POLICY
         from src.tools.builtin import ToolDefinition, ToolParameterSchema
+        from src.tools.models import ParamType
         from src.tools.errors import ToolExecutionError
         from src.models.errors import redact_secrets_from_text
 
@@ -296,7 +297,7 @@ class DesktopControlWorker:
             risk=WINDOWS_CONTROL_STEP_POLICY.risk,
             description=WINDOWS_CONTROL_STEP_POLICY.description,
             parameters=[ToolParameterSchema(
-                name="command", param_type="object", required=True,
+                name="command", param_type=ParamType.OBJECT, required=True,
                 description="One validated desktop control command JSON object.",
             )],
             scope=__import__("src.trust.capability", fromlist=["ResourceScope"]).ResourceScope(),
@@ -316,15 +317,18 @@ class DesktopControlWorker:
                         run_id, caps["model"], caps["vision"])
             result.status = self._loop(run_id, goal, result)
         except LocalModelError as exc:
+            logger.warning("desktop control run %s local model unavailable: %s", run_id, exc)
             result.status = "failed"
-            result.message = f"local model unavailable: {exc}"
+            result.message = (
+                "Desktop control needs the local model. Make sure Ollama is running "
+                "with the configured model, then try again.")
         except StopRequested as exc:
             result.status = "stopped"
             result.message = str(exc) or "stopped by owner"
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception:  # pragma: no cover - defensive
             logger.exception("desktop control run failed")
             result.status = "failed"
-            result.message = str(exc)
+            result.message = "Desktop control stopped unexpectedly. Check the SAGE log for details."
         finally:
             self._end_escape_watcher()
         return result
@@ -485,9 +489,13 @@ class DesktopControlWorker:
         target = data.get("target")
         if not isinstance(target, dict):
             return data
+        source = target
+        nested = target.get("identity")
+        if isinstance(nested, dict):
+            source = {**nested, **{k: v for k, v in target.items() if k != "identity"}}
         windows = observation.get("windows", []) or []
         chosen: Optional[Dict[str, Any]] = None
-        hwnd = target.get("hwnd")
+        hwnd = source.get("hwnd")
         if isinstance(hwnd, int) and not isinstance(hwnd, bool):
             for w in windows:
                 if int(w.get("hwnd", 0)) == hwnd:
@@ -496,7 +504,7 @@ class DesktopControlWorker:
             if chosen is None:
                 raise CommandError(f"target window hwnd {hwnd} was not observed")
         else:
-            title = target.get("title")
+            title = source.get("title")
             if not isinstance(title, str) or not title.strip():
                 return data  # let the strict parser explain what is missing
             wanted = title.strip().lower()
@@ -511,7 +519,11 @@ class DesktopControlWorker:
                 raise CommandError(
                     f"target title {title!r} matches {len(matches)} open windows; ask the owner")
             chosen = matches[0]
-        resolved = dict(target)
+        resolved = {
+            key: source[key]
+            for key in ("name", "automation_id", "control_index")
+            if key in source
+        }
         resolved["hwnd"] = int(chosen["hwnd"])
         resolved["pid"] = int(chosen["pid"])
         resolved["title"] = str(chosen.get("title", ""))
@@ -717,9 +729,17 @@ class DesktopControlWorker:
                     record.status = "denied"
                 else:
                     record.status = "failed"
-                record.detail = redact_brief(getattr(response, "output", "") or
-                                             str(getattr(response, "error_summary", "") or
-                                                 getattr(response, "error", "")))
+                if record.status == "failed":
+                    raw_error = str(getattr(response, "error_summary", "") or
+                                    getattr(response, "error", "") or "")
+                    logger.warning("desktop control step %s action=%s failed: %s",
+                                   step_no, command.action,
+                                   redact_secrets_from_text(raw_error)[:500])
+                    record.detail = "This action did not complete. Details were written to the SAGE log."
+                else:
+                    record.detail = redact_brief(getattr(response, "output", "") or
+                                                 str(getattr(response, "error_summary", "") or
+                                                     getattr(response, "error", "")))
             else:
                 record.status = "executed"
                 record.detail = str(response)[:200]
@@ -826,11 +846,18 @@ class DesktopControlWorker:
             if result.steps:
                 last = result.steps[-1]
                 last.status = "executed" if ok else "failed"
-                last.detail = redact_brief(getattr(response, "output", "") or
-                                           str(getattr(response, "error_summary", "")))
+                if ok:
+                    last.detail = redact_brief(getattr(response, "output", "") or
+                                               str(getattr(response, "error_summary", "")))
+                else:
+                    last.detail = "This action did not complete. Details were written to the SAGE log."
             if not ok:
+                logger.warning("desktop control approved action failed: %s",
+                               redact_secrets_from_text(str(
+                                   getattr(response, "error_summary", "") or
+                                   getattr(response, "error", "")))[:500])
                 result.status = "failed"
-                result.message = f"approved action failed: {getattr(response, 'error_summary', '')}"
+                result.message = "The approved action could not be completed. Check the SAGE log for details."
                 return
             pending["history"].append(
                 f"step {pending['next_step'] - 1}: {command.action} -> executed (approved)")
@@ -852,9 +879,10 @@ class DesktopControlWorker:
         except StopRequested as exc:
             result.status = "stopped"
             result.message = str(exc) or "stopped by owner"
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("desktop control approval resume failed")
             result.status = "failed"
-            result.message = str(exc)
+            result.message = "Desktop control stopped unexpectedly. Check the SAGE log for details."
 
     def _continue_loop(self, pending: Dict[str, Any], last_verified: bool = False,
                        unchanged_streak: int = 0) -> str:

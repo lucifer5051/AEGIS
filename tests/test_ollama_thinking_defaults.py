@@ -188,3 +188,128 @@ def test_desktop_local_model_uses_think_false_and_bounded_timeout():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_desktop_local_model_skips_empty_or_corrupt_images_that_ollama_400s_on():
+    """Recorded real 400 body: {"error":"Failed to load image or audio file"}."""
+    from src.desktop import local_model
+
+    requests = []
+
+    class StubHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(ln).decode("utf-8"))
+            requests.append((self.path, payload))
+            if self.path == "/api/show":
+                body = {"capabilities": ["completion", "vision"]}
+                self.send_response(200)
+            elif payload.get("images"):
+                body = {"error": "Failed to load image or audio file"}
+                self.send_response(400)
+            else:
+                body = {"response": '{"action": "done"}'}
+                self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _start_stub(StubHandler)
+    try:
+        client = local_model.OllamaClient(host=url.replace("http://", ""), model="qwen3.5:4b")
+        reply = client.generate("sys", "open calc", image_jpeg=b"", images=[b"not-an-image"])
+        assert reply.text == '{"action": "done"}'
+        generate_calls = [p for path, p in requests if path == "/api/generate"]
+        assert len(generate_calls) == 1
+        assert "images" not in generate_calls[0]
+        assert generate_calls[0]["think"] is False
+        assert generate_calls[0]["format"] == "json"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_desktop_local_model_does_not_send_images_to_non_vision_model():
+    from src.desktop import local_model
+
+    requests = []
+
+    class StubHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(ln).decode("utf-8"))
+            requests.append((self.path, payload))
+            if self.path == "/api/show":
+                body = {"capabilities": ["completion"]}
+            else:
+                body = {"response": '{"action": "done"}'}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _start_stub(StubHandler)
+    try:
+        client = local_model.OllamaClient(host=url.replace("http://", ""), model="text-only")
+        client.generate("sys", "open calc", image_jpeg=b"\xff\xd8\xff\xe0fakejpeg")
+        paths = [path for path, _ in requests]
+        assert paths == ["/api/show", "/api/generate"]
+        generate_payload = requests[1][1]
+        assert "images" not in generate_payload
+        assert generate_payload["model"] == "text-only"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_recorded_ollama_400_body_is_logged_and_surfaced_cleanly(caplog):
+    """Real Ollama rejected an unreadable image with HTTP 400 and body
+    {"error":"Failed to load image or audio file"}. The raw body goes to the
+    server log; the UI gets a clean human message only."""
+    from src.desktop import local_model
+    from src.desktop.control_worker import DesktopControlWorker
+
+    recorded_body = {"error": "Failed to load image or audio file"}
+
+    class StubHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", 0))
+            payload = json.loads(self.rfile.read(ln).decode("utf-8"))
+            if self.path == "/api/show":
+                body = {"capabilities": ["completion", "vision"]}
+                self.send_response(200)
+            else:
+                body = recorded_body
+                self.send_response(400)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _start_stub(StubHandler)
+    try:
+        caplog.set_level("WARNING")
+        client = local_model.OllamaClient(host=url.replace("http://", ""), model="qwen3.5:4b")
+        with pytest.raises(local_model.LocalModelError) as excinfo:
+            client.generate("sys", "open calc", image_jpeg=b"\xff\xd8\xff\xe0fakejpeg")
+        assert "Failed to load image or audio file" in caplog.text
+
+        worker = DesktopControlWorker(
+            broker=object(), model=client, execute_fn=lambda cmd: {"ok": True})
+        run = worker.run_sync("open the calculator window")
+        assert run.status == "failed"
+        assert "HTTP" not in run.message
+        assert "400" not in run.message
+        assert "Failed to load image" not in run.message
+        assert "Traceback" not in run.message
+        assert run.message == (
+            "Desktop control needs the local model. Make sure Ollama is running "
+            "with the configured model, then try again.")
+    finally:
+        srv.shutdown()
+        srv.server_close()

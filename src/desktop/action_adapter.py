@@ -42,6 +42,9 @@ def resolve_allowlisted_executable(name: str) -> Optional[str]:
     is missing from PATH. The returned file must share the validated basename,
     so a match can never swap in a different binary.
     """
+    from src.desktop.config import DEFAULT_APPLICATION_ALIASES
+
+    name = DEFAULT_APPLICATION_ALIASES.get(name.strip().lower(), name)
     wanted = Path(name).name.lower()
     found = shutil.which(name)
     if found and Path(found).name.lower() == wanted:
