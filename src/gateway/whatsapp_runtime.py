@@ -798,10 +798,38 @@ def warm_local_model(
         return None
 
 
+_OWNER_TASK_SYSTEM_PROMPT = (
+    "You are SAGE, the owner's personal assistant. Answer the owner's request "
+    "directly and briefly in plain text."
+)
+
+
+def _build_owner_task_channel(
+    service: Any,
+    supervisor: Any,
+    owner_jid: Optional[str],
+    answer: Callable[[str], str],
+) -> Any:
+    """Route the owner's plain messages to the TaskService and send results as owner notices."""
+    from src.tasks.channel import TaskChannelAdapter
+
+    class _NoticeTransport:
+        def send(self, target: str, text: str) -> None:
+            supervisor.send_owner_notice(text)
+
+    return TaskChannelAdapter(
+        owner_id=owner_jid or "owner",
+        service=service,
+        transport=_NoticeTransport(),
+        runner_factory=lambda ctx, text: answer(text),
+    )
+
+
 def run_simulated_whatsapp(
     scenario_path: Optional[Path] = None,
     db_path: Optional[Path] = None,
     custom_llm: Optional[Callable[[str, str], str]] = None,
+    task_service: Optional[Any] = None,
 ) -> int:
     """Execute the 5-turn scripted scenario end-to-end through SimulatedWhatsAppTransport."""
     if scenario_path is None:
@@ -915,6 +943,16 @@ def run_simulated_whatsapp(
         key_store=key_store,
         allowed_jids=allowed_jids,
         supervisor=mock_sup,
+        task_channel=(
+            _build_owner_task_channel(
+                task_service,
+                mock_sup,
+                owner_jid,
+                lambda text: fake_local_model(text, _OWNER_TASK_SYSTEM_PROMPT),
+            )
+            if task_service is not None
+            else None
+        ),
     )
 
     gateway = ChannelGateway(
@@ -1106,6 +1144,7 @@ def run_live_whatsapp(
     custom_llm: Optional[Callable[[str, str], str]] = None,
     stop_event: Optional[threading.Event] = None,
     max_consecutive_failures: int = 5,
+    task_service: Optional[Any] = None,
 ) -> int:
     """Execute live WhatsApp supervisor loop with preflight checks and crash backoff."""
     from src.gateway.local_draft_provider import DraftDefenses
@@ -1222,12 +1261,26 @@ def run_live_whatsapp(
         echo_registry=echo_registry,
     )
 
+    owned_task_service = None
+    if task_service is None:
+        from src.tasks.service import TaskService
+
+        owned_task_service = TaskService(conn)
+        owned_task_service.start()
+        task_service = owned_task_service
+
     owner_handler = OwnerCommandHandler(
         db_conn=conn,
         draft_manager=draft_manager,
         key_store=key_store,
         allowed_jids=allowed_jids,
         supervisor=supervisor,
+        task_channel=_build_owner_task_channel(
+            task_service,
+            supervisor,
+            owner_jid,
+            lambda text: draft_provider._call_model(text, _OWNER_TASK_SYSTEM_PROMPT),
+        ),
     )
 
     gateway = ChannelGateway(
@@ -1346,6 +1399,11 @@ def run_live_whatsapp(
         logger.info("Shutting down WhatsApp gateway runtime...")
         sweeper.stop()
         sweeper.join(timeout=5.0)
+        if owned_task_service is not None:
+            try:
+                owned_task_service.stop()
+            except Exception:
+                logger.warning("Task service shutdown failed", exc_info=True)
 
         try:
             with conn:

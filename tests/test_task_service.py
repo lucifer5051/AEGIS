@@ -400,3 +400,35 @@ def model_gate_is_free(gateway) -> bool:
     if acquired:
         gateway._local_model_gate.release()
     return acquired
+
+
+def test_owner_whatsapp_task_channel_submits_and_replies(service):
+    from src.gateway.owner_channel import OwnerCommandHandler
+    from src.gateway.whatsapp_runtime import _build_owner_task_channel
+
+    _, svc = service
+
+    class _Supervisor:
+        def __init__(self):
+            self.notices = []
+            self.lock = threading.Lock()
+
+        def send_owner_notice(self, text):
+            with self.lock:
+                self.notices.append(text)
+
+    supervisor = _Supervisor()
+    channel = _build_owner_task_channel(svc, supervisor, "owner@s", lambda text: f"answer: {text}")
+    handler = OwnerCommandHandler(
+        db_conn=None,
+        draft_manager=None,
+        key_store=None,
+        allowed_jids=[],
+        supervisor=supervisor,
+        task_channel=channel,
+    )
+    handler.handle_owner_message("m1", "what is the capital of France?")
+    assert _wait_for(lambda: any("answer: what is the capital of France?" in n for n in supervisor.notices))
+    tasks = svc.list(session_id="whatsapp:owner@s")
+    assert tasks and tasks[0]["state"] == "done"
+    assert tasks[0]["source"] == "whatsapp"

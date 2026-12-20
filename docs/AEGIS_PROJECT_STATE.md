@@ -4772,3 +4772,15 @@ Transform SAGE into an intelligent, multi-agent desktop workstation with dynamic
   `tests/test_domain_schema.py`, `tests/test_database_encryption.py`,
   `tests/test_whatsapp_bridge_wiring.py`.
 - Web: `npm run build` clean, `npm test` 29 passed.
+
+## Round 11 (finish 2) — WhatsApp gateway owns a TaskService
+
+- `run_live_whatsapp` builds and starts its own `TaskService` on the gateway
+  connection (unless one is passed) and gives `OwnerCommandHandler` a
+  `TaskChannelAdapter` whose answers come from the draft provider and go out as
+  owner notices; the service stops in the runtime's `finally`.
+- `run_simulated_whatsapp` accepts an optional `task_service` for the same path
+  (fake local model as the answerer).
+- Test: `test_owner_whatsapp_task_channel_submits_and_replies` checks a plain owner
+  message becomes a `whatsapp` task in session `whatsapp:<owner>` and its answer is
+  sent as an owner notice.
