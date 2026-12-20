@@ -1,0 +1,42 @@
+{
+  "generated_at": "2026-12-20T14:24:03.348199+00:00",
+  "note": "Measured with direct Ollama /api/generate calls (eval_count/eval_duration are real model counters). SAGE-level think toggle and planner tool cap are NOT MEASURED: no product-side knob exists that can be changed without editing product code, which this round forbids.",
+  "rows": [
+    {
+      "scenario": "D_chat",
+      "variant": "think_false",
+      "response": "The boiling point of water at sea level is 100 degrees Celsius.",
+      "total_seconds": 4.328,
+      "eval_count": 17,
+      "tps_measured": 48.35,
+      "load_duration_s": 3.679
+    },
+    {
+      "scenario": "D_chat",
+      "variant": "model_default",
+      "response": "The boiling point of water at sea level is exactly 100 degrees Celsius.",
+      "total_seconds": 11.267,
+      "eval_count": 527,
+      "tps_measured": 47.01,
+      "load_duration_s": 0.004
+    },
+    {
+      "scenario": "B_files",
+      "variant": "think_false",
+      "response": "```json\n{\n  \"tool\": \"file_write\",\n  \"args\": {\n    \"path\": \"benchfile1.txt\",\n    \"content\": \"BENCH-CONTENT-42\"\n  }\n}\n```",
+      "total_seconds": 1.196,
+      "eval_count": 52,
+      "tps_measured": 47.75,
+      "load_duration_s": 0.003
+    },
+    {
+      "scenario": "B_files",
+      "variant": "model_default",
+      "response": "{\"tool\": \"file_write\", \"args\": {\"path\": \"benchfile1.txt\", \"content\": \"BENCH-CONTENT-42\"}}",
+      "total_seconds": 12.461,
+      "eval_count": 584,
+      "tps_measured": 47.19,
+      "load_duration_s": 0.005
+    }
+  ]
+}
