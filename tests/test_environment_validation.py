@@ -171,7 +171,9 @@ def test_13_no_unexpected_application_source():
     # In Prompt 078, src/ui/ (SAGE Technical UI) is authorized.
     # In Prompt 079, src/brain/ (Central Brain & Multi-Agent) is authorized.
     # In Prompt 081, src/voice/ (Voice Subsystem) is authorized.
+    # Round 11: src/tasks/ (Task Service, lanes, live status) is authorized.
     allowed_subdirs = {
+        "tasks",
         "config",
         "hardware",
         "benchmark",
