@@ -1535,6 +1535,21 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             )
         )
 
+        # Desktop-control goals run in their own lane so a long desktop run does
+        # not block ordinary chat; the gateway's one-model-call gate still keeps
+        # two model calls from overlapping across lanes.
+        lane = "model"
+        try:
+            from src.manager.supervisor import Supervisor
+
+            if Supervisor._is_desktop_control_goal(text) or (
+                provisional is not None
+                and any(Supervisor._is_desktop_control_goal(p.text or "") for p in provisional.parts)
+            ):
+                lane = "desktop"
+        except Exception:
+            logger.debug("lane selection failed", exc_info=True)
+
         # When the task service is running, every chat turn becomes one persisted
         # task: a second request waits in the session queue instead of starting a
         # second model call, and the UI can show it after a reload.
@@ -1805,7 +1820,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         text=text,
                         runner=run_in_task,
                         session_id=session_id,
-                        lane="model",
+                        lane=lane,
                         cancel_event=cancel,
                     )
                     task_id = payload["id"]

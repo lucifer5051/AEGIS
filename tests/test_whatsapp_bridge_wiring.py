@@ -737,8 +737,8 @@ def test_15_alias_table_migration_idempotency(test_db_conn):
     migrations_dir = Path(__file__).parent.parent / "migrations"
     migrations = load_migrations_from_directory(migrations_dir)
     applied = apply_migrations(test_db_conn, migrations)
-    assert len(applied) == 11
-    assert get_current_schema_version(test_db_conn) == 11
+    assert len(applied) == 12
+    assert get_current_schema_version(test_db_conn) == 12
 
 
 # ==============================================================================

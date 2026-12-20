@@ -287,6 +287,12 @@ export interface WhatsAppStatus {
 
 export const api = {
   statusDetail: () => request<StatusDetail>("/api/status/detail"),
+  requests: (sessionId: string, activeOnly = false) =>
+    request<{ tasks: TaskInfo[] }>(
+      `/api/requests?session_id=${encodeURIComponent(sessionId)}&active_only=${activeOnly ? "true" : "false"}`,
+    ),
+  cancelRequest: (taskId: string) =>
+    request<TaskInfo>(`/api/requests/${encodeURIComponent(taskId)}/cancel`, { method: "POST" }),
   sessions: (agentId = "friday") =>
     request<{ sessions: SessionSummary[] }>(`/api/sessions?agent_id=${encodeURIComponent(agentId)}`),
   createSession: (agentId = "friday", title?: string) =>
@@ -463,10 +469,23 @@ export interface Brief {
   parts: BriefPart[];
 }
 
+export interface TaskInfo {
+  id: string;
+  source?: string;
+  session_id?: string | null;
+  lane?: string;
+  state: string;
+  step?: string | null;
+  queue_position?: number | null;
+  elapsed_seconds?: number | null;
+  error_summary?: string | null;
+}
+
 export interface StreamHandlers {
   onSession: (info: { session_id: string; agent_id: string; title: string }) => void;
   onToken: (text: string) => void;
-  onStatus: (phase: string, intent?: string) => void;
+  onStatus: (phase: string, intent?: string, payload?: Record<string, unknown>) => void;
+  onTask?: (task: TaskInfo) => void;
   onDone: (payload: { text: string; model?: string; task?: unknown; approval?: Approval | null; approvals?: Approval[] }) => void;
   onApproval?: (approval: Approval) => void;
   onBrief?: (brief: Brief) => void;
@@ -553,7 +572,10 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
               handlers.onToken(String(payload.text ?? ""));
               break;
             case "status":
-              handlers.onStatus(String(payload.phase ?? ""), payload.intent as string | undefined);
+              handlers.onStatus(String(payload.phase ?? ""), payload.intent as string | undefined, payload);
+              break;
+            case "task":
+              handlers.onTask?.(payload as unknown as TaskInfo);
               break;
             case "approval":
               handlers.onApproval?.(payload as unknown as Approval);

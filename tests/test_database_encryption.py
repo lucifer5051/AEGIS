@@ -397,7 +397,7 @@ def test_08_plaintext_to_encrypted_migration_preserves_all_data(temp_dir: Path):
 
     # Verify all 11 migrations recorded in schema_migrations
     m_cur = enc_conn.execute("SELECT count(*) FROM schema_migrations;")
-    assert m_cur.fetchone()[0] == 11
+    assert m_cur.fetchone()[0] == 12
     enc_conn.close()
 
 
@@ -462,7 +462,7 @@ def test_10_initialize_runtime_database_transparent_migration(temp_dir: Path):
 
     # Verify migrations were applied to the newly encrypted database
     count = runtime_conn.execute("SELECT count(*) FROM schema_migrations;").fetchone()[0]
-    assert count == 11
+    assert count == 12
     runtime_conn.close()
 
 

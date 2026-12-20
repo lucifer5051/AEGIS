@@ -6,7 +6,9 @@ Canonical Reference:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -59,6 +61,8 @@ class ModelGateway:
         self.config_manager = config_manager
         self.trust_authority = trust_authority
         self.max_retries = max_retries
+        # One local model call at a time: a 6 GB GPU cannot hold two.
+        self._local_model_gate = threading.Semaphore(1)
 
         # Telemetry accounting
         self._telemetry: Dict[str, Any] = {
@@ -128,7 +132,8 @@ class ModelGateway:
 
         while attempt <= self.max_retries:
             try:
-                response = provider.generate(current_request)
+                with self._gate_for(provider):
+                    response = provider.generate(current_request)
                 self.registry.record_success(provider.provider_id)
 
                 # Record usage telemetry
@@ -225,8 +230,9 @@ class ModelGateway:
         current_request = request.model_copy(update={"model_id": decision.selected_model_id, "stream": True})
 
         try:
-            for chunk in provider.generate_stream(current_request):
-                yield chunk
+            with self._gate_for(provider):
+                for chunk in provider.generate_stream(current_request):
+                    yield chunk
             self.registry.record_success(provider.provider_id)
             self._telemetry["successful_requests"] += 1
         except Exception as exc:
@@ -253,6 +259,14 @@ class ModelGateway:
     # =========================================================================
     # HELPERS
     # =========================================================================
+
+    _LOCAL_PROVIDER_IDS = frozenset({"ollama", "llamacpp"})
+
+    def _gate_for(self, provider: Any):
+        """Serialize calls to a local provider; remote providers are not gated."""
+        if str(getattr(provider, "provider_id", "")).lower() in self._LOCAL_PROVIDER_IDS:
+            return self._local_model_gate
+        return contextlib.nullcontext()
 
     def _resolve_config_and_policy(
         self, request: ModelRequest

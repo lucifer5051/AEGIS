@@ -296,3 +296,107 @@ def test_two_chat_requests_one_second_apart_do_not_overlap(tmp_path):
             app.connection.close()
         except Exception:
             pass
+
+
+def test_owner_whatsapp_plain_text_routes_to_task_channel():
+    from src.gateway.owner_channel import OwnerCommandHandler
+
+    class _Supervisor:
+        def __init__(self):
+            self.notices = []
+
+        def send_owner_notice(self, text):
+            self.notices.append(text)
+
+    class _Channel:
+        def __init__(self):
+            self.seen = []
+
+        def handle_owner_text(self, text):
+            self.seen.append(text)
+            return "ok"
+
+    channel = _Channel()
+    supervisor = _Supervisor()
+    handler = OwnerCommandHandler(
+        db_conn=None,
+        draft_manager=None,
+        key_store=None,
+        allowed_jids=[],
+        supervisor=supervisor,
+        task_channel=channel,
+    )
+    handler.handle_owner_message("m1", "summarise the report on my desktop")
+    assert channel.seen == ["summarise the report on my desktop"]
+    handler.handle_owner_message("m2", "#help")
+    assert channel.seen == ["summarise the report on my desktop"]
+    assert any("help" in n.lower() or "#approve" in n.lower() for n in supervisor.notices)
+
+
+def test_desktop_control_turn_uses_desktop_lane(tmp_path):
+    app = SageApplication(db_path=tmp_path / "lane.db", model_gateway=_StubGateway())
+    app.start()
+    client = TestClient(create_app(app, session_token=TOKEN))
+    try:
+        sid = client.post("/api/sessions", json={"agent_id": "friday"}, headers=HEADERS).json()["session"][
+            "session_id"
+        ]
+        desktop = client.post(
+            "/api/chat/stream",
+            json={"text": "click the Start button on the screen", "agent_id": "friday", "session_id": sid},
+            headers=HEADERS,
+        )
+        assert desktop.status_code == 200
+        chat = client.post(
+            "/api/chat/stream",
+            json={"text": "What is the capital of France?", "agent_id": "friday", "session_id": sid},
+            headers=HEADERS,
+        )
+        assert chat.status_code == 200
+        tasks = client.get(f"/api/requests?session_id={sid}", headers=HEADERS).json()["tasks"]
+        lanes = {t["text"]: t["lane"] for t in tasks}
+        assert lanes["click the Start button on the screen"] == "desktop"
+        assert lanes["What is the capital of France?"] == "model"
+    finally:
+        app.stop()
+        try:
+            app.connection.close()
+        except Exception:
+            pass
+
+
+def test_local_provider_gate_allows_one_model_call_at_a_time():
+    from src.models.gateway import ModelGateway
+
+    gateway = ModelGateway()
+    local = SimpleNamespace(provider_id="ollama")
+    remote = SimpleNamespace(provider_id="openai")
+    results: list = []
+    entered = threading.Event()
+
+    def holder():
+        with gateway._gate_for(local):
+            entered.set()
+            time.sleep(0.3)
+            results.append("first end")
+
+    first = threading.Thread(target=holder)
+    first.start()
+    assert entered.wait(timeout=2)
+    start = time.monotonic()
+    with gateway._gate_for(local):
+        waited = time.monotonic() - start
+        results.append("second start")
+    first.join(timeout=3)
+    assert waited >= 0.2
+    assert results == ["first end", "second start"]
+    # Remote providers are never serialized by the local gate.
+    with gateway._gate_for(remote):
+        assert model_gate_is_free(gateway)
+
+
+def model_gate_is_free(gateway) -> bool:
+    acquired = gateway._local_model_gate.acquire(blocking=False)
+    if acquired:
+        gateway._local_model_gate.release()
+    return acquired

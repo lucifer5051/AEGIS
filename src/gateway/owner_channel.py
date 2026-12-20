@@ -71,6 +71,7 @@ class OwnerCommandHandler:
         supervisor: Optional[Any] = None,
         audit_writer: Optional[Any] = None,
         audit_callback: Optional[Callable[[str, int], Any]] = None,
+        task_channel: Optional[Any] = None,
     ) -> None:
         self._conn = db_conn
         self._draft_manager = draft_manager
@@ -79,6 +80,7 @@ class OwnerCommandHandler:
         self._supervisor = supervisor
         self._audit_writer = audit_writer
         self._audit_callback = audit_callback
+        self._task_channel = task_channel
 
     def _get_allowed_jids(self) -> Collection[str]:
         if callable(self._allowed_jids):
@@ -99,6 +101,15 @@ class OwnerCommandHandler:
             self._audit_callback(message_id, text_len)
 
         if not text_str:
+            return
+
+        # Plain owner messages (no '#') go to the task service once a channel is
+        # attached; '#' commands stay in this handler unchanged.
+        if self._task_channel is not None and not text_str.startswith("#"):
+            try:
+                self._task_channel.handle_owner_text(text_str)
+            except Exception:
+                logger.warning("Owner task dispatch failed", exc_info=True)
             return
 
         cmd_lower = text_str.lower()

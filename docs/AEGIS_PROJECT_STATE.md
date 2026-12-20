@@ -4749,3 +4749,26 @@ Transform SAGE into an intelligent, multi-agent desktop workstation with dynamic
   WhatsApp task tests yet. Desktop lane and Ollama one-call gate (VRAM enforcement at the
   gateway layer) not started. UI task cards in `web/src` not started. Full-suite rerun and
   proof runs (c–g) pending.
+
+## Round 11 (finish) — WhatsApp channel, desktop lane, local model gate, UI status
+
+- WhatsApp: `OwnerCommandHandler` takes an optional `task_channel`
+  (`src/gateway/owner_channel.py`); plain owner messages (no `#`) go to
+  `TaskChannelAdapter.handle_owner_text`, `#` commands are unchanged. The live
+  gateway CLI process still builds the handler without a task channel, so this only
+  activates once a TaskService is passed in there.
+- Desktop lane: desktop-control turns (detected with
+  `Supervisor._is_desktop_control_goal`) submit to lane `desktop`; other chat turns
+  stay on `model`.
+- Local model gate: `ModelGateway._gate_for(provider)` holds a process-wide
+  `Semaphore(1)` for `ollama`/`llamacpp` in both `generate` and `generate_stream`,
+  so the 6 GB GPU never gets two local model calls at once; remote providers are
+  not gated.
+- Web UI: `api.ts` handles the SSE `task` event and exposes `api.requests()` /
+  `api.cancelRequest()`; `appStore.streamTask` holds the live task; ChatView shows
+  "Queued, #N in line…" or the current step instead of a generic spinner.
+- Tests: `tests/test_task_service.py` now 9 tests (owner-channel routing, desktop
+  lane, local gate). Stale migration-count constants updated from 11 to 12 in
+  `tests/test_domain_schema.py`, `tests/test_database_encryption.py`,
+  `tests/test_whatsapp_bridge_wiring.py`.
+- Web: `npm run build` clean, `npm test` 29 passed.

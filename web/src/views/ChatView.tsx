@@ -2,7 +2,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowDown, CheckCircle2, Check, Monitor, ShieldQuestion, Square, Wrench, X } from "lucide-react";
 import { useApp } from "../store/appStore";
 import { useResource, formatClock } from "../lib/useResource";
-import { api, type Approval, type Brief, type DesktopControlStatus } from "../lib/api";
+import { api, type Approval, type Brief, type DesktopControlStatus, type TaskInfo } from "../lib/api";
+
+function taskStatusLabel(task: TaskInfo | null, phase: string, elapsed: number): string {
+  if (task?.state === "queued") {
+    return `Queued${task.queue_position ? `, #${task.queue_position} in line` : ""} (${elapsed}s)`;
+  }
+  if (task?.step) return `${task.step} (${elapsed}s)`;
+  if (task?.state === "running") return `Working (${elapsed}s)`;
+  return `${phase === "executing" ? "Running" : "Thinking"} (${elapsed}s)`;
+}
 import { Markdown } from "../components/Markdown";
 import { Composer } from "../components/Composer";
 import { ErrorState } from "../components/ui";
@@ -423,6 +432,7 @@ export function ChatView() {
   const streamSessionId = useApp((s) => s.streamSessionId);
   const streamText = useApp((s) => s.streamText);
   const phase = useApp((s) => s.phase);
+  const streamTask = useApp((s) => s.streamTask);
   const threadError = useApp((s) => s.threadError);
   const threadLoading = useApp((s) => s.threadLoading);
   const sessionId = useApp((s) => s.activeSessionId);
@@ -570,7 +580,7 @@ export function ChatView() {
               <article className="msg msg-agent">
                 <div className="msg-meta">
                   <span className="msg-author">SAGE</span>
-                  <span>{phase === "executing" ? "Running" : "Thinking"} ({elapsedSec}s)</span>
+                  <span>{taskStatusLabel(streamTask, phase, elapsedSec)}</span>
                   <button type="button" className="btn btn-sm" onClick={() => void stop()}>
                     <X size={12} aria-hidden="true" /> Stop
                   </button>
@@ -581,7 +591,12 @@ export function ChatView() {
                   {!streamText ? (
                     <span className="thinking" role="status">
                       <span className="thinking-line" aria-hidden="true" />
-                      {phase === "executing" ? "Running…" : "Thinking…"} ({elapsedSec}s)
+                      {streamTask?.state === "queued"
+                        ? `Queued${streamTask.queue_position ? `, #${streamTask.queue_position} in line` : ""}…`
+                        : streamTask?.step
+                          ? `${streamTask.step}…`
+                          : `${phase === "executing" ? "Running" : "Thinking"}…`}{" "}
+                      ({elapsedSec}s)
                     </span>
                   ) : (
                     <span className="streaming-caret" aria-hidden="true" />

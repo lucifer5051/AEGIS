@@ -10,6 +10,7 @@ import {
   type ChatMessage,
   type SessionSummary,
   type StatusDetail,
+  type TaskInfo,
 } from "../lib/api";
 
 export type ViewId =
@@ -65,6 +66,8 @@ interface AppState {
   approvalsBusy: Set<string>;
   /** Structured understanding of the current turn, shown above the reply. */
   liveBrief: Brief | null;
+  /** Persisted task behind the in-flight turn, shown as a live status card. */
+  streamTask: TaskInfo | null;
   pendingTask: unknown;
 
   setView: (view: ViewId) => void;
@@ -130,6 +133,7 @@ export const useApp = create<AppState>((set, get) => ({
   liveApprovals: [],
   approvalsBusy: new Set(),
   liveBrief: null,
+  streamTask: null,
   pendingTask: null,
 
   setView: (view) => set({ view, drawerOpen: false }),
@@ -230,6 +234,7 @@ export const useApp = create<AppState>((set, get) => ({
       streamText: "",
       phase: "starting",
       liveBrief: null,
+      streamTask: null,
     });
 
     abortController = new AbortController();
@@ -255,8 +260,29 @@ export const useApp = create<AppState>((set, get) => ({
             });
             void get().refreshSessions();
           },
-          onStatus: (phase) => {
-            if (runId === streamRunId) set({ phase });
+          onStatus: (phase, _intent, payload) => {
+            if (runId !== streamRunId) return;
+            const prev = get().streamTask;
+            const taskId = payload?.task_id;
+            if (typeof taskId === "string") {
+              set({
+                phase,
+                streamTask: {
+                  id: taskId,
+                  state: String(payload?.state ?? (phase === "queued" ? "queued" : prev?.state ?? "running")),
+                  queue_position:
+                    typeof payload?.queue_position === "number"
+                      ? payload.queue_position
+                      : prev?.queue_position ?? null,
+                  lane: prev?.lane,
+                },
+              });
+            } else {
+              set({ phase });
+            }
+          },
+          onTask: (task) => {
+            if (runId === streamRunId) set({ streamTask: task });
           },
           onApproval: (approval) => {
             if (runId !== streamRunId) return;
@@ -284,6 +310,7 @@ export const useApp = create<AppState>((set, get) => ({
               streaming: false,
               streamSessionId: null,
               streamText: "",
+              streamTask: null,
               phase: liveApprovals.length ? "waiting_approval" : "",
               liveApprovals,
               liveBrief: null,
@@ -312,6 +339,7 @@ export const useApp = create<AppState>((set, get) => ({
               streaming: false,
               streamSessionId: null,
               streamText: "",
+              streamTask: null,
               phase: "",
               errors: { ...state.errors, [key]: message },
             }));
@@ -326,6 +354,7 @@ export const useApp = create<AppState>((set, get) => ({
         streaming: false,
         streamSessionId: null,
         streamText: "",
+        streamTask: null,
         phase: "",
         errors: { ...state.errors, [key]: message },
       }));
@@ -345,7 +374,7 @@ export const useApp = create<AppState>((set, get) => ({
     }
     streamRunId += 1;
     abortController?.abort();
-    set({ streaming: false, streamSessionId: null, streamText: "", phase: "" });
+    set({ streaming: false, streamSessionId: null, streamText: "", streamTask: null, phase: "" });
   },
 
   decideApproval: async (requestId, decision) => {

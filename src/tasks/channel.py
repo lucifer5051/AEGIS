@@ -59,6 +59,10 @@ class TaskChannelAdapter:
     def is_owner(self, sender_id: Optional[str]) -> bool:
         return bool(sender_id) and str(sender_id) == self._owner_id
 
+    def handle_owner_text(self, text: str) -> Optional[str]:
+        """Owner self-chat entry point (the gateway has already checked owner identity)."""
+        return self.handle_message(sender_id=self._owner_id, text=text)
+
     def _session_for(self, sender_id: str) -> str:
         return f"whatsapp:{sender_id}"
 
