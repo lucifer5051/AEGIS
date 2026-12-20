@@ -24,9 +24,11 @@ jobs:
       - name: Install Python dependencies
         run: |
           & "$env:USERPROFILE\.aegis\venv\Scripts\python.exe" -m pip install --upgrade pip
-          & "$env:USERPROFILE\.aegis\venv\Scripts\python.exe" -m pip install -e ".[dev]"
+          & "$env:USERPROFILE\.aegis\venv\Scripts\python.exe" -m pip install -e ".[dev,gui]"
 
       - name: Run pytest
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           & "$env:USERPROFILE\.aegis\venv\Scripts\python.exe" -m pytest -q --tb=short
 
