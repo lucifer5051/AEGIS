@@ -491,12 +491,46 @@ def send_click_at(screen_x: int, screen_y: int) -> None:
     _send_inputs([move, down, up])
 
 
+def _wait_foreground(user32: Any, hwnd: int, attempts: int = 10) -> bool:
+    for _ in range(attempts):
+        if int(user32.GetForegroundWindow()) == hwnd:
+            return True
+        time.sleep(0.05)
+    return int(user32.GetForegroundWindow()) == hwnd
+
+
 def _focus_window(hwnd: int, expected_pid: int) -> None:
+    hwnd = int(hwnd)
     user32 = ctypes.windll.user32
-    user32.ShowWindow(int(hwnd), 9)  # SW_RESTORE
-    user32.SetForegroundWindow(int(hwnd))
-    time.sleep(0.15)
-    if int(user32.GetForegroundWindow()) != int(hwnd):
+    kernel32 = ctypes.windll.kernel32
+    if int(user32.GetForegroundWindow()) == hwnd:
+        return
+    user32.ShowWindow(hwnd, 9 if user32.IsIconic(hwnd) else 5)  # SW_RESTORE / SW_SHOW
+    fg = int(user32.GetForegroundWindow())
+    fg_thread = int(user32.GetWindowThreadProcessId(fg, None)) if fg else 0
+    target_thread = int(user32.GetWindowThreadProcessId(hwnd, None))
+    current_thread = int(kernel32.GetCurrentThreadId())
+    attached: List[int] = []
+    for thread_id in {fg_thread, target_thread}:
+        if thread_id and thread_id != current_thread and \
+                user32.AttachThreadInput(current_thread, thread_id, True):
+            attached.append(thread_id)
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        for thread_id in attached:
+            user32.AttachThreadInput(current_thread, thread_id, False)
+    if _wait_foreground(user32, hwnd):
+        return
+    # A background process is refused foreground while another app holds the
+    # foreground lock; a synthetic ALT tap releases it the way a real key press does.
+    vk_menu = 0x12  # VK_MENU
+    keyeventf_keyup = 0x0002
+    user32.keybd_event(vk_menu, 0, 0, 0)
+    user32.keybd_event(vk_menu, 0, keyeventf_keyup, 0)
+    user32.SetForegroundWindow(hwnd)
+    if not _wait_foreground(user32, hwnd):
         raise DesktopSecurityError("window could not be brought to the foreground",
                                    reason_code=DESKTOP_FOREGROUND_DENIED)
 

@@ -183,23 +183,28 @@ def test_password_field_is_never_used(monkeypatch):
 
 def test_done_without_observed_change_is_unverified(monkeypatch):
     broker = _FakeBroker()
-    # No mutation happens, so re-observation shows no change.
+    # No mutation happens, so the done claim is rejected on a fresh observation
+    # and the loop keeps going until the step cap, then reports unverified.
     worker, _ = _make_worker(
-        monkeypatch, _FakeModel([_focus_cmd(), _type_cmd("ghost"), _done_cmd()]), broker)
+        monkeypatch, _FakeModel([_focus_cmd(), _type_cmd("ghost")] + [_done_cmd()] * 12), broker)
     run = worker.run_sync("open Notepad and finish")
     assert run.status == "unverified"
     assert run.steps[-1].status == "unverified"
+    assert run.steps[-1].step == 12
+    assert len(run.steps) == 12
+    assert all("claimed done" in s.verdict for s in run.steps[2:])
 
 
-def test_two_unchanged_actions_stop_the_loop(monkeypatch):
+def test_unchanged_actions_continue_until_step_cap(monkeypatch):
     broker = _FakeBroker()
     worker, _ = _make_worker(
         monkeypatch,
-        _FakeModel([_focus_cmd(), _type_cmd("a"), _type_cmd("b"), _type_cmd("c")]),
+        _FakeModel([_focus_cmd()] + [_type_cmd("c")] * 11),
         broker)
     run = worker.run_sync("type in Notepad")
-    assert run.status == "no_change", (run.status, run.message, [(s.parsed_action, s.status, s.detail) for s in run.steps])
-    assert broker.calls.count("type") == 2
+    assert run.status == "max_steps", (run.status, run.message, [(s.parsed_action, s.status, s.verdict) for s in run.steps])
+    assert broker.calls.count("type") == 11
+    assert run.steps[-1].step == 12
 
 
 def test_stop_works_during_model_thinking(monkeypatch):

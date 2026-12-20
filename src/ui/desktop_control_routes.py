@@ -90,9 +90,12 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 if run.run_id == run_id:
                     last = run
                     break
-        if last is None:
+        if last is not None and last.run_id == run_id:
+            return asdict(last)
+        persisted = worker.load_run(run_id) if hasattr(worker, "load_run") else None
+        if persisted is None:
             raise HTTPException(status_code=404, detail="run not found")
-        return asdict(last)
+        return persisted
 
     @router.post("/api/desktop-control/approval")
     async def control_approval(request: Request, body: dict = Body(...)):

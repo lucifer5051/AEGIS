@@ -111,7 +111,11 @@ class DesktopCommand:
     launch: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if data.get("keys"):
+            # The broker tool schema takes a combo string like "ctrl+s".
+            data["keys"] = "+".join(str(part) for part in self.keys)
+        return data
 
 
 def _reject_unknown(data: Dict[str, Any], allowed: frozenset, what: str) -> None:
