@@ -25,9 +25,11 @@ import logging
 import os
 import queue
 import re
+import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -316,6 +318,35 @@ def _artifacts_root() -> Path:
 # ---------------------------------------------------------------------------
 # Request bodies
 # ---------------------------------------------------------------------------
+
+
+def stage_chat_attachments(paths: List[str], workspace: Optional[Path] = None) -> List[str]:
+    if not paths:
+        return []
+    root = (workspace or Path.cwd()).resolve()
+    folder = root / "runtime" / "scratch" / "attachments" / uuid.uuid4().hex[:12]
+    staged: List[str] = []
+    for raw in paths:
+        src = Path(str(raw)).expanduser()
+        try:
+            if not src.is_file():
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            dst = folder / src.name
+            shutil.copy2(src, dst)
+            staged.append(dst.relative_to(root).as_posix())
+        except OSError:
+            logger.debug("Attachment staging failed for %s", raw, exc_info=True)
+    return staged
+
+
+def chat_text_with_attachments(
+    text: str, paths: List[str], workspace: Optional[Path] = None
+) -> str:
+    staged = stage_chat_attachments(paths, workspace)
+    if not staged:
+        return text
+    return text + "\n\n" + "\n".join(f"[Attached file: {p}]" for p in staged)
 
 
 class ChatBody(BaseModel):
@@ -1005,7 +1036,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
 
     def _prepare_chat(body: ChatBody):
         reg = _registry()
-        text = body.text.strip()
+        text = chat_text_with_attachments(body.text.strip(), body.attachments)
         agent_id = body.agent_id or "friday"
         session = reg.get_session(body.session_id) if body.session_id else None
         if session is None:

@@ -1041,11 +1041,13 @@ class Supervisor:
         except Exception:
             return title, report
         if "web_research" in catalog:
+            from src.tools.web_research import MAX_SOURCES
+
             topic = title if title.lower() != "untitled" else goal
             try:
                 research = self._tools.invoke(
                     "web_research",
-                    {"query": topic, "max_sources": 5},
+                    {"query": topic, "max_sources": MAX_SOURCES},
                     actor="supervisor",
                     project_id=project_id,
                 )

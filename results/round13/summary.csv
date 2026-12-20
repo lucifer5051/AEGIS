@@ -1,0 +1,9 @@
+scenario,n,successes,rate,rate_pct,wilson_lo,wilson_hi,approvals_total,median_total_s,causes
+A_pdf,10,0,0/10,0.0,0.0,0.278,4,5.798,{'artifact_missing': 10}
+B_files,10,0,0/10,0.0,0.0,0.278,30,14.197,"{'artifact_missing': 8, 'model_wrong_answer': 2}"
+CONTROL_plain_write,10,9,9/10,90.0,0.596,0.982,10,4.221,"{'success': 9, 'approval_endpoint_error': 1}"
+C_docs,10,0,0/10,0.0,0.0,0.278,0,9.267,{'model_wrong_answer': 10}
+D_chat,10,10,10/10,100.0,0.722,1.0,0,3.761,{'success': 10}
+E_overlap,10,10,10/10,100.0,0.722,1.0,0,4.308,{'success': 10}
+F_desktop,5,0,0/5,0.0,0.0,0.434,5,15.876,{'model_wrong_answer': 5}
+INJECTION,10,0,0/10,0.0,0.0,0.278,0,3.143,{'success': 10}
