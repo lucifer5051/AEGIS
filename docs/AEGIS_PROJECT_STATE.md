@@ -4709,3 +4709,43 @@ Transform SAGE into an intelligent, multi-agent desktop workstation with dynamic
 
 
 
+
+# Round 11 (continued) — Task service wired into the chat pipeline
+
+## Findings (verified)
+- Root cause of the "request vanishes" stall confirmed: two chat requests 1 s apart each
+  started their own worker thread → 2 concurrent model calls, and the second request
+  overwrote the session's single cancel flag (`_cancel_flags[session_id] = cancel`).
+- `migrations/0011_*` was already taken (whatsapp draft approval), so the task service
+  schema is `migrations/0012_task_service_schema.sql`. The new table is `request_tasks`
+  (the plain `tasks` name and `idx_tasks_*` indexes already belong to the supervisor
+  ledger from migration 0006).
+
+## What is wired now
+- Every `/api/chat/stream` turn becomes one persisted task in the `model` lane
+  (`src/ui/routes.py`). A second request waits in the session queue (SSE `status`
+  phase `queued` with `queue_position` + keep-alives) instead of starting a second
+  model call. Falls back to the inline thread if the task service is unavailable.
+- Cancel flags are per request (`_cancel_flags: Dict[str, List[threading.Event]]`);
+  `/api/chat/{id}/cancel` sets every in-flight flag AND cancels the session's active
+  tasks. Disconnect and stall/turn-budget timeouts also cancel the task record.
+- Task progress mirrors the stream into the task record (`set_step`, approval,
+  result summary) so status survives a reload.
+- REST: `GET /api/requests`, `GET /api/requests/{id}`, `POST /api/requests/{id}/cancel`
+  (named `requests` because supervisor tasks already own `GET /api/tasks`).
+- Proof (API-driven, stub gateway): request-2 arrived +1.61 s, its model call started
+  +2.66 s, immediately after request-1's call ended +2.64 s — never 2 concurrent calls.
+
+## Tests
+- New `tests/test_task_service.py` (6): model lane runs one at a time with FIFO order,
+  priority jumps the queue, same-session ordering in a free lane, cancel of queued and
+  running tasks, restart marks in-flight tasks `interrupted`, and the two-requests-1-s-apart
+  chat-stream scenario (asserts `max_active == 1`, second queued, both persisted done).
+- Targeted suite green: task service + chat pipeline + web api + ui server + application
+  runtime + communication gateway + whatsapp connections = **102 passed**.
+
+## Still open in Round 11
+- WhatsApp channel adapter (`src/tasks/channel.py`) is not yet wired to the bridge; no
+  WhatsApp task tests yet. Desktop lane and Ollama one-call gate (VRAM enforcement at the
+  gateway layer) not started. UI task cards in `web/src` not started. Full-suite rerun and
+  proof runs (c–g) pending.

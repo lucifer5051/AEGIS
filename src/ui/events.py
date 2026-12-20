@@ -34,6 +34,9 @@ class EventType(str, Enum):
     TASK_COMPLETED = "task.completed"
     TASK_FAILED = "task.failed"
     TASK_CANCELLED = "task.cancelled"
+    TASK_UPDATED = "task.updated"
+    TASK_HEARTBEAT = "task.heartbeat"
+    TASK_INTERRUPTED = "task.interrupted"
 
     # Step lifecycle
     STEP_STARTED = "step.started"

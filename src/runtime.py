@@ -70,6 +70,7 @@ from src.skills.desktop_automation import register_desktop_automation_skill
 from src.skills.first_party import register_first_party_skills
 from src.skills.registry import SkillRegistry
 from src.storage.database import initialize_runtime_database
+from src.tasks import TaskService
 from src.tools.broker import ToolBroker
 from src.tools.builtin import register_builtin_tools
 from src.tools.document_reader import register_document_reader_tools
@@ -234,6 +235,21 @@ class SageApplication:
         # =====================================================================
         self._reasoning_provider = GatewayReasoningProvider(gateway=self._model_gateway)
         self._state_store = StateStore(self._conn)
+
+        from src.tasks import TaskService
+
+        def _publish_task_event(event_type: str, task: Dict[str, Any]) -> None:
+            from src.ui.events import get_event_bus
+
+            get_event_bus().emit(
+                event_type,
+                task_id=str(task.get("id") or ""),
+                component="tasks",
+                status=str(task.get("state") or ""),
+                task=task,
+            )
+
+        self._task_service = TaskService(self._conn, event_publisher=_publish_task_event)
 
         self._tool_broker = ToolBroker(self._trust_authority)
         resolved_forge_dir = Path(forge_data_dir) if forge_data_dir is not None else (
@@ -499,6 +515,10 @@ class SageApplication:
         return self._model_gateway
 
     @property
+    def task_service(self) -> TaskService:
+        return self._task_service
+
+    @property
     def supervisor(self) -> Supervisor:
         return self._supervisor
 
@@ -654,6 +674,12 @@ class SageApplication:
 
         logger.info("Starting SAGE Application Runtime...")
 
+        # 0. Start the task service (marks stale active tasks interrupted first)
+        try:
+            self._task_service.start()
+        except Exception as exc:
+            logger.warning("Task service failed to start: %s", exc)
+
         # 1. Start communication adapters (fail-safe: disabled channels don't block boot)
         try:
             self._comm_gateway.initialize_all()
@@ -730,6 +756,12 @@ class SageApplication:
             return
 
         logger.info("Stopping SAGE Application Runtime...")
+
+        # 0. Stop the task service (running/queued tasks become interrupted)
+        try:
+            self._task_service.stop(timeout=timeout_seconds)
+        except Exception as exc:
+            logger.warning("Error stopping task service: %s", exc)
 
         # 1. Stop background workers
         try:

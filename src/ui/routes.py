@@ -54,8 +54,10 @@ logger = logging.getLogger("sage.ui.routes")
 
 ACTIONABLE_INTENTS = {"actionable_task", "multi_agent_delegation", "escalation"}
 
-# Cancel flags for in-flight chat streams, keyed by session id.
-_cancel_flags: Dict[str, threading.Event] = {}
+# Cancel flags for in-flight chat streams, keyed by session id. A session may
+# have several requests queued at once, so each request keeps its own flag
+# instead of the newest overwriting the previous one.
+_cancel_flags: Dict[str, List[threading.Event]] = {}
 _cancel_lock = threading.Lock()
 
 # A chat turn never hangs forever: conversation replies give up on a silent model,
@@ -1507,7 +1509,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             text = play_instruction(play)
         cancel = threading.Event()
         with _cancel_lock:
-            _cancel_flags[session_id] = cancel
+            _cancel_flags.setdefault(session_id, []).append(cancel)
 
         intent = _classify(text)
         # Provisional understanding (no model call) decides the time budget
@@ -1533,19 +1535,40 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             )
         )
 
-        async def event_stream():
-            loop = asyncio.get_running_loop()
-            # An asyncio queue fed from the worker thread. Blocking on the queue with
-            # asyncio.to_thread leaked the worker on every keep-alive timeout (it kept
-            # the item it later pulled), which silently dropped events and, once the
-            # shared executor was exhausted, stalled every other request.
-            out: "asyncio.Queue" = asyncio.Queue()
-            model_used = "balanced"
-            last_event = [time.monotonic()]
+        # When the task service is running, every chat turn becomes one persisted
+        # task: a second request waits in the session queue instead of starting a
+        # second model call, and the UI can show it after a reload.
+        task_service = _pick(get_app(), "_task_service", "task_service")
+        loop = asyncio.get_running_loop()
+        # An asyncio queue fed from the worker thread. Blocking on the queue with
+        # asyncio.to_thread leaked the worker on every keep-alive timeout (it kept
+        # the item it later pulled), which silently dropped events and, once the
+        # shared executor was exhausted, stalled every other request.
+        out: "asyncio.Queue" = asyncio.Queue()
+        last_event = [time.monotonic()]
+        ctx_holder: Dict[str, Any] = {"ctx": None}
 
-            def emit(kind: str, payload: Any) -> None:
-                last_event[0] = time.monotonic()
-                loop.call_soon_threadsafe(out.put_nowait, (kind, payload))
+        def emit(kind: str, payload: Any) -> None:
+            last_event[0] = time.monotonic()
+            ctx = ctx_holder["ctx"]
+            if ctx is not None:
+                try:
+                    if kind == "status":
+                        step = payload.get("step")
+                        if step:
+                            ctx.set_step(f"Working on step {step} of {payload.get('of') or '?'}.")
+                        elif payload.get("phase") in ("generating", "executing"):
+                            ctx.set_step("Working on your request.")
+                    elif kind == "approval":
+                        ctx.set_waiting_approval(payload)
+                    elif kind == "done":
+                        ctx.set_result(summary=payload.get("text"))
+                except Exception:
+                    logger.debug("task progress update failed", exc_info=True)
+            loop.call_soon_threadsafe(out.put_nowait, (kind, payload))
+
+        async def event_stream():
+            model_used = "balanced"
 
             def worker() -> None:
                 nonlocal model_used
@@ -1757,9 +1780,41 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     emit("error", {"message": _safe_failure_message(exc)})
                 finally:
                     with _cancel_lock:
-                        _cancel_flags.pop(session_id, None)
+                        flags = _cancel_flags.get(session_id)
+                        if flags is not None:
+                            try:
+                                flags.remove(cancel)
+                            except ValueError:
+                                pass
+                            if not flags:
+                                _cancel_flags.pop(session_id, None)
 
-            threading.Thread(target=worker, name="sage-chat-stream", daemon=True).start()
+            task_id: Optional[str] = None
+            if task_service is not None:
+                def run_in_task(ctx: Any) -> None:
+                    ctx_holder["ctx"] = ctx
+                    emit("status", {"phase": "running", "task_id": ctx.task_id})
+                    try:
+                        worker()
+                    finally:
+                        ctx_holder["ctx"] = None
+
+                try:
+                    payload = task_service.submit(
+                        source="chat",
+                        text=text,
+                        runner=run_in_task,
+                        session_id=session_id,
+                        lane="model",
+                        cancel_event=cancel,
+                    )
+                    task_id = payload["id"]
+                    out.put_nowait(("task", payload))
+                except Exception:
+                    logger.exception("Task submit failed; running the turn inline")
+                    task_id = None
+            if task_id is None:
+                threading.Thread(target=worker, name="sage-chat-stream", daemon=True).start()
 
             yield _sse("session", {"session_id": session_id, "agent_id": session.agent_id, "title": session.title})
             started = time.monotonic()
@@ -1774,11 +1829,43 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 except asyncio.TimeoutError:
                     if await request.is_disconnected():
                         cancel.set()
+                        if task_service is not None and task_id:
+                            try:
+                                task_service.cancel(task_id)
+                            except Exception:
+                                logger.debug("task cancel on disconnect failed", exc_info=True)
                         break
+                    if task_service is not None and task_id:
+                        try:
+                            current = task_service.get(task_id)
+                        except Exception:
+                            current = None
+                        if current is not None and current.get("state") == "queued":
+                            # Waiting in the lane queue is not a silent model: keep the
+                            # stream open and show the user their place in line.
+                            last_event[0] = time.monotonic()
+                            elapsed = time.monotonic() - started
+                            if int(elapsed) % 5 == 0:
+                                yield _sse(
+                                    "status",
+                                    {
+                                        "phase": "queued",
+                                        "task_id": task_id,
+                                        "queue_position": current.get("queue_position"),
+                                        "elapsed": int(elapsed),
+                                    },
+                                )
+                            yield ": keep-alive\n\n"
+                            continue
                     elapsed = time.monotonic() - started
                     silent_for = time.monotonic() - last_event[0]
                     if silent_for > stall_budget or elapsed > turn_budget:
                         cancel.set()
+                        if task_service is not None and task_id:
+                            try:
+                                task_service.cancel(task_id)
+                            except Exception:
+                                logger.debug("task cancel on timeout failed", exc_info=True)
                         if use_task:
                             reason = (
                                 f"This task ran for over {int(turn_budget)} seconds without finishing, "
@@ -1810,11 +1897,64 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
     async def cancel_chat(session_id: str, request: Request):
         check_token(request)
         with _cancel_lock:
-            flag = _cancel_flags.get(session_id)
-        if flag is None:
+            flags = list(_cancel_flags.get(session_id, ()))
+        for flag in flags:
+            flag.set()
+        cancelled: List[str] = []
+        service = _pick(get_app(), "_task_service", "task_service")
+        if service is not None:
+            try:
+                for task in service.list(session_id=session_id, active_only=True):
+                    if service.cancel(task["id"]) is not None:
+                        cancelled.append(task["id"])
+            except Exception:
+                logger.debug("task cancel failed", exc_info=True)
+        if not flags and not cancelled:
             return {"status": "idle"}
-        flag.set()
-        return {"status": "cancelling"}
+        return {"status": "cancelling", "tasks": cancelled}
+
+    # -------------------------------------------------------------- tasks
+
+    def _task_service_or_503():
+        service = _pick(get_app(), "_task_service", "task_service")
+        if service is None:
+            raise HTTPException(status_code=503, detail="Task service is not available.")
+        return service
+
+    @router.get("/api/requests")
+    async def list_tasks(
+        request: Request,
+        session_id: Optional[str] = None,
+        active_only: bool = False,
+        limit: int = 50,
+    ):
+        check_token(request)
+        service = _task_service_or_503()
+        return {
+            "tasks": service.list(
+                session_id=session_id,
+                active_only=active_only,
+                limit=max(1, min(int(limit), 200)),
+            )
+        }
+
+    @router.get("/api/requests/{task_id}")
+    async def get_task(task_id: str, request: Request):
+        check_token(request)
+        service = _task_service_or_503()
+        record = service.get(task_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Task not found.")
+        return record
+
+    @router.post("/api/requests/{task_id}/cancel")
+    async def cancel_task(task_id: str, request: Request):
+        check_token(request)
+        service = _task_service_or_503()
+        record = service.cancel(task_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Task not found.")
+        return record
 
     # ------------------------------------------------------------- status
 
