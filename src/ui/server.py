@@ -471,12 +471,12 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 "steps": [
                     {
                         "step_id": s.step_id,
-                        "name": s.action_name,
-                        "action_name": s.action_name,
+                        "name": getattr(s, "action_name", None) or getattr(s, "name", ""),
+                        "action_name": getattr(s, "action_name", None) or getattr(s, "name", ""),
                         "state": s.state.value if hasattr(s.state, "value") else str(s.state),
                         "tool_name": getattr(s, "tool_name", None),
-                        "output_summary": getattr(s, "result_summary", None),
-                        "result_summary": getattr(s, "result_summary", None),
+                        "output_summary": getattr(s, "result_summary", None) or getattr(s, "output_summary", None),
+                        "result_summary": getattr(s, "result_summary", None) or getattr(s, "output_summary", None),
                     }
                     for s in steps
                 ],

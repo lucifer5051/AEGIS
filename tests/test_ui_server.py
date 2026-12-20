@@ -53,11 +53,11 @@ def _make_task(task_id="t-1", title="Test task", state="SUBMITTED"):
 def _make_step(step_id="s-1", name="Step A", state="PENDING"):
     s = MagicMock()
     s.step_id = step_id
-    s.action_name = name
+    s.name = name
     s.state = MagicMock()
     s.state.value = state
     s.tool_name = "test_tool"
-    s.result_summary = "done"
+    s.output_summary = "done"
     return s
 
 
