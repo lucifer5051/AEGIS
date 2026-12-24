@@ -6,7 +6,7 @@ planning with a fixed macro:
 * ``windows.save_document_as(path)`` -- save the active Notepad document to an
   absolute path inside the configured workspace roots.
 * ``windows.open_local_file(path, app="browser")`` -- open a local file with an
-  allowlisted executable (Microsoft Edge by default) without a shell.
+  allowlisted executable (BrowserOS neo by default) without a shell.
 
 Both tools reuse the existing guarded desktop client
 (``execute_guarded_desktop_tool``), the desktop allowlists and the ToolBroker's
@@ -64,11 +64,6 @@ def _open_app_choices() -> frozenset:
 
     return frozenset({"browser", "notepad", *known_browser_names()})
 
-
-OPEN_APP_EXECUTABLES: Dict[str, str] = {
-    "browser": "msedge.exe",
-    "notepad": "notepad.exe",
-}
 
 #: Words that name an app or shell, never a browser: an unknown word matching
 #: one of these stays denied instead of resolving to BrowserOS neo.
@@ -134,21 +129,8 @@ def _default_executable_resolver(executable: str) -> Optional[str]:
     p = Path(executable)
     if p.is_absolute():
         return str(p) if p.is_file() else None
-    candidates = [
-        # BrowserClaw (neo) is not searched by exe name: it ships a chrome.exe
-        # of its own and would answer for "Google Chrome". neo is reached
-        # through its full path in the browser alias map.
-        Path(os.environ.get("PROGRAMFILES", "")) / "Google" / "Chrome" / "Application",
-        Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Microsoft" / "Edge" / "Application",
-        Path(os.environ.get("PROGRAMFILES", "")) / "Microsoft" / "Edge" / "Application",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "Application",
-    ]
-    for directory in candidates:
-        if not str(directory):
-            continue
-        candidate = directory / executable
-        if candidate.is_file():
-            return str(candidate)
+    # Browsers are never searched by exe name (neo and Chrome are both
+    # chrome.exe); they come only from the full path in the browser alias map.
     found = shutil.which(executable)
     if found:
         return found
@@ -626,7 +608,7 @@ def build_tool_definitions(
         action_name="desktop.launch",
         risk=ActionRisk.HIGH,
         description=(
-            "Open a local file inside the workspace in an application; Edge by "
+            "Open a local file inside the workspace in an application; BrowserOS neo by "
             "default. Use only when the user names the app or says to open the "
             "page; not a general launcher, so use windows.launch_app to launch "
             "an application itself. Arguments are built internally; no shell."

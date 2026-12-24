@@ -26,7 +26,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import webbrowser
 from pathlib import Path
 from typing import Any, Optional
 
@@ -352,6 +351,17 @@ def _pull_model(binary: str, model: str) -> bool:
 # --------------------------------------------------------------------- main
 
 
+def _open_sage_ui(url: str) -> None:
+    from src.desktop.browser_resolver import BrowserUnavailableError, launch_in_neo
+
+    try:
+        launch_in_neo(url)
+    except BrowserUnavailableError as exc:
+        LOG.warning("%s", exc)
+        if sys.stderr is not None:
+            print(str(exc))
+
+
 def run(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="sage", description="Start the SAGE workstation.")
     parser.add_argument("--port", type=int, default=0, help="Loopback port (default: any free port)")
@@ -377,7 +387,7 @@ def run(argv: Optional[list[str]] = None) -> int:
         url = f"http://127.0.0.1:{existing['port']}/?token={existing['token']}"
         LOG.info("SAGE is already running on port %s — opening it", existing["port"])
         if not args.no_browser:
-            webbrowser.open(url)
+            _open_sage_ui(url)
         return 0
 
     port = _pick_port(args.port)
@@ -390,7 +400,7 @@ def run(argv: Optional[list[str]] = None) -> int:
             url = f"http://127.0.0.1:{existing['port']}/?token={existing['token']}"
             LOG.info("SAGE is already running on port %s — opening it", existing["port"])
             if not args.no_browser:
-                webbrowser.open(url)
+                _open_sage_ui(url)
             return 0
         LOG.warning("Replacing a lock left behind by an instance that is not answering")
         _clear_lock()
@@ -466,7 +476,7 @@ def run(argv: Optional[list[str]] = None) -> int:
         url = f"http://127.0.0.1:{port}/?token={token}"
         LOG.info("SAGE is ready on port %s", port)
         if not args.no_browser:
-            threading.Timer(0.4, webbrowser.open, args=(url,)).start()
+            threading.Timer(0.4, _open_sage_ui, args=(url,)).start()
         if sys.stderr is not None:
             print(f"SAGE is running at http://127.0.0.1:{port}/  (Ctrl+C or 'SAGE.exe --stop' to stop)")
 

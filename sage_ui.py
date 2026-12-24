@@ -13,7 +13,6 @@ import argparse
 import logging
 import secrets
 import sys
-import webbrowser
 from pathlib import Path
 
 # Ensure project root is on path
@@ -83,7 +82,11 @@ def main() -> None:
         import threading
         def _open():
             import time; time.sleep(1.5)
-            webbrowser.open(url)
+            from src.desktop.browser_resolver import BrowserUnavailableError, launch_in_neo
+            try:
+                launch_in_neo(url)
+            except (BrowserUnavailableError, OSError) as exc:
+                logger.warning("%s", exc)
         threading.Thread(target=_open, daemon=True).start()
 
     # Serve

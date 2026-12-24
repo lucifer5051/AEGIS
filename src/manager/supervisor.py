@@ -572,11 +572,16 @@ class Supervisor:
         r"\b(notepad|calculator|calc(?:\.exe)?|file explorer|explorer|folder|desktop|"
         r"window|browser|chrome|edge|firefox|settings|paint|wordpad|control panel|"
         r"taskbar|menu|button|text field|input field|checkbox|dropdown|password field|"
-        r"note|shopping list|app)\b", re.IGNORECASE)
+        r"note|shopping list|app|navegador|navigateur|tarayıcı|браузер|хром)\b", re.IGNORECASE)
     _DESKTOP_ACTION_RE = re.compile(
         r"\b(open|launch|start|click|double[- ]click|type|write|save|close|scroll|"
-        r"toggle|check|uncheck|select|press|drag|fill|enter|maximize|minimize)\b",
+        r"toggle|check|uncheck|select|press|drag|fill|enter|maximize|minimize|"
+        r"kholo|khol|kholiye|kholen|abre|abrir|abra|ouvre|ouvrir|ouvrez|"
+        r"öffne|oeffne|offne|apri|apra|открой|открыть|открывай|aç|açmak|buka)\b",
         re.IGNORECASE)
+    # CJK has no word boundaries between verb and noun, so match these separately.
+    _DESKTOP_CJK_TARGET_RE = re.compile(r"浏览器|瀏覽器|ブラウザ|브라우저|窗口|視窗|ウィンドウ|창")
+    _DESKTOP_CJK_ACTION_RE = re.compile(r"打开|開啟|開く|開け|열어|열기|关闭|關閉")
     _CODE_TASK_RE = re.compile(
         r"(\b[\w-]+\.(?:py|ts|tsx|js|jsx|json|md|ya?ml|toml|sql|html|css|sh|ps1|cs|java|go|rs)\b|"
         r"\b(?:src|tests?)/|`|\b(?:git|pytest|pip|npm|function|class|regex|api|database|"
@@ -589,8 +594,10 @@ class Supervisor:
             return False
         if cls._CODE_TASK_RE.search(text):
             return False
-        return bool(cls._DESKTOP_TARGET_RE.search(text)
-                    and cls._DESKTOP_ACTION_RE.search(text))
+        if cls._DESKTOP_TARGET_RE.search(text) and cls._DESKTOP_ACTION_RE.search(text):
+            return True
+        return bool(cls._DESKTOP_CJK_TARGET_RE.search(text)
+                    and cls._DESKTOP_CJK_ACTION_RE.search(text))
 
     def _run_desktop_control_goal(self, goal_text: str, actor: str) -> "GoalExecutionResult":
         worker = self._desktop_control_worker

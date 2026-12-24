@@ -582,10 +582,21 @@ def execute_command(command: DesktopCommand, frame: Optional[ScreenFrame] = None
 
     if action == "launch":
         from src.desktop.action_adapter import resolve_allowlisted_executable
+        from src.desktop.browser_resolver import is_browser_name, neo_path
+        from src.desktop.config import WindowsMCPConfig
+        from src.desktop.policy import WindowsDesktopToolPolicy
         import subprocess
 
-        policy_exec = resolve_allowlisted_executable(command.launch)
+        validated = WindowsDesktopToolPolicy(
+            WindowsMCPConfig.load_default()
+        ).validate_application_launch(command.launch)
+        policy_exec = resolve_allowlisted_executable(validated)
         if not policy_exec:
+            if is_browser_name(command.launch):
+                raise DesktopSecurityError(
+                    f"BrowserOS neo was not found at {neo_path()}. SAGE opens no other browser.",
+                    reason_code=DESKTOP_ACTION_UNSUPPORTED,
+                )
             raise DesktopSecurityError(f"'{command.launch}' is not an installed allowlisted app",
                                        reason_code=DESKTOP_ACTION_UNSUPPORTED)
         proc = subprocess.Popen([policy_exec])

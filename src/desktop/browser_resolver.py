@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -208,8 +209,77 @@ def resolve_browser(name: str) -> Optional[str]:
         # Unknown names fall through to the caller, which fails closed. There is
         # no fuzzy substitution and no fallback to a browser the user did not name.
         return None
+    allowed = neo_path()
     for exe in candidates:
         path = _candidate_path(exe)
-        if path:
+        if path and _same_path(path, allowed):
             return path
     return None
+
+
+#: Executable basenames of browsers. SAGE never resolves one of these by name
+#: search (Chrome and neo share chrome.exe); all of them mean BrowserOS neo.
+BROWSER_EXE_NAMES = frozenset({
+    "chrome.exe", "chromium.exe", "msedge.exe", "firefox.exe", "brave.exe",
+    "opera.exe", "vivaldi.exe", "pio.exe", "iexplore.exe", "safari.exe",
+    "waterfox.exe", "librewolf.exe", "floorp.exe", "palemoon.exe",
+    "yandex.exe", "yandexbrowser.exe", "arc.exe", "thorium.exe", "tor.exe",
+})
+
+
+class BrowserUnavailableError(RuntimeError):
+    """BrowserOS neo is not installed; SAGE starts no other browser."""
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def neo_executable() -> Optional[str]:
+    """Full path of the installed BrowserOS neo, or None when it is missing."""
+    target = neo_path()
+    return target if _exists(Path(target)) else None
+
+
+def is_browser_name(name: str) -> bool:
+    """True when *name* is any browser word, translation, misspelling or exe."""
+    raw = str(name or "").strip().lower()
+    if not raw:
+        return False
+    base = Path(raw).name.lower()
+    if base in BROWSER_EXE_NAMES:
+        return True
+    if base.endswith(".exe"):
+        return False
+    key = _normalize(raw)
+    return key in _VAGUE or is_generic_browser_word(raw) or key in (_load_aliases().get("names") or {})
+
+
+def browser_launch_target(name: str) -> Optional[str]:
+    """Full path SAGE may launch for *name*, or None when neo is missing.
+
+    A browser path is accepted only when it is neo's own full path; every other
+    browser name resolves through the alias map (which points at neo) and is
+    checked against neo's full path. Unknown names return None.
+    """
+    raw = str(name or "").strip()
+    neo = neo_executable()
+    if not raw or not neo:
+        return None
+    if os.path.isabs(raw) or "/" in raw or "\\" in raw:
+        return neo if _same_path(raw, neo) else None
+    if not is_browser_name(raw):
+        return None
+    return resolve_browser(raw)
+
+
+def launch_in_neo(target: str = "") -> str:
+    """Start BrowserOS neo by its full path, optionally opening *target*."""
+    neo = neo_executable()
+    if not neo:
+        raise BrowserUnavailableError(
+            f"BrowserOS neo was not found at {neo_path()}. SAGE opens no other browser."
+        )
+    args = [neo] + ([target] if target else [])
+    subprocess.Popen(args, shell=False)
+    return neo

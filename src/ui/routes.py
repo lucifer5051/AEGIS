@@ -687,8 +687,15 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         target = (root / body.name).resolve()
         if root not in target.parents or not target.exists():
             raise HTTPException(status_code=404, detail="Artifact not found.")
+        from src.desktop.browser_resolver import BrowserUnavailableError, launch_in_neo
+
         try:
-            os.startfile(str(target))  # type: ignore[attr-defined]  # Windows-only, local app
+            if target.suffix.lower() in {".html", ".htm"}:
+                launch_in_neo(str(target))
+            else:
+                os.startfile(str(target))  # type: ignore[attr-defined]  # Windows-only, local app
+        except BrowserUnavailableError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Could not open artifact: {exc}")
         return {"status": "opened", "path": str(target)}
