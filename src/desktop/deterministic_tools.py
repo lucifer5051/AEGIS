@@ -608,17 +608,21 @@ def build_tool_definitions(
         action_name="desktop.launch",
         risk=ActionRisk.HIGH,
         description=(
-            "Open a local file inside the workspace in an application; BrowserOS neo by "
-            "default. Use only when the user names the app or says to open the "
-            "page; not a general launcher, so use windows.launch_app to launch "
-            "an application itself. Arguments are built internally; no shell."
+            "Open a website (http/https URL) in BrowserOS neo, or open a local file "
+            "inside the workspace in an application (BrowserOS neo by default). "
+            "Use this for any website, URL or page request; a website is never an "
+            "application. Not a general launcher: use windows.launch_app to launch "
+            "an installed application itself. Arguments are built internally; no shell."
         ),
         parameters=[
             ToolParameterSchema(
                 name="path",
                 param_type=ParamType.PATH,
                 required=True,
-                description="Absolute path of an existing file inside a workspace root.",
+                description=(
+                    "Absolute path of an existing file inside a workspace root, or an "
+                    "http(s) URL to open in BrowserOS neo."
+                ),
             ),
             ToolParameterSchema(
                 name="app",

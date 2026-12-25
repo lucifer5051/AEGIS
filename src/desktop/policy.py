@@ -283,19 +283,27 @@ class WindowsDesktopToolPolicy:
         self._denied_tools_norm: Set[str] = {
             self._normalize_name(t) for t in config.denied_tools
         }
-        self._allowed_apps_norm: Set[str] = {
+        # BrowserOS neo is allowlisted by full path, not by its bare exe name:
+        # both neo and Google Chrome are named chrome.exe, so a name-only entry
+        # would let either one through. See validate_application_launch. Older
+        # configs still list chrome.exe / msedge.exe; they are dropped here so
+        # the effective allowlist and every message never name a browser exe.
+        from src.desktop.browser_resolver import browser_exe_names, resolve_browser
+
+        self._browser_exe_names: frozenset[str] = browser_exe_names()
+        # Configured list decides which foreground windows may be driven.
+        self._configured_apps_norm: Set[str] = {
             app.strip().lower() for app in config.allowed_applications if app.strip()
         }
+        # Launch allowlist: browser exes are never launchable applications.
+        self._allowed_apps_norm: Set[str] = (
+            self._configured_apps_norm - self._browser_exe_names
+        )
         self._app_aliases: Dict[str, str] = {
             k.strip().lower(): v.strip().lower()
             for k, v in getattr(config, "application_aliases", {}).items()
             if k.strip() and v.strip()
         }
-        # BrowserOS neo is allowlisted by full path, not by its bare exe name:
-        # both neo and Google Chrome are named chrome.exe, so a name-only entry
-        # would let either one through. See validate_application_launch.
-        from src.desktop.browser_resolver import resolve_browser
-
         self._resolve_browser = resolve_browser
         self._allowed_shortcuts_norm: Set[str] = {
             self._normalize_shortcut(s) for s in config.allowed_shortcuts if s.strip()
@@ -547,12 +555,12 @@ class WindowsDesktopToolPolicy:
         # the name alone cannot tell them apart); any other browser path is
         # refused; a non-browser app is allowed when its exe is allowlisted.
         if Path(cleaned).is_absolute() or "/" in cleaned or "\\" in cleaned:
-            from src.desktop.browser_resolver import known_browser_names, neo_path
+            from src.desktop.browser_resolver import neo_path
 
             base = Path(cleaned).name.lower()
             if os.path.normcase(os.path.abspath(cleaned)) == os.path.normcase(os.path.abspath(neo_path())):
                 return base
-            browser_names = {name.lower() for name in known_browser_names()} | {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"}
+            browser_names = self._browser_exe_names
             if base in browser_names:
                 raise DesktopSecurityError(
                     f"Application path '{cleaned}' is not BrowserOS neo ({neo_path()}). "
@@ -571,9 +579,25 @@ class WindowsDesktopToolPolicy:
         # Resolve friendly alias (case-insensitive, trims .exe) BEFORE allowlist validation
         lowered = cleaned.lower()
         alias_key = lowered[:-4] if lowered.endswith(".exe") else lowered
+        base_name: Optional[str] = None
         if alias_key in self._app_aliases:
-            base_name = self._app_aliases[alias_key]
-        else:
+            alias_target = self._app_aliases[alias_key]
+            if Path(alias_target).is_absolute() or "/" in alias_target or "\\" in alias_target:
+                # An alias may point at an absolute executable (neo's install
+                # path); the full-path rules above decide it.
+                return self.validate_application_launch(alias_target)
+            base_name = alias_target
+            if base_name.lower() in self._browser_exe_names:
+                # An alias to a bare browser exe name still means neo only.
+                alias_key = base_name.lower()[:-4] if base_name.lower().endswith(".exe") else base_name.lower()
+                base_name = None
+
+        if base_name is None:
+            # An allowlisted application (e.g. explorer.exe, the file manager)
+            # wins over a browser alias with the same word.
+            own_exe = lowered if lowered.endswith(".exe") else f"{lowered}.exe"
+            if own_exe in self._allowed_apps_norm:
+                return own_exe
             resolved = self._resolve_browser(alias_key)
             if resolved:
                 from src.desktop.browser_resolver import neo_path
@@ -587,29 +611,23 @@ class WindowsDesktopToolPolicy:
                 # Allowed by FULL PATH: the neo path itself, whatever its exe name.
                 return Path(resolved).name.lower()
             else:
-                from src.desktop.browser_resolver import installed_browsers, known_browser_names, neo_path
+                from src.desktop.browser_resolver import known_browser_names, neo_path
 
                 if alias_key in known_browser_names():
                     raise DesktopSecurityError(
                         f"'{cleaned}' is not installed on this PC. BrowserOS neo must be at "
-                        f"{neo_path()}. Browsers actually installed: "
-                        f"{', '.join(installed_browsers()) or 'none found'}.",
+                        f"{neo_path()}. SAGE opens no other browser.",
                         reason_code=DESKTOP_FOREGROUND_DENIED,
                     )
                 base_name = Path(cleaned).name.lower()
 
         if base_name not in self._allowed_apps_norm:
-            from src.desktop.browser_resolver import installed_browsers, neo_path
+            from src.desktop.browser_resolver import neo_path
 
             raise DesktopSecurityError(
                 f"Application '{base_name}' is not in the permitted application allowlist: "
                 f"{sorted(list(self._allowed_apps_norm))}. BrowserOS neo is allowed by full "
-                f"path only: {neo_path()}."
-                + (
-                    f" Browsers actually installed on this PC: {', '.join(installed_browsers())}."
-                    if installed_browsers()
-                    else ""
-                ),
+                f"path only: {neo_path()}. Websites open in BrowserOS neo, not as an application.",
                 reason_code=DESKTOP_FOREGROUND_DENIED,
             )
 
@@ -623,7 +641,7 @@ class WindowsDesktopToolPolicy:
                 reason_code=DESKTOP_FOREGROUND_UNKNOWN,
             )
         proc = Path(str(process_name).strip()).name.lower()
-        if proc not in self._allowed_apps_norm:
+        if proc not in self._configured_apps_norm:
             code = DESKTOP_FOCUS_DRIFT if drift else DESKTOP_FOREGROUND_DENIED
             raise DesktopSecurityError(
                 f"Foreground process '{proc}' is not in the permitted application allowlist.",

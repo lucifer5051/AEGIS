@@ -308,8 +308,9 @@ def test_recorded_ollama_400_body_is_logged_and_surfaced_cleanly(caplog):
         assert "Failed to load image" not in run.message
         assert "Traceback" not in run.message
         assert run.message == (
-            "Desktop control needs the local model. Make sure Ollama is running "
-            "with the configured model, then try again.")
+            "Desktop control could not start: Ollama rejected the request because "
+            "the attached image could not be read. Check that the configured model "
+            "accepts images, then try again.")
     finally:
         srv.shutdown()
         srv.server_close()

@@ -227,6 +227,25 @@ BROWSER_EXE_NAMES = frozenset({
 })
 
 
+def browser_exe_names() -> frozenset[str]:
+    """Every exe basename that means a browser: the static list plus alias-table names."""
+    names = {n.lower() for n in BROWSER_EXE_NAMES}
+    # "explorer" in the alias table means the legacy browser word; on Windows
+    # explorer.exe is the File Explorer application and stays an allowed app.
+    app_exceptions = {"explorer.exe"}
+    try:
+        table = _load_aliases().get("names") or {}
+        for key in table:
+            clean = str(key or "").strip().lower()
+            if clean:
+                exe = clean if clean.endswith(".exe") else f"{clean}.exe"
+                if exe not in app_exceptions:
+                    names.add(exe)
+    except Exception:
+        pass
+    return frozenset(names - app_exceptions)
+
+
 class BrowserUnavailableError(RuntimeError):
     """BrowserOS neo is not installed; SAGE starts no other browser."""
 
@@ -250,7 +269,16 @@ def is_browser_name(name: str) -> bool:
     if base in BROWSER_EXE_NAMES:
         return True
     if base.endswith(".exe"):
-        return False
+        # A path is only a browser by exe name list; a bare name such as
+        # "opera.exe" or "browser.exe" still means a browser word.
+        if os.path.isabs(raw) or "/" in raw or "\\" in raw:
+            return False
+        stem = base[:-4]
+        return (
+            stem in _VAGUE
+            or is_generic_browser_word(stem)
+            or stem in (_load_aliases().get("names") or {})
+        )
     key = _normalize(raw)
     return key in _VAGUE or is_generic_browser_word(raw) or key in (_load_aliases().get("names") or {})
 

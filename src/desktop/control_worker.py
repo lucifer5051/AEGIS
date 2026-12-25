@@ -180,6 +180,50 @@ class StopRequested(Exception):
     pass
 
 
+def explain_model_error(exc: Exception) -> str:
+    """Turn a LocalModelError into a plain sentence naming the real cause.
+
+    Raw HTTP status lines and JSON bodies stay in the server log; the owner
+    reads what actually went wrong (Ollama down, model missing, image
+    unreadable, request rejected).
+    """
+    text = str(exc) or exc.__class__.__name__
+    lowered = text.lower()
+    if "does not accept images" in lowered or "vision" in lowered and "no vision" in lowered:
+        return f"Desktop control could not start: {text}"
+    match = re.search(r"not reachable at ([^\s:]+(?::\d+)?)", text)
+    if match:
+        return (
+            f"Desktop control could not start: Ollama is not reachable at {match.group(1)}. "
+            "Start Ollama, then try again."
+        )
+    match = re.search(r"HTTP (\d+):\s*(.*)", text, re.DOTALL)
+    if match:
+        code, raw_body = match.group(1), match.group(2).strip()
+        detail = ""
+        try:
+            parsed = json.loads(raw_body)
+            if isinstance(parsed, dict):
+                detail = str(parsed.get("error") or "").strip()
+        except (ValueError, TypeError):
+            detail = raw_body
+        detail_low = detail.lower()
+        if "image" in detail_low or "audio" in detail_low:
+            return (
+                "Desktop control could not start: Ollama rejected the request because "
+                "the attached image could not be read. Check that the configured model "
+                "accepts images, then try again."
+            )
+        if "not found" in detail_low and "model" in detail_low:
+            return (
+                "Desktop control could not start: Ollama does not have the configured "
+                f"model ({detail}). Pull it, then try again."
+            )
+        first_line = (detail.splitlines()[0] if detail else "no reason given")[:200]
+        return f"Desktop control could not start: Ollama rejected the request (status {code}): {first_line}"
+    return f"Desktop control could not start: {text[:300]}"
+
+
 class DesktopControlWorker:
     """One long-lived worker thread per run; owner types requests, can Stop."""
 
@@ -410,9 +454,7 @@ class DesktopControlWorker:
         except LocalModelError as exc:
             logger.warning("desktop control run %s local model unavailable: %s", run_id, exc)
             result.status = "failed"
-            result.message = (
-                "Desktop control needs the local model. Make sure Ollama is running "
-                "with the configured model, then try again.")
+            result.message = explain_model_error(exc)
         except StopRequested as exc:
             result.status = "stopped"
             result.message = str(exc) or "stopped by owner"

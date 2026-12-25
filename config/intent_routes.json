@@ -1,6 +1,12 @@
 {
   "version": 1,
   "_comment": "Deterministic intent routing for tool shortlisting. No model calls: a goal that names a desktop application, or uses one of the phrases below, always sees the matching desktop tools first and never sees direct file writers for an app goal.",
+  "browser": {
+    "_comment": "Any browser word, website or URL means BrowserOS neo. A website is not an application: open_local_file opens the URL in neo by full path and launch_app is kept out of the shortlist.",
+    "words": ["website", "web site", "webpage", "web page", "web url", "url", "open url", "open link", "go online", "online"],
+    "include": ["windows.open_local_file"],
+    "exclude": ["windows.launch_app", "windows.new_document", "windows.save_document_as", "windows.type", "windows.click", "windows.shortcut", "windows.key_press", "windows.paste", "windows.snapshot", "file_write", "file_delete", "python_eval", "dev_runner"]
+  },
   "apps": {
     "notepad": ["notepad", "note pad"],
     "wordpad": ["wordpad"],
@@ -90,10 +96,32 @@
       ],
       "include": ["windows.open_local_file"],
       "exclude": []
+    },
+    {
+      "id": "launch_app",
+      "phrases": [
+        "open app",
+        "open the app",
+        "open an app",
+        "open application",
+        "open the application",
+        "open program",
+        "launch app",
+        "launch the app",
+        "launch application",
+        "start app",
+        "start application",
+        "kholo",
+        "khol do",
+        "open karo"
+      ],
+      "include": ["windows.launch_app"],
+      "exclude": ["windows.new_document", "windows.save_document_as", "windows.type", "file_write", "python_eval", "dev_runner"]
     }
   ],
   "app_rule": {
     "prefer_prefix": "windows.",
+    "include": ["windows.launch_app"],
     "exclude": ["file_write", "file_delete", "python_eval", "dev_runner"]
   }
 }

@@ -42,16 +42,24 @@ def resolve_allowlisted_executable(name: str) -> Optional[str]:
     is missing from PATH. The returned file must share the validated basename,
     so a match can never swap in a different binary.
     """
-    from src.desktop.browser_resolver import BROWSER_EXE_NAMES, browser_launch_target, is_browser_name
+    from src.desktop.browser_resolver import (
+        BROWSER_EXE_NAMES,
+        browser_launch_target,
+        is_browser_name,
+        is_generic_browser_word,
+    )
     from src.desktop.config import DEFAULT_APPLICATION_ALIASES
 
     raw = (name or "").strip()
     if not raw:
         return None
+    raw_base = Path(raw).name.lower()
+    raw_stem = raw_base[:-4] if raw_base.endswith(".exe") else raw_base
     # Every browser word and browser exe name resolves to neo's full path only
     # (Chrome and neo are both chrome.exe, so searching by name starts Chrome).
-    if Path(raw).name.lower() in BROWSER_EXE_NAMES or (
-        raw.lower() not in DEFAULT_APPLICATION_ALIASES and is_browser_name(raw)
+    if raw_base in BROWSER_EXE_NAMES or (
+        raw.lower() not in DEFAULT_APPLICATION_ALIASES
+        and (is_browser_name(raw) or is_generic_browser_word(raw_stem))
     ):
         return browser_launch_target(raw)
     name = DEFAULT_APPLICATION_ALIASES.get(raw.lower(), raw)

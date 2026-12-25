@@ -9,11 +9,14 @@ Follows the ToolScope efficiency principle:
 
 from __future__ import annotations
 
+import difflib
+import fnmatch
 import json
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.tools.models import ToolDefinition
 from src.trust.capability import ActionRisk
@@ -30,9 +33,98 @@ _RISK_ORDER = {
 }
 
 
+#: Filler words that describe no capability. They must not score: without this
+#: any tool whose description says "the file ... and ... in ..." outranked the
+#: tool that actually does the job.
+_STOPWORDS = frozenset({
+    "a", "an", "the", "and", "or", "but", "if", "then", "so", "also", "too",
+    "in", "on", "at", "to", "for", "of", "with", "by", "from", "into", "onto",
+    "is", "are", "was", "were", "be", "been", "being", "am", "do", "does",
+    "did", "has", "have", "had", "will", "would", "shall", "should", "can",
+    "could", "may", "might", "must", "it", "its", "this", "that", "these",
+    "those", "i", "me", "my", "mine", "you", "your", "we", "our", "us", "they",
+    "them", "their", "he", "she", "his", "her", "what", "which", "who", "whom",
+    "when", "where", "why", "how", "please", "just", "some", "any", "all",
+    "not", "no", "yes", "there", "here", "about", "as", "than", "up", "out",
+})
+
+#: Shortest token that gets typo tolerance (so "in"/"on" never fuzz-match).
+_FUZZY_MIN_LEN = 4
+_FUZZY_CUTOFF = 0.90
+
+
+def _split_tokens(text: str) -> Set[str]:
+    raw = {tok for tok in re.findall(r"[a-z0-9]+", text.lower()) if tok}
+    return {tok for tok in raw if tok not in _STOPWORDS and (len(tok) > 1 or tok.isdigit())}
+
+
 def _tokenize(text: str) -> set[str]:
-    """Extract lowercased alphanumeric tokens from text."""
-    return set(re.findall(r"[a-z0-9_]+", text.lower()))
+    """Extract lowercased content tokens from text (stopwords and filler removed)."""
+    return _split_tokens(text)
+
+
+def _name_tokens(tool_name: str) -> Set[str]:
+    """Tokens of a tool name: ``windows.open_local_file`` -> {windows, open, local, file}."""
+    return _split_tokens(tool_name.replace(".", " ").replace("_", " ").replace("-", " "))
+
+
+def _tokens_match(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if a + "s" == b or b + "s" == a:
+        return True
+    if len(a) < _FUZZY_MIN_LEN or len(b) < _FUZZY_MIN_LEN:
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= _FUZZY_CUTOFF
+
+
+def _fuzzy_overlap(intent_tokens: Set[str], target_tokens: Set[str]) -> int:
+    """Count target tokens that equal or near-equal (typo) an intent token."""
+    matched: Set[str] = set()
+    for target in target_tokens:
+        if target in intent_tokens:
+            matched.add(target)
+        elif any(_tokens_match(target, tok) for tok in intent_tokens):
+            matched.add(target)
+    return len(matched)
+
+
+def _raw_tokens(text: str) -> List[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _fuzzy_phrase_in(phrase: str, text: str, text_tokens: Optional[Set[str]] = None) -> bool:
+    """Phrase match as a contiguous run of words, tolerant of typos per word.
+
+    Filler words in the phrase are kept, so "read this file" does not match
+    "read file contents"; a single-word phrase matches any one text word
+    ("broser" matches "browser").
+    """
+    if _phrase_in(phrase, text):
+        return True
+    phrase_raw = _raw_tokens(phrase)
+    if not phrase_raw:
+        return False
+    text_raw = _raw_tokens(text)
+    width = len(phrase_raw)
+    for start in range(len(text_raw) - width + 1):
+        if all(_tokens_match(p, text_raw[start + i]) for i, p in enumerate(phrase_raw)):
+            return True
+    return False
+
+
+@lru_cache(maxsize=1)
+def _browser_words() -> Tuple[str, ...]:
+    """Browser words from the alias map (names + vague words). Fail-open to empty."""
+    try:
+        from src.desktop.browser_resolver import known_browser_names
+
+        data_path = Path(__file__).resolve().parents[2] / "data" / "browser_aliases.json"
+        data = json.loads(data_path.read_text(encoding="utf-8"))
+        generic = [str(w) for w in (data.get("generic") or []) if str(w).strip()]
+        return tuple(sorted({*known_browser_names(), *generic}))
+    except Exception:
+        return ()
 
 
 #: Natural-language phrases a tool is known by. Owner-tunable, deterministic:
@@ -52,6 +144,35 @@ TOOL_INTENT_HINTS: Mapping[str, Tuple[str, ...]] = {
         "open page",
         "open the page",
         "open the file",
+        "open website",
+        "open the website",
+        "open web site",
+        "open webpage",
+        "open web page",
+        "open url",
+        "open link",
+        "go to site",
+        "go to the site",
+        "website",
+        "webpage",
+        "web site",
+    ),
+    # windows.launch_app: opening an installed desktop application.
+    "windows.launch_app": (
+        "open app",
+        "open the app",
+        "open an app",
+        "open application",
+        "open the application",
+        "open program",
+        "launch app",
+        "launch the app",
+        "launch application",
+        "start app",
+        "start application",
+        "kholo",
+        "khol do",
+        "open karo",
     ),
     # generate_file: only for requests that ask to create a file or document,
     # so it never crowds file_list/file_read out of the planner shortlist.
@@ -113,6 +234,7 @@ class IntentRoute:
     app_names: Tuple[str, ...] = ()
     include: Tuple[str, ...] = ()
     exclude: frozenset[str] = frozenset()
+    browser: bool = False
 
     @property
     def names_app(self) -> bool:
@@ -139,24 +261,30 @@ class IntentRouter:
         if not intent or not self._table:
             return IntentRoute()
         text = intent.lower()
+        text_tokens = _split_tokens(text)
         apps = self._table.get("apps") or {}
         named: List[str] = []
         if isinstance(apps, Mapping):
             for app, aliases in apps.items():
                 if isinstance(aliases, (list, tuple)) and any(
-                    isinstance(a, str) and _phrase_in(a, text) for a in aliases
+                    isinstance(a, str) and _fuzzy_phrase_in(a, text, text_tokens)
+                    for a in aliases
                 ):
                     named.append(str(app))
 
         include: List[str] = []
         exclude: set[str] = set()
+        browser = self._is_browser_intent(text, text_tokens)
         routes = self._table.get("routes") or []
         if isinstance(routes, list):
             for rule in routes:
                 if not isinstance(rule, Mapping):
                     continue
                 phrases = rule.get("phrases") or []
-                if not any(isinstance(p, str) and _phrase_in(p, text) for p in phrases):
+                if not any(
+                    isinstance(p, str) and _fuzzy_phrase_in(p, text, text_tokens)
+                    for p in phrases
+                ):
                     continue
                 # "prefer" and "include" are the same field (Prompt 27/28 naming).
                 preferred = rule.get("prefer")
@@ -169,13 +297,54 @@ class IntentRouter:
                     if isinstance(name, str):
                         exclude.add(name)
 
-        if named:
+        if browser:
+            browser_rule = self._table.get("browser") or {}
+            if isinstance(browser_rule, Mapping):
+                for name in browser_rule.get("include") or []:
+                    if isinstance(name, str) and name not in include:
+                        include.append(name)
+                for name in browser_rule.get("exclude") or []:
+                    if isinstance(name, str):
+                        exclude.add(name)
+
+        if named and not browser:
             app_rule = self._table.get("app_rule") or {}
             if isinstance(app_rule, Mapping):
+                for name in app_rule.get("include") or []:
+                    if isinstance(name, str) and name not in include:
+                        include.append(name)
                 for name in app_rule.get("exclude") or []:
                     if isinstance(name, str):
                         exclude.add(name)
-        return IntentRoute(tuple(named), tuple(include), frozenset(exclude))
+        return IntentRoute(tuple(named), tuple(include), frozenset(exclude), browser)
+
+    def _is_browser_intent(self, text: str, text_tokens: Set[str]) -> bool:
+        """True when the request mentions any browser word, website or URL."""
+        if re.search(r"https?://|www\.|\b[a-z0-9-]+\.(?:com|org|net|io|dev|ai|in|co)\b", text):
+            return True
+        # "File Explorer" / "Windows Explorer" is the file manager, not a browser.
+        scrubbed = re.sub(r"\b(?:file|windows)\s+explorer\b", " ", text)
+        scrubbed_tokens = _split_tokens(scrubbed)
+        browser_rule = self._table.get("browser")
+        words: List[str] = []
+        if isinstance(browser_rule, Mapping):
+            words = [w for w in (browser_rule.get("words") or []) if isinstance(w, str)]
+        words.extend(_browser_words())
+        ambiguous = {"explorer", "internet explorer", "microsoft explorer"}
+        for word in words:
+            if word in ambiguous and not _phrase_in(word, scrubbed):
+                continue
+            if _fuzzy_phrase_in(word, scrubbed if scrubbed != text else text, scrubbed_tokens):
+                return True
+        return False
+
+    @staticmethod
+    def _is_excluded(tool_name: str, patterns: frozenset[str]) -> bool:
+        """Exact name or glob pattern ("windows.*") exclusion."""
+        return any(
+            tool_name == pattern or fnmatch.fnmatchcase(tool_name, pattern)
+            for pattern in patterns
+        )
 
     def apply(
         self,
@@ -188,13 +357,31 @@ class IntentRouter:
         if not route.names_app and not route.include and not route.exclude:
             return list(ranked)
 
-        kept = [tool for tool in ranked if tool.name not in route.exclude]
+        kept = [tool for tool in ranked if not self._is_excluded(tool.name, route.exclude)]
         by_name = {tool.name: tool for tool in candidates}
         forced: List[ToolDefinition] = []
         for name in route.include:
             tool = by_name.get(name)
-            if tool is not None and tool.name not in route.exclude and tool not in forced:
+            if (
+                tool is not None
+                and not self._is_excluded(tool.name, route.exclude)
+                and tool not in forced
+            ):
                 forced.append(tool)
+        if route.include and not forced:
+            # The route names tools this catalog does not register (e.g. a
+            # desktop broker without the save tool). Keep the shortlist inside
+            # the routed domain rather than leaving it empty.
+            domains = {
+                name.split(".", 1)[0] for name in route.include if "." in name
+            }
+            for tool in candidates:
+                if tool.name.split(".", 1)[0] not in domains:
+                    continue
+                if self._is_excluded(tool.name, route.exclude):
+                    continue
+                if tool not in forced:
+                    forced.append(tool)
         forced_names = {tool.name for tool in forced}
         kept = [tool for tool in kept if tool.name not in forced_names]
         if route.names_app:
@@ -331,15 +518,20 @@ class ToolDiscoveryService:
         if tool.action_name and tool.action_name.lower() in intent_lower:
             score += 30.0
 
-        # Token overlap with description
+        # Token overlap with the tool name (what the tool IS, not just prose)
+        name_tokens = _name_tokens(tool.name)
+        name_overlap = _fuzzy_overlap(intent_tokens, name_tokens)
+        score += name_overlap * 12.0
+
+        # Token overlap with description (typo tolerant: "broser" -> browser)
         if tool.description:
             desc_tokens = _tokenize(tool.description)
-            overlap = len(intent_tokens.intersection(desc_tokens))
-            score += overlap * 10.0
+            desc_overlap = _fuzzy_overlap(intent_tokens, desc_tokens)
+            score += desc_overlap * 8.0
 
         # Token overlap with parameter names
         for param in tool.parameters:
-            if param.name.lower() in intent_tokens:
-                score += 5.0
+            if any(_tokens_match(param.name.lower(), tok) for tok in intent_tokens):
+                score += 4.0
 
         return score

@@ -1381,18 +1381,11 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         return summary
 
     def _safe_failure_message(exc: Exception) -> str:
-        detail = _redact(str(exc) or exc.__class__.__name__).lower()
-        technical = ("connect", "connection", "ollama", "timed out", "timeout",
-                     "unavailable", "refused", "no route", "network", "getaddrinfo")
-        if any(token in detail for token in technical):
-            return (
-                "The local model or a connection SAGE needs is not answering right now. "
-                "Nothing was sent or deleted. Try again once it is back, or open Advanced for the detail."
-            )
-        return (
-            "I couldn't finish that, and I stopped before starting anything else. "
-            "Nothing more will run. Retry, or open Advanced for the technical detail."
-        )
+        detail = _redact(str(exc) or exc.__class__.__name__).strip()
+        first_line = detail.splitlines()[0].strip() if detail else exc.__class__.__name__
+        if len(first_line) > 300:
+            first_line = first_line[:297] + "..."
+        return f"That did not finish: {first_line}"
 
     def _record_and_finish(
         reply: str,

@@ -40,6 +40,7 @@ from src.manager.briefing import (
     ExecutionBudget,
     ProvenanceType,
 )
+from src.agent.command_router import RoutedCommand, route_clear_command
 from src.agent.loop_guard import (
     LoopGuard,
     cap_tool_result,
@@ -67,7 +68,9 @@ from src.manager.observation import ObservationStatus, StepObservation
 from src.manager.persistent_engine import PersistentExecutionEngine
 from src.manager.planner import (
     CapabilityGap,
+    Plan,
     PlanValidationError,
+    PlannedStep,
     StructuredPlanner,
     reject_invented_recipient,
 )
@@ -379,21 +382,65 @@ class Supervisor:
             logger.debug("Goal-start hook failed: %s", type(exc).__name__)
 
     def _select_planner_tools(self, goal_text: str, catalog: Dict[str, Any], max_tools: int = 8) -> List[str]:
-        """Select at most ``max_tools`` (<=8) tool names by deterministic task category."""
+        """Select at most ``max_tools`` (<=8) tool names by deterministic task category.
+
+        ``catalog`` must be the full catalog (or a relevance-ordered one): selecting
+        from a pre-truncated shortlist dropped the tool the route asked for.
+        """
         low = (goal_text or "").lower()
-        if any(w in low for w in ("email", "gmail", "mail", "inbox", "reply")):
+        try:
+            from src.skills.discovery import IntentRouter
+
+            route = IntentRouter().route(goal_text)
+        except Exception:  # pragma: no cover - routing never breaks planning
+            route = None
+        routed_desktop = bool(route and (route.names_app or route.browser or route.include))
+        if routed_desktop:
+            category = "desktop"
+        elif any(w in low for w in ("email", "gmail", "mail", "inbox", "reply")):
             category = "mail"
-        elif any(w in low for w in ("pdf", "docx", "word", "xlsx", "excel", "pptx", "document", "summarize")):
-            category = "docs"
         elif any(w in low for w in ("file", "folder", "download", "organize", "csv")):
             category = "files"
+        elif any(w in low for w in ("pdf", "docx", "word", "xlsx", "excel", "pptx", "document", "summarize")):
+            category = "docs"
         elif any(w in low for w in ("search", "research", "web", "browse", "url", "http")):
             category = "web"
-        elif any(w in low for w in ("open", "launch", "click", "calculator", "notepad", "window", "desktop")):
+        elif any(w in low for w in ("open", "launch", "click", "calculator", "notepad", "window", "desktop", "kholo", "khol do", "open karo", "browser")):
             category = "desktop"
         else:
             category = "code"
-        return select_tools_for_category(category, list(catalog.keys()), max_tools=min(max_tools, 8))
+        cap = min(max_tools, 8)
+        if category == "code":
+            # No keyword named a category: the relevance-ranked order leads.
+            return list(catalog.keys())[:cap]
+        return select_tools_for_category(category, list(catalog.keys()), max_tools=cap)
+
+    def _build_routed_plan(self, goal_text: str, routed: RoutedCommand) -> Optional[Plan]:
+        """Build a one-step plan for a clear routed command.
+
+        The step runs through the normal execution loop, so TrustCore, the
+        ToolBroker, the taint check and approval gates all still decide it.
+        """
+        if routed.kind != "run" or not routed.tool:
+            return None
+        arguments = dict(routed.arguments)
+        target = str(arguments.get("path") or arguments.get("app_name") or "*")
+        step = PlannedStep(
+            step_number=1,
+            description=routed.reason or f"Run {routed.tool}",
+            tool=routed.tool,
+            arguments=arguments,
+            is_idempotent=False,
+            acceptance_criteria=(
+                f"{routed.tool} reports success for {target}"
+            ),
+            target_resource=target,
+        )
+        return Plan(
+            goal=goal_text,
+            rationale=f"Deterministic route: {routed.reason or routed.tool}",
+            steps=[step],
+        )
 
     def _maybe_compact_observations(
         self,
@@ -1626,9 +1673,28 @@ class Supervisor:
         t_start = time.perf_counter()
         self._begin_goal_scope()
 
+        # Clear commands (open a site or app, choose a browser profile) are
+        # routed deterministically BEFORE the desktop control loop and the
+        # model planner. The routed step still runs through TrustCore, the
+        # ToolBroker and the taint check like any planned step.
+        routed_command: Optional[RoutedCommand] = route_clear_command(goal_text)
+        if routed_command is not None and routed_command.kind == "ask":
+            return GoalExecutionResult(
+                goal_text=goal_text,
+                success=True,
+                synthesis=routed_command.question or "",
+                task_record=None,
+                observations=[],
+                routing_decision=None,
+            )
+
         # Typed computer-control requests go to the one desktop control loop;
         # they are never planned as a second agent.
-        if self._desktop_control_worker is not None and self._is_desktop_control_goal(goal_text):
+        if (
+            routed_command is None
+            and self._desktop_control_worker is not None
+            and self._is_desktop_control_goal(goal_text)
+        ):
             return self._run_desktop_control_goal(goal_text, actor)
 
         # Resolve effective configuration & apply profile bounds
@@ -1863,7 +1929,7 @@ class Supervisor:
                 shortlist = ToolDiscoveryService().filter_tools(
                     catalog,
                     intent=goal_text,
-                    top_k=5,
+                    top_k=8,
                     min_score=0.1,
                 )
                 if not shortlist and self._model_gateway is not None:
@@ -1935,12 +2001,25 @@ class Supervisor:
                         capability_gap=gap,
                     )
                 if shortlist:
+                    # Category selection must see the whole catalog, with the
+                    # routed/shortlisted tools first so they are never cut.
+                    ranked_catalog: Dict[str, Any] = {t.name: t for t in shortlist}
+                    for name, tool in catalog.items():
+                        ranked_catalog.setdefault(name, tool)
                     shortlist_names = self._select_planner_tools(
-                        goal_text, {t.name: t for t in shortlist}, max_tools=8
+                        goal_text, ranked_catalog, max_tools=5
                     )
 
+        routed_plan: Optional[Plan] = None
+        if routed_command is not None and routed_command.kind == "run":
+            routed_plan = self._build_routed_plan(goal_text, routed_command)
+
         effective_planning_mode = planning_mode or self._planning_mode
-        if effective_planning_mode == "incremental" and hasattr(planner, "provider"):
+        if (
+            routed_plan is None
+            and effective_planning_mode == "incremental"
+            and hasattr(planner, "provider")
+        ):
             return self._execute_incremental_goal(
                 goal_text=goal_text,
                 actor=actor,
@@ -1955,37 +2034,40 @@ class Supervisor:
                 t_start=t_start,
             )
 
-        # PLANNING (with one internal repair attempt)
-        try:
-            if shortlist_names is not None and hasattr(planner, "generate_plan"):
-                import inspect as _inspect
+        if routed_plan is not None:
+            plan = routed_plan
+        else:
+            # PLANNING (with one internal repair attempt)
+            try:
+                if shortlist_names is not None and hasattr(planner, "generate_plan"):
+                    import inspect as _inspect
 
-                if "allowed_tool_names" in _inspect.signature(planner.generate_plan).parameters:
-                    plan = planner.generate_plan(context_ir, self._tools, allowed_tool_names=shortlist_names)
+                    if "allowed_tool_names" in _inspect.signature(planner.generate_plan).parameters:
+                        plan = planner.generate_plan(context_ir, self._tools, allowed_tool_names=shortlist_names)
+                    else:
+                        plan = planner.generate_plan(context_ir, self._tools)
                 else:
                     plan = planner.generate_plan(context_ir, self._tools)
-            else:
-                plan = planner.generate_plan(context_ir, self._tools)
-        except PlanValidationError as exc:
-            logger.error("Planning failed for goal %r: %s", goal_text, exc)
-            elapsed_ms = (time.perf_counter() - t_start) * 1000.0
-            self._record_goal_experience(
-                task=None,
-                goal_text=goal_text,
-                success=False,
-                completed_steps=[],
-                error_summary=f"Planning failed: {exc}",
-                project_id=project_id,
-                latency_ms=elapsed_ms,
-            )
-            return GoalExecutionResult(
-                goal_text=goal_text,
-                success=False,
-                synthesis=f"Planning failed: {exc}",
-                task_record=None,
-                observations=[],
-                routing_decision=routing_decision,
-            )
+            except PlanValidationError as exc:
+                logger.error("Planning failed for goal %r: %s", goal_text, exc)
+                elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+                self._record_goal_experience(
+                    task=None,
+                    goal_text=goal_text,
+                    success=False,
+                    completed_steps=[],
+                    error_summary=f"Planning failed: {exc}",
+                    project_id=project_id,
+                    latency_ms=elapsed_ms,
+                )
+                return GoalExecutionResult(
+                    goal_text=goal_text,
+                    success=False,
+                    synthesis=f"Planning failed: {exc}",
+                    task_record=None,
+                    observations=[],
+                    routing_decision=routing_decision,
+                )
 
         # SUBMIT + PERSIST TASK
         task_meta = {
@@ -2628,6 +2710,9 @@ class Supervisor:
             synthesis_text = (
                 f"Goal '{goal_text}' completed successfully across {len(all_observations)} step(s)."
             )
+
+        if routed_command is not None and routed_command.follow_up:
+            synthesis_text = f"{synthesis_text}\n\n{routed_command.follow_up}".strip()
 
         is_degraded = bool(synthesis_res and synthesis_res.is_degraded)
         final_success = not synthesis_failed_under_strict

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any, Callable, Dict, List, Optional
 
 from src.desktop.errors import DesktopAutomationError, DesktopSecurityError
@@ -318,8 +319,15 @@ def register_desktop_tools(
             for app in allowed_list:
                 allowed_vals.add(app.upper())
                 allowed_vals.add(app.title())
+            from src.desktop.browser_resolver import neo_path
+            neo_norm = os.path.normcase(os.path.abspath(neo_path()))
             for alias, target_exe in policy.app_aliases.items():
-                if target_exe in allowed_list:
+                target_is_neo = (
+                    os.path.normcase(os.path.abspath(target_exe)) == neo_norm
+                    if os.path.isabs(target_exe)
+                    else False
+                )
+                if target_exe in allowed_list or target_is_neo:
                     allowed_vals.update({alias, alias.title(), alias.upper()})
             params = [
                 ToolParameterSchema(

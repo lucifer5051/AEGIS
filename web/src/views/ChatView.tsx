@@ -70,8 +70,9 @@ export function DesktopControlPanel() {
 
   const busy = status?.busy ?? false;
   const run = status?.last ?? null;
-  const pending = status?.pending_approval ?? null;
   const active = busy || run?.status === "running" || run?.status === "awaiting_approval";
+  // A failed or finished run never shows an approval prompt.
+  const pending = active ? status?.pending_approval ?? null : null;
 
   useEffect(() => {
     if (!active) return;
@@ -194,7 +195,7 @@ export function DesktopControlPanel() {
   );
 }
 
-function BriefBlock({ brief }: { brief: Brief }) {
+function BriefBlock({ brief, failed }: { brief: Brief; failed?: boolean }) {
   const parts = brief.parts ?? [];
   if (!parts.length) return null;
   return (
@@ -205,7 +206,9 @@ function BriefBlock({ brief }: { brief: Brief }) {
           <li className="brief-part" key={`${index}-${part.text}`}>
             <span className="brief-category">{CATEGORY_LABEL[part.category] ?? part.category}</span>
             <span className="brief-text">{part.text}</span>
-            {part.risk === "approval" ? <span className="brief-flag">needs approval</span> : null}
+            {part.risk === "approval" && !failed ? (
+              <span className="brief-flag" title="Approval is asked when this action runs">may need approval</span>
+            ) : null}
             {part.available === false ? <span className="brief-flag">no tool for this</span> : null}
           </li>
         ))}
@@ -571,7 +574,14 @@ export function ChatView() {
                     ) : null}
                   </div>
                   <div className="msg-body">{isUser ? message.content : <Markdown text={message.content} />}</div>
-                  {!isUser && message.brief ? <BriefBlock brief={message.brief} /> : null}
+                  {!isUser && message.brief ? (
+                    <BriefBlock
+                      brief={message.brief}
+                      failed={/^(task could not complete|task failed|that did not finish|planning failed|couldn't finish)\b/i.test(
+                        message.content.trim(),
+                      )}
+                    />
+                  ) : null}
                 </article>
               );
             })}
