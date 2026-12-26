@@ -35,6 +35,14 @@ interface Message extends ChatMessage {
   brief?: Brief | null;
 }
 
+interface QueuedTurn {
+  id: string;
+  text: string;
+  model: string | null;
+  mode: "chat" | "task";
+  sessionId: string | null;
+}
+
 interface AppState {
   view: ViewId;
   theme: "dark" | "light";
@@ -69,6 +77,8 @@ interface AppState {
   /** Persisted task behind the in-flight turn, shown as a live status card. */
   streamTask: TaskInfo | null;
   pendingTask: unknown;
+  /** Requests sent while a turn is running; each runs in order and shows its position. */
+  queued: QueuedTurn[];
 
   setView: (view: ViewId) => void;
   toggleTheme: () => void;
@@ -107,6 +117,14 @@ let abortController: AbortController | null = null;
 /** Identifies the current turn so late callbacks from a stopped or replaced one are ignored. */
 let streamRunId = 0;
 
+function drainQueue() {
+  const state = useApp.getState();
+  if (state.streaming || state.queued.length === 0) return;
+  const [next, ...rest] = state.queued;
+  useApp.setState({ queued: rest });
+  void state.send(next.text, next.model, next.mode);
+}
+
 export const useApp = create<AppState>((set, get) => ({
   view: "chat",
   theme: (localStorage.getItem("sage.theme") as "dark" | "light") || "dark",
@@ -135,6 +153,7 @@ export const useApp = create<AppState>((set, get) => ({
   liveBrief: null,
   streamTask: null,
   pendingTask: null,
+  queued: [],
 
   setView: (view) => set({ view, drawerOpen: false }),
 
@@ -219,7 +238,16 @@ export const useApp = create<AppState>((set, get) => ({
 
   send: async (text, model, mode = "chat") => {
     const trimmed = text.trim();
-    if (!trimmed || get().streaming) return;
+    if (!trimmed) return;
+    if (get().streaming) {
+      set((state) => ({
+        queued: [
+          ...state.queued,
+          { id: localId(), text: trimmed, model: model ?? null, mode, sessionId: state.activeSessionId },
+        ],
+      }));
+      return;
+    }
 
     const startedIn = get().activeSessionId;
     const runId = streamRunId + 1;
@@ -331,6 +359,7 @@ export const useApp = create<AppState>((set, get) => ({
             void get().refreshSessions();
             void get().refreshStatus();
             if (liveApprovals.length) void get().refreshApprovals();
+            queueMicrotask(drainQueue);
           },
           onError: (message) => {
             if (runId !== streamRunId) return;
@@ -343,6 +372,7 @@ export const useApp = create<AppState>((set, get) => ({
               phase: "",
               errors: { ...state.errors, [key]: message },
             }));
+            queueMicrotask(drainQueue);
           },
         },
       );
@@ -358,6 +388,7 @@ export const useApp = create<AppState>((set, get) => ({
         phase: "",
         errors: { ...state.errors, [key]: message },
       }));
+      queueMicrotask(drainQueue);
     } finally {
       if (runId === streamRunId) abortController = null;
     }
@@ -375,6 +406,7 @@ export const useApp = create<AppState>((set, get) => ({
     streamRunId += 1;
     abortController?.abort();
     set({ streaming: false, streamSessionId: null, streamText: "", streamTask: null, phase: "" });
+    queueMicrotask(drainQueue);
   },
 
   decideApproval: async (requestId, decision) => {

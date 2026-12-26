@@ -29,7 +29,7 @@ export function Composer({ models, activeModel }: Props) {
   }, [text]);
 
   const submit = () => {
-    if (!text.trim() || streaming) return;
+    if (!text.trim()) return;
     const payload = attachment ? `${text}\n\n[Attached file: ${attachment}]` : text;
     setText("");
     setAttachment(null);
@@ -64,7 +64,6 @@ export function Composer({ models, activeModel }: Props) {
               submit();
             }
           }}
-          disabled={streaming}
         />
         {attachment ? (
           <div style={{ padding: "0 16px 6px" }}>
@@ -127,7 +126,7 @@ export function Composer({ models, activeModel }: Props) {
           <button
             type="submit"
             className="send-btn"
-            disabled={!text.trim() || streaming}
+            disabled={!text.trim()}
             aria-label="Send message"
           >
             <ArrowUp size={17} aria-hidden="true" />

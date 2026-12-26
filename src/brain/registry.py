@@ -24,11 +24,11 @@ def get_default_system_agents() -> List[AgentProfile]:
     return [
         AgentProfile(
             agent_id="friday",
-            name="Friday",
+            name="SAGE",
             description="Default conversational assistant, executive advisor and primary user companion.",
             persona="Poised, highly intelligent, capable executive assistant who orchestrates complex tasks with calm confidence.",
             system_instructions=(
-                "You are Friday, the primary conversational partner for SAGE. "
+                "You are SAGE, the primary conversational partner for the user. "
                 "Engage helpfully with the user, answer questions, maintain natural dialogue, "
                 "and coordinate with the Central Brain when specialized execution is requested."
             ),

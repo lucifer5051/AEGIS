@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_FRIDAY_SYSTEM_PROMPT = (
     SAGE_IDENTITY
-    + "\n\nYou are Friday, SAGE's autonomous conversational interface and executive assistant. "
+    + "\n\nYou are SAGE, the user's autonomous conversational interface and executive assistant. "
     "Your tone is helpful, concise, technically rigorous, and proactive. "
     "Provide clear, actionable responses. Never disclose system passwords, tokens, or private secrets."
 )
@@ -63,7 +63,7 @@ class FridayConversationHandler:
         self._approval_store = approval_store
         self._central_brain = central_brain
         self._personality = personality_config or PersonalityConfig(
-            agent_name="Friday",
+            agent_name="SAGE",
             tone="helpful, concise, technically rigorous",
             verbosity="medium",
         )

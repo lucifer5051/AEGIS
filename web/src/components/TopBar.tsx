@@ -34,7 +34,6 @@ export function TopBar() {
   const toggleInspector = useApp((s) => s.toggleInspector);
   const sessions = useApp((s) => s.sessions);
   const activeSessionId = useApp((s) => s.activeSessionId);
-  const agents = status?.agents ?? [];
   const approvals = useApp((s) => s.approvals);
 
   const session = sessions.find((entry) => entry.session_id === activeSessionId);
@@ -43,7 +42,6 @@ export function TopBar() {
   const backendState: "ok" | "warn" | "error" = statusError ? "error" : status ? "ok" : "warn";
   const ollamaState: "ok" | "warn" | "error" = !status ? "warn" : status.ollama === "ok" ? "ok" : "error";
   const modelLabel = status?.active_model && status.active_model !== "unavailable" ? status.active_model : "no model ready";
-  const agentLabel = agents[0]?.name || agents[0]?.agent_id || "no agent";
 
   return (
     <header className="topbar">
@@ -58,7 +56,7 @@ export function TopBar() {
 
       <div className="topbar-title">
         <span className="topbar-eyebrow">
-          {view === "chat" ? `SAGE · ${agentLabel}` : "SAGE workstation"}
+          {view === "chat" ? "SAGE" : "SAGE workstation"}
         </span>
         <h1>{title}</h1>
       </div>

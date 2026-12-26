@@ -48,7 +48,8 @@ describe("Composer", () => {
 
     expect(screen.getByRole("button", { name: "Stop generating" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
-    expect(screen.getByLabelText("Message SAGE")).toBeDisabled();
+    // A request typed during a run is queued, not blocked, so the field stays usable.
+    expect(screen.getByLabelText("Message SAGE")).toBeEnabled();
   });
 
   it("shows the model picker state when nothing is detected", () => {

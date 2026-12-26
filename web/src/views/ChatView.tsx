@@ -59,23 +59,27 @@ function ToolTrail() {
     .slice(0, 6);
   if (!tools.length) return null;
   return (
-    <div style={{ display: "grid", gap: 8 }}>
-      {tools.map((event, index) => (
-        <details className="tool-card" key={`${event.event_type}-${index}`}>
-          <summary>
-            <Wrench size={13} aria-hidden="true" />
-            <span className="tool-name">{event.event_type}</span>
-            <span style={{ marginLeft: "auto", fontSize: "var(--fs-2xs)" }}>{formatClock(event.timestamp)}</span>
-          </summary>
-          <div className="tool-body">
-            <span className="mono-sm">{event.component || "runtime"}</span>
+    <details className="tool-card">
+      <summary>
+        <Wrench size={13} aria-hidden="true" />
+        <span>Details</span>
+      </summary>
+      <div className="tool-body" style={{ display: "grid", gap: 8 }}>
+        {tools.map((event, index) => (
+          <div key={`${event.event_type}-${index}`}>
+            <span className="mono-sm">{formatClock(event.timestamp)}</span>{" "}
+            <span className="mono-sm">{event.event_type}</span>
             {event.message ? <p>{event.message}</p> : null}
             {event.payload ? <pre>{JSON.stringify(event.payload, null, 2)}</pre> : null}
           </div>
-        </details>
-      ))}
-    </div>
+        ))}
+      </div>
+    </details>
   );
+}
+
+function looksTechnical(raw: string): boolean {
+  return /traceback|exception|\bhttp\s*\d{3}\b|\b[45]\d\d\b|error:|errno|\{\s*"/i.test(raw);
 }
 
 function ApprovalCard({ approval }: { approval: Approval }) {
@@ -111,7 +115,7 @@ function ApprovalCard({ approval }: { approval: Approval }) {
       {approval.tool_name || approval.parameters_summary ? (
         <details style={{ marginTop: 8 }}>
           <summary style={{ cursor: "pointer", fontSize: "var(--fs-xs)", color: "var(--muted)" }}>
-            Advanced
+            Details
           </summary>
           {approval.tool_name ? <p className="mono-sm" style={{ marginTop: 6 }}>Tool: {approval.tool_name}</p> : null}
           {approval.parameters_summary ? (
@@ -275,7 +279,6 @@ export function ChatView() {
   const dismissDraftError = useApp((s) => s.dismissDraftError);
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
-  const status = useApp((s) => s.status);
   const openSession = useApp((s) => s.openSession);
 
   const models = useResource(() => api.models(), []);
@@ -286,6 +289,8 @@ export function ChatView() {
   const approvalCount = pendingApprovals.length;
   // A reply belongs to the session that started it: only render the live bubble there.
   const streamingHere = streaming && streamSessionId === sessionId;
+  const queued = useApp((s) => s.queued);
+  const queuedHere = queued.filter((item) => item.sessionId === sessionId);
   const streamingElsewhere = streaming && streamSessionId !== sessionId;
 
   const isNearBottom = (element: HTMLElement, slack = 140) =>
@@ -399,7 +404,7 @@ export function ChatView() {
               return (
                 <article className={`msg ${isUser ? "msg-user" : "msg-agent"}`} key={message.localId}>
                   <div className="msg-meta">
-                    <span className="msg-author">{isUser ? "You" : status?.agents?.[0]?.name || "SAGE"}</span>
+                    <span className="msg-author">{isUser ? "You" : "SAGE"}</span>
                     <span>{formatClock(message.timestamp)}</span>
                     {message.model_name && message.model_name !== "supervisor" ? (
                       <span>{message.model_name}</span>
@@ -447,13 +452,35 @@ export function ChatView() {
               </article>
             ) : null}
 
+            {queuedHere.map((item, index) => (
+              <article className="msg msg-user" key={item.id}>
+                <div className="msg-meta">
+                  <span className="msg-author">You</span>
+                  <span role="status">Queued, #{index + 1} in line</span>
+                </div>
+                <div className="msg-body">{item.text}</div>
+              </article>
+            ))}
+
             {draftError ? (
               <div className="approval" role="alert">
                 <h3 style={{ color: "var(--danger)" }}>
                   <AlertTriangle size={15} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
                   {draftError === "Cancelled." ? "Generation stopped" : "This turn did not complete"}
                 </h3>
-                <p style={{ fontSize: "var(--fs-sm)" }}>{draftError}</p>
+                <p style={{ fontSize: "var(--fs-sm)" }}>
+                  {draftError === "Cancelled." || !looksTechnical(draftError)
+                    ? draftError
+                    : "SAGE could not finish this turn. Your message is still here, so you can try again."}
+                </p>
+                {draftError !== "Cancelled." && looksTechnical(draftError) ? (
+                  <details style={{ marginTop: 8 }}>
+                    <summary style={{ cursor: "pointer", fontSize: "var(--fs-xs)", color: "var(--muted)" }}>
+                      Details
+                    </summary>
+                    <p className="approval-note mono-sm">{draftError}</p>
+                  </details>
+                ) : null}
                 <div className="approval-actions">
                   <button type="button" className="btn btn-sm" onClick={dismissDraftError}>
                     <X size={13} aria-hidden="true" /> Dismiss
