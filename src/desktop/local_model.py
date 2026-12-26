@@ -54,6 +54,23 @@ class OllamaClient:
         self.model = model
         self.timeout = timeout
         self._vision_cache: Dict[str, bool] = {}
+        self._num_ctx_cache: Dict[str, int] = {}
+        self._context_limit_cache: Dict[str, Optional[int]] = {}
+
+    def _num_ctx(self, model: str) -> int:
+        """Real context length from /api/show, clamped; cached per model."""
+        if model in self._num_ctx_cache:
+            return self._num_ctx_cache[model]
+        from src.agent.context_window import read_model_context_limit, resolve_num_ctx
+
+        if model in self._context_limit_cache:
+            limit = self._context_limit_cache[model]
+        else:
+            limit = read_model_context_limit(model, base_url=f"http://{self.host}")
+            self._context_limit_cache[model] = limit
+        value = resolve_num_ctx(model_limit=limit)
+        self._num_ctx_cache[model] = value
+        return value
 
     # -- capability checks -------------------------------------------------
 
@@ -80,6 +97,11 @@ class OllamaClient:
         caps = data.get("capabilities") or []
         vision = "vision" in caps
         self._vision_cache[name] = vision
+        from src.agent.context_window import read_model_context_limit
+
+        self._context_limit_cache[name] = read_model_context_limit(
+            name, caller=lambda _path, _payload: data
+        )
         return {"model": name, "capabilities": caps,
                 "vision": vision, "tools": "tools" in caps}
 
@@ -125,6 +147,7 @@ class OllamaClient:
             "system": system,
             "prompt": prompt,
             "think": False,
+            "options": {"num_ctx": self._num_ctx(self.model)},
         }
         if imgs:
             payload["images"] = imgs
