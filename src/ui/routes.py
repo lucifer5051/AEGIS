@@ -1955,7 +1955,15 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         cancelled.append(task["id"])
             except Exception:
                 logger.debug("task cancel failed", exc_info=True)
-        if not flags and not cancelled:
+        worker = _pick(get_app(), "_desktop_control_worker", "desktop_control_worker")
+        stopped_desktop = False
+        if worker is not None and getattr(worker, "busy", False):
+            try:
+                await asyncio.to_thread(worker.stop)
+                stopped_desktop = True
+            except Exception:
+                logger.debug("desktop control stop failed", exc_info=True)
+        if not flags and not cancelled and not stopped_desktop:
             return {"status": "idle"}
         return {"status": "cancelling", "tasks": cancelled}
 
