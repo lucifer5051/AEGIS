@@ -1155,6 +1155,185 @@ class Supervisor:
         args["text"] = report
         return self._store.update_step_arguments(step.step_id, args)
 
+    def _gate_step_dispatch(
+        self,
+        task: TaskRecord,
+        step: StepRecord,
+        next_seq: int,
+    ) -> Tuple[Optional[StepRecord], Optional[str]]:
+        """Shared pre-invoke gate for every step: approval checkpoint binding,
+        taint rule and loop guard. Returns (blocked_step, approval_request_id)."""
+        if not step.tool_name:
+            return None, None
+        pending_cp = self._get_pending_approval_checkpoint(task.task_id, step.step_id)
+        approval_request_id: Optional[str] = None
+        if pending_cp is not None:
+            expected_hash = pending_cp.get("binding_sha256")
+            actual_hash = self._step_binding_hash(
+                step.step_id, step.tool_name, step.arguments
+            )
+            if not expected_hash or expected_hash != actual_hash:
+                return (
+                    self._store.transition_step_state(
+                        step.step_id,
+                        StepState.FAILED,
+                        result_summary="Approval binding mismatch: tool, arguments, or step changed.",
+                    ),
+                    None,
+                )
+            approval_request_id = pending_cp.get("approval_request_id")
+
+        # Deterministic taint rule: while a task has seen untrusted external
+        # data, any side-effect tool or untrusted-origin argument requires
+        # explicit user approval at EVERY permission level (L1-L4).
+        tracker = self._get_taint_tracker(task)
+        if pending_cp is None:
+            safe_tools: frozenset[str] = frozenset()
+            user_msg_low = tracker.user_messages.lower()
+            if any(k in user_msg_low for k in ("pdf", "docx", "word doc", "xlsx", "excel", "spreadsheet", "pptx", "csv", "markdown")):
+                safe_tools = frozenset({"make_pdf", "make_docx", "make_xlsx", "make_pptx", "make_csv", "make_markdown"})
+            needs_taint_approval, taint_reason = tracker.check_tool_call(
+                step.tool_name,
+                step.arguments or {},
+                safe_artifact_tools=safe_tools,
+            )
+            if needs_taint_approval:
+                reason_text = taint_reason or TAINT_APPROVAL_REASON
+                taint_req_id: Optional[str] = None
+                approval_store = getattr(self._authority, "_approval_store", None)
+                if approval_store is not None and hasattr(approval_store, "create_request"):
+                    try:
+                        try:
+                            tool_defn = self._tools.get_definition(step.tool_name)
+                            canonical_action = tool_defn.action_name
+                        except Exception:
+                            canonical_action = step.action_name or step.tool_name
+                        rec = approval_store.create_request(
+                            action_name=canonical_action,
+                            action_risk_level="HIGH",
+                            target_resource=step.tool_name,
+                            parameters_summary=f"{reason_text} | tool={step.tool_name}",
+                            task_id=task.task_id,
+                            project_id=task.project_id,
+                        )
+                        taint_req_id = rec.request_id
+                    except Exception:
+                        taint_req_id = None
+                binding_hash = self._step_binding_hash(
+                    step.step_id, step.tool_name, step.arguments
+                )
+                self._store.create_checkpoint(
+                    task_id=task.task_id,
+                    step_id=step.step_id,
+                    checkpoint_seq=next_seq + 1,
+                    snapshot={
+                        "event": "STEP_AWAITING_APPROVAL",
+                        "step_id": step.step_id,
+                        "step_index": step.step_index,
+                        "approval_request_id": taint_req_id,
+                        "binding_sha256": binding_hash,
+                        "taint_approval": True,
+                        "reason": reason_text,
+                    },
+                )
+                return (
+                    self._store.transition_step_state(
+                        step.step_id,
+                        StepState.AWAITING_APPROVAL,
+                        result_summary=reason_text,
+                    ),
+                    None,
+                )
+
+        # Loop guard: per-task scope so separate tasks never collide
+        # (skip when resuming an explicitly approved checkpoint).
+        if pending_cp is None:
+            guards = getattr(self, "_task_loop_guards", None)
+            if guards is None:
+                guards = {}
+                self._task_loop_guards = guards
+            guard = guards.get(task.task_id)
+            if guard is None:
+                guard = LoopGuard(max_steps=12)
+                guards[task.task_id] = guard
+            allowed, guard_reason = guard.check_and_record(
+                step.tool_name, step.arguments or {}
+            )
+            if not allowed:
+                summary = LoopGuard.format_final_message(
+                    done=[f"{guard.steps_taken} step(s) attempted"],
+                    failed=[guard_reason],
+                )
+                return (
+                    self._store.transition_step_state(
+                        step.step_id,
+                        StepState.FAILED,
+                        result_summary=summary,
+                    ),
+                    None,
+                )
+
+        return None, approval_request_id
+
+    def _record_denied_tool_result(
+        self,
+        task: TaskRecord,
+        step: StepRecord,
+        tool_result: Any,
+        next_seq: int,
+    ) -> StepRecord:
+        """Fail-closed handling for a policy-denied tool result: link the
+        approval request to the task and save a resumable checkpoint."""
+        logger.warning(
+            "Tool %r denied by policy for step %d: %s",
+            step.tool_name,
+            step.step_index,
+            tool_result.error_summary,
+        )
+        if tool_result.error_summary == "ApprovalRequiredError":
+            if tool_result.approval_request_id:
+                approval_store = getattr(self._authority, "_approval_store", None)
+                conn = getattr(approval_store, "_conn", None) if approval_store is not None else None
+                if conn is not None:
+                    try:
+                        from src.tools.builtin import build_approval_preview
+
+                        preview = build_approval_preview(
+                            step.tool_name, step.arguments
+                        )
+                        conn.execute(
+                            "UPDATE approval_requests SET parameters_summary = ?, task_id = ? "
+                            "WHERE request_id = ?;",
+                            (preview, task.task_id, tool_result.approval_request_id),
+                        )
+                    except Exception:
+                        pass
+            binding_hash = self._step_binding_hash(
+                step.step_id, step.tool_name, step.arguments
+            )
+            self._store.create_checkpoint(
+                task_id=task.task_id,
+                step_id=step.step_id,
+                checkpoint_seq=next_seq + 1,
+                snapshot={
+                    "event": "STEP_AWAITING_APPROVAL",
+                    "step_id": step.step_id,
+                    "step_index": step.step_index,
+                    "approval_request_id": tool_result.approval_request_id,
+                    "binding_sha256": binding_hash,
+                },
+            )
+            return self._store.transition_step_state(
+                step.step_id,
+                StepState.AWAITING_APPROVAL,
+                result_summary="Waiting for your approval.",
+            )
+        return self._store.transition_step_state(
+            step.step_id,
+            StepState.FAILED,
+            result_summary=f"Policy denied: {tool_result.error_summary}",
+        )
+
     def _execute_step(
         self,
         task: TaskRecord,
@@ -1182,99 +1361,12 @@ class Supervisor:
 
         # 3. Dispatch execution
         if running_step.tool_name:
-            pending_cp = self._get_pending_approval_checkpoint(task.task_id, step.step_id)
-            approval_request_id: Optional[str] = None
-            if pending_cp is not None:
-                expected_hash = pending_cp.get("binding_sha256")
-                actual_hash = self._step_binding_hash(
-                    step.step_id, running_step.tool_name, running_step.arguments
-                )
-                if not expected_hash or expected_hash != actual_hash:
-                    return self._store.transition_step_state(
-                        step.step_id,
-                        StepState.FAILED,
-                        result_summary="Approval binding mismatch: tool, arguments, or step changed.",
-                    )
-                approval_request_id = pending_cp.get("approval_request_id")
-
-            # Deterministic taint rule: while a task has seen untrusted external
-            # data, any side-effect tool or untrusted-origin argument requires
-            # explicit user approval at EVERY permission level (L1-L4).
+            blocked_step, approval_request_id = self._gate_step_dispatch(
+                task, running_step, next_seq
+            )
+            if blocked_step is not None:
+                return blocked_step
             tracker = self._get_taint_tracker(task)
-            if pending_cp is None:
-                safe_tools: frozenset[str] = frozenset()
-                user_msg_low = tracker.user_messages.lower()
-                if any(k in user_msg_low for k in ("pdf", "docx", "word doc", "xlsx", "excel", "spreadsheet", "pptx", "csv", "markdown")):
-                    safe_tools = frozenset({"make_pdf", "make_docx", "make_xlsx", "make_pptx", "make_csv", "make_markdown"})
-                needs_taint_approval, taint_reason = tracker.check_tool_call(
-                    running_step.tool_name,
-                    running_step.arguments or {},
-                    safe_artifact_tools=safe_tools,
-                )
-                if needs_taint_approval:
-                    reason_text = taint_reason or TAINT_APPROVAL_REASON
-                    taint_req_id: Optional[str] = None
-                    approval_store = getattr(self._authority, "_approval_store", None)
-                    if approval_store is not None and hasattr(approval_store, "create_request"):
-                        try:
-                            rec = approval_store.create_request(
-                                action_name=running_step.action_name or running_step.tool_name,
-                                action_risk_level="HIGH",
-                                target_resource=running_step.tool_name,
-                                parameters_summary=f"{reason_text} | tool={running_step.tool_name}",
-                                task_id=task.task_id,
-                                project_id=task.project_id,
-                            )
-                            taint_req_id = rec.request_id
-                        except Exception:
-                            taint_req_id = None
-                    binding_hash = self._step_binding_hash(
-                        step.step_id, running_step.tool_name, running_step.arguments
-                    )
-                    self._store.create_checkpoint(
-                        task_id=task.task_id,
-                        step_id=step.step_id,
-                        checkpoint_seq=next_seq + 1,
-                        snapshot={
-                            "event": "STEP_AWAITING_APPROVAL",
-                            "step_id": step.step_id,
-                            "step_index": step.step_index,
-                            "approval_request_id": taint_req_id,
-                            "binding_sha256": binding_hash,
-                            "taint_approval": True,
-                            "reason": reason_text,
-                        },
-                    )
-                    return self._store.transition_step_state(
-                        step.step_id,
-                        StepState.AWAITING_APPROVAL,
-                        result_summary=reason_text,
-                    )
-
-            # Loop guard: per-task scope so separate tasks never collide
-            # (skip when resuming an explicitly approved checkpoint).
-            if pending_cp is None:
-                guards = getattr(self, "_task_loop_guards", None)
-                if guards is None:
-                    guards = {}
-                    self._task_loop_guards = guards
-                guard = guards.get(task.task_id)
-                if guard is None:
-                    guard = LoopGuard(max_steps=12)
-                    guards[task.task_id] = guard
-                allowed, guard_reason = guard.check_and_record(
-                    running_step.tool_name, running_step.arguments or {}
-                )
-                if not allowed:
-                    summary = LoopGuard.format_final_message(
-                        done=[f"{guard.steps_taken} step(s) attempted"],
-                        failed=[guard_reason],
-                    )
-                    return self._store.transition_step_state(
-                        step.step_id,
-                        StepState.FAILED,
-                        result_summary=summary,
-                    )
 
             # Tool action must go through ToolBroker (which verifies capability via TrustAuthority)
             tool_result = self._tools.invoke(
@@ -1340,56 +1432,7 @@ class Supervisor:
                 return completed_step
 
             if tool_result.status == ToolResultStatus.DENIED:
-                # Authorization denied by Trust Core policy
-                logger.warning(
-                    "Tool %r denied by policy for step %d: %s",
-                    running_step.tool_name,
-                    step.step_index,
-                    tool_result.error_summary,
-                )
-                if tool_result.error_summary == "ApprovalRequiredError":
-                    if tool_result.approval_request_id:
-                        approval_store = getattr(self._authority, "_approval_store", None)
-                        conn = getattr(approval_store, "_conn", None) if approval_store is not None else None
-                        if conn is not None:
-                            try:
-                                from src.tools.builtin import build_approval_preview
-
-                                preview = build_approval_preview(
-                                    running_step.tool_name, running_step.arguments
-                                )
-                                conn.execute(
-                                    "UPDATE approval_requests SET parameters_summary = ?, task_id = ? "
-                                    "WHERE request_id = ?;",
-                                    (preview, task.task_id, tool_result.approval_request_id),
-                                )
-                            except Exception:
-                                pass
-                    binding_hash = self._step_binding_hash(
-                        step.step_id, running_step.tool_name, running_step.arguments
-                    )
-                    self._store.create_checkpoint(
-                        task_id=task.task_id,
-                        step_id=step.step_id,
-                        checkpoint_seq=next_seq + 1,
-                        snapshot={
-                            "event": "STEP_AWAITING_APPROVAL",
-                            "step_id": step.step_id,
-                            "step_index": step.step_index,
-                            "approval_request_id": tool_result.approval_request_id,
-                            "binding_sha256": binding_hash,
-                        },
-                    )
-                    return self._store.transition_step_state(
-                        step.step_id,
-                        StepState.AWAITING_APPROVAL,
-                        result_summary="Waiting for your approval.",
-                    )
-                return self._store.transition_step_state(
-                    step.step_id,
-                    StepState.FAILED,
-                    result_summary=f"Policy denied: {tool_result.error_summary}",
-                )
+                return self._record_denied_tool_result(task, running_step, tool_result, next_seq)
 
             # Status is ERROR or other failure
             failed_step = self._store.transition_step_state(
@@ -2266,13 +2309,119 @@ class Supervisor:
                         )
                         break
 
+                # Same pre-invoke gate as _execute_step: approval binding, taint rule, loop guard.
+                gate_seq = len(self._store.list_checkpoints(task.task_id))
+                blocked_step, approval_request_id = self._gate_step_dispatch(
+                    task, step_record, gate_seq
+                )
+                if blocked_step is not None:
+                    obs = StepObservation(
+                        step_number=planned_step.step_number,
+                        tool_name=planned_step.tool,
+                        status=ObservationStatus.DENIED,
+                        exit_code=1,
+                        output_summary=(blocked_step.result_summary or "Step blocked.")[:200],
+                        raw_output=blocked_step.result_summary or "",
+                        duration_ms=0.0,
+                        metadata={"step_state": blocked_step.state.value},
+                    )
+                    all_observations.append(obs)
+                    if blocked_step.state == StepState.AWAITING_APPROVAL:
+                        final_task = self._store.transition_task_state(
+                            task.task_id,
+                            TaskState.AWAITING_APPROVAL,
+                            error_summary=blocked_step.result_summary or "Waiting for your approval.",
+                        )
+                        return GoalExecutionResult(
+                            goal_text=goal_text,
+                            success=False,
+                            synthesis=(
+                                f"Task paused: '{planned_step.description}' requires human approval. "
+                                f"{blocked_step.result_summary or ''}"
+                            ).strip(),
+                            task_record=final_task,
+                            observations=all_observations,
+                        )
+                    final_task = self._store.transition_task_state(
+                        task.task_id,
+                        TaskState.FAILED,
+                        error_summary=blocked_step.result_summary or "Step blocked by execution guard.",
+                    )
+                    return GoalExecutionResult(
+                        goal_text=goal_text,
+                        success=False,
+                        synthesis=f"Execution halted: {blocked_step.result_summary or 'Step blocked by execution guard.'}",
+                        task_record=final_task,
+                        observations=all_observations,
+                    )
+
                 # Invoke through ToolBroker (Trust Core validates capability & policies inside)
                 tool_result = self._tools.invoke(
                     tool_name=planned_step.tool,
                     args=dict(planned_step.arguments),
                     actor=actor,
                     project_id=project_id,
+                    approval_request_id=approval_request_id,
                 )
+
+                if approval_request_id is not None and tool_result.status != ToolResultStatus.DENIED:
+                    self._store.create_checkpoint(
+                        task_id=task.task_id,
+                        step_id=step_record.step_id,
+                        checkpoint_seq=len(self._store.list_checkpoints(task.task_id)) + 1,
+                        snapshot={
+                            "event": "STEP_APPROVAL_CONSUMED",
+                            "step_id": step_record.step_id,
+                            "approval_request_id": approval_request_id,
+                        },
+                    )
+
+                if tool_result.status == ToolResultStatus.SUCCESS:
+                    self._get_taint_tracker(task).record_result(
+                        planned_step.tool, str(tool_result.output or "")
+                    )
+
+                if tool_result.status == ToolResultStatus.DENIED:
+                    denied_step = self._record_denied_tool_result(
+                        task,
+                        step_record,
+                        tool_result,
+                        len(self._store.list_checkpoints(task.task_id)),
+                    )
+                    obs = StepObservation.from_tool_result(
+                        step_number=planned_step.step_number,
+                        tool_name=planned_step.tool,
+                        result=tool_result,
+                    )
+                    all_observations.append(obs)
+                    if denied_step.state == StepState.AWAITING_APPROVAL:
+                        final_task = self._store.transition_task_state(
+                            task.task_id,
+                            TaskState.AWAITING_APPROVAL,
+                            error_summary="Waiting for your approval.",
+                        )
+                        return GoalExecutionResult(
+                            goal_text=goal_text,
+                            success=False,
+                            synthesis=(
+                                f"Task paused: '{planned_step.description}' requires human approval. "
+                                "Approve it to run this exact step."
+                            ),
+                            task_record=final_task,
+                            observations=all_observations,
+                        )
+                    final_task = self._store.transition_task_state(
+                        task.task_id,
+                        TaskState.FAILED,
+                        error_summary=denied_step.result_summary or "Policy denied.",
+                    )
+                    return GoalExecutionResult(
+                        goal_text=goal_text,
+                        success=False,
+                        synthesis=f"Execution halted: {denied_step.result_summary or 'Action denied.'}",
+                        task_record=final_task,
+                        observations=all_observations,
+                    )
 
                 obs = StepObservation.from_tool_result(
                     step_number=planned_step.step_number,
