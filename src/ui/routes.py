@@ -1583,6 +1583,15 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 return StreamingResponse(_ask_document_stream(), media_type="text/event-stream")
             text = goal_for(doc_request)
             doc_turn = True
+        long_request = None
+        if not doc_turn and play is None:
+            try:
+                from src.agent.long_writing import parse_long_writing_request
+
+                long_request = parse_long_writing_request(text)
+            except Exception:
+                logger.debug("long writing resolution failed", exc_info=True)
+                long_request = None
         cancel = threading.Event()
         with _cancel_lock:
             _cancel_flags.setdefault(session_id, []).append(cancel)
@@ -1658,6 +1667,113 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     logger.debug("task progress update failed", exc_info=True)
             loop.call_soon_threadsafe(out.put_nowait, (kind, payload))
 
+        def _run_long_writing(gateway: Any) -> None:
+            """Write a long passage in sections, save it, then open the saved file."""
+            from src.agent.long_writing import line_count, open_goal, save_passage, write_passage
+
+            if gateway is None:
+                _record_and_finish(
+                    "The local model is unavailable, so nothing was written.",
+                    session_id=session_id,
+                    emit=emit,
+                    reg=reg,
+                )
+                return
+
+            def on_section(section: int, total: int) -> Optional[bool]:
+                if cancel.is_set():
+                    return False
+                emit(
+                    "status",
+                    {
+                        "phase": "writing",
+                        "intent": "actionable_task",
+                        "label": f"Writing section {section} of {total}",
+                    },
+                )
+                return True
+
+            emit("status", {"phase": "writing", "intent": "actionable_task", "label": "Writing"})
+            model = body.model
+            result = write_passage(
+                gateway,
+                long_request,
+                model_alias=model if model in _MODEL_ALIASES else None,
+                model_id=model if model and model not in _MODEL_ALIASES else None,
+                on_section=on_section,
+            )
+            if result.stopped or cancel.is_set():
+                emit("error", {"message": "Stopped."})
+                return
+            if result.line_count == 0:
+                _record_and_finish(
+                    "The model returned no text, so nothing was saved. Try again.",
+                    session_id=session_id,
+                    emit=emit,
+                    reg=reg,
+                )
+                return
+            path = save_passage(result.text, long_request.topic)
+            saved = line_count(path)
+            if saved >= long_request.lines:
+                note = f"Saved {saved} lines to {path}"
+            else:
+                note = (
+                    f"Saved {saved} lines to {path} — fewer than the {long_request.lines} "
+                    "lines you asked for."
+                )
+            approvals: List[Dict[str, Any]] = []
+            task_ids: List[str] = []
+            failures: List[str] = []
+            open_summary = ""
+            if long_request.open_with:
+                emit(
+                    "status",
+                    {
+                        "phase": "executing",
+                        "intent": "actionable_task",
+                        "step": 1,
+                        "of": 1,
+                        "label": "Opening the file",
+                    },
+                )
+                detail = _run_task(open_goal(path, long_request.open_with), session_id)
+                if detail.get("task_id"):
+                    task_ids.append(str(detail.get("task_id")))
+                approval_payload = None
+                if str(detail.get("state") or "") == "AWAITING_APPROVAL":
+                    approval_payload = pending_approval_for_task(get_app(), detail.get("task_id"))
+                if approval_payload is None:
+                    approval_payload = pending_desktop_control_approval(get_app())
+                summary = _summarize_task(detail, approval_payload)
+                if approval_payload is not None:
+                    approvals.append(approval_payload)
+                    open_summary = "Opening the file needs your approval."
+                    emit("status", {"phase": "waiting_approval", "intent": "actionable_task"})
+                    emit("approval", approval_payload)
+                elif _task_failed(detail):
+                    failures.append(_failure_note(summary))
+                else:
+                    open_summary = summary
+            reply = note
+            if open_summary:
+                reply += "\n\n" + open_summary
+            if failures:
+                reply += "\n\n" + "\n".join(failures)
+            _record_and_finish(
+                reply,
+                session_id=session_id,
+                emit=emit,
+                reg=reg,
+                extra={
+                    "task_id": task_ids[0] if task_ids else None,
+                    "task_ids": task_ids,
+                    "approval": approvals[0] if approvals else None,
+                    "approvals": approvals,
+                    "parts": [],
+                },
+            )
+
         async def event_stream():
             model_used = "balanced"
 
@@ -1665,6 +1781,9 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 nonlocal model_used
                 try:
                     gateway = _pick(get_app(), "model_gateway", "_model_gateway")
+                    if long_request is not None:
+                        _run_long_writing(gateway)
+                        return
                     history = _history_before(session_id, text)
                     brief = build_brief(
                         text,

@@ -212,12 +212,16 @@ class OllamaProviderAdapter(BaseModelProvider):
             messages.append({"role": "system", "content": request.system_prompt})
         messages.append({"role": "user", "content": request.prompt})
 
-        default_predict = 512 if is_planning else max(request.max_tokens or 0, 1024)
+        requested_predict = request.max_tokens or 0
         if reasoning_override:
-            default_predict = max(request.max_tokens or 0, 2048)
+            default_predict = max(requested_predict, 2048)
             timeout = max(float(timeout) if timeout is not None else 0.0, 180.0)
         elif is_planning:
+            # Planning stays capped at 512, but a smaller explicit request wins.
+            default_predict = min(requested_predict, 512) if requested_predict else 512
             timeout = min(float(timeout), 60.0) if timeout is not None else 60.0
+        else:
+            default_predict = max(requested_predict, 1024)
 
         options: Dict[str, Any] = {
             "temperature": request.temperature,
@@ -256,7 +260,10 @@ class OllamaProviderAdapter(BaseModelProvider):
         raw_content = msg.get("content", "")
         content = _strip_thinking_tags(raw_content)
         thinking_text = msg.get("thinking") or data.get("thinking") or ""
-        finish_reason = "stop" if data.get("done") else "length"
+        done_reason = str(data.get("done_reason") or "").lower()
+        finish_reason = (
+            "length" if done_reason == "length" or not data.get("done") else "stop"
+        )
 
         if not content and thinking_text:
             logger.warning(

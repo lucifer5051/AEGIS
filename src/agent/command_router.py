@@ -214,6 +214,31 @@ def _is_browser_word(text: str) -> bool:
         return False
 
 
+_OPEN_FILE_RE = re.compile(
+    r"^(?:please\s+|can you\s+|could you\s+)?open\s+(?P<path>"
+    r"(?:[A-Za-z]:[\\/]|\\\\|/|~[\\/])[^\n]+?"
+    r"|(?:[\w.-]+[\\/])*[\w-]+(?:\s[\w-]+)*\.(?:txt|md|csv|pdf|docx|xlsx|json|log)"
+    r")\s+(?:in|with)\s+(?P<app>notepad(?:\+\+)?)(?:\s+please)?$",
+    re.I,
+)
+
+
+def _parse_open_file(text: str) -> Optional[RoutedCommand]:
+    match = _OPEN_FILE_RE.match(_collapse(text))
+    if match is None:
+        return None
+    path = match.group("path").strip().strip('"')
+    app = match.group("app").lower()
+    if app == "notepad++":
+        return None
+    return RoutedCommand(
+        kind="run",
+        tool="windows.open_local_file",
+        arguments={"path": path, "app": "notepad"},
+        reason="Open a local file in Notepad",
+    )
+
+
 def route_clear_command(goal_text: str) -> Optional[RoutedCommand]:
     """Route a clear open/choose-profile command; ``None`` sends it to the model."""
     original = _collapse(goal_text)
@@ -230,6 +255,10 @@ def route_clear_command(goal_text: str) -> Optional[RoutedCommand]:
             arguments=dict(document.arguments),
             reason=f"Create a {document.label} from the answered text",
         )
+
+    open_file = _parse_open_file(original)
+    if open_file is not None:
+        return open_file
 
     text = original.lower()
     wants_profile = _asks_profile(text)
