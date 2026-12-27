@@ -300,13 +300,17 @@ class DeterministicDesktopTools:
         a writable buffer, and it verifies the title through the OS foreground
         observer before returning.
         """
+        refusal = (
+            "Notepad is not the active window, so SAGE did not create a new document. "
+            "Open Notepad first and ask again; SAGE only creates blank documents in Notepad."
+        )
         proc, title = self._foreground()
-        self._policy.validate_foreground(proc)
+        try:
+            self._policy.validate_foreground(proc)
+        except DesktopSecurityError:
+            raise DesktopSecurityError(refusal, reason_code=DESKTOP_NOT_NOTEPAD) from None
         if (proc or "").strip().lower() not in EDITOR_PROCESSES:
-            raise DesktopSecurityError(
-                "A new document can only be created in an allowlisted editor window.",
-                reason_code=DESKTOP_NOT_NOTEPAD,
-            )
+            raise DesktopSecurityError(refusal, reason_code=DESKTOP_NOT_NOTEPAD)
         if is_untitled_document_title(title):
             return {"new_document": True, "title": title, "process": proc}
 
@@ -411,13 +415,34 @@ class DeterministicDesktopTools:
         if _is_web_url(raw):
             return self.open_web_page(raw, app=app)
 
-        target = self._policy.validate_workspace_path(path, extensions=OPEN_EXTENSIONS)
+        # A bare filename names a file in the workspace, the only place SAGE writes.
+        candidate = Path(raw)
+        if raw and not candidate.is_absolute():
+            roots = self._policy.workspace_roots
+            if roots and not any(part == ".." for part in candidate.parts):
+                candidate = Path(roots[0]) / candidate
+        try:
+            target = self._policy.validate_workspace_path(str(candidate), extensions=OPEN_EXTENSIONS)
+        except DesktopSecurityError as exc:
+            if exc.reason_code == DESKTOP_EXTENSION_DENIED:
+                suffix = Path(raw).suffix.lower() or "That file type"
+                raise DesktopSecurityError(
+                    f"SAGE cannot open {suffix} files here. It opens "
+                    f"{', '.join(OPEN_EXTENSIONS)} files in Notepad or the browser.",
+                    reason_code=exc.reason_code,
+                ) from exc
+            raise
         if not target.is_file():
             raise DesktopSecurityError(
-                "Local file does not exist.", reason_code=DESKTOP_SOURCE_MISSING
+                "That file does not exist in the workspace folder. Check the file name and try again.",
+                reason_code=DESKTOP_SOURCE_MISSING,
             )
 
         app_key = (app or "browser").strip().lower()
+        if app_key.endswith(".exe"):
+            app_key = app_key[:-4]
+        if app_key in {"default", "auto", "system"}:
+            app_key = "browser"
         exact_path: Optional[str] = None
         if app_key == "notepad":
             executable = self._policy.validate_application_launch("notepad.exe")

@@ -416,3 +416,53 @@ def test_find_browseros_neo_executable_respects_env(tmp_path: Path, monkeypatch)
     fake_neo.write_text("exe", encoding="utf-8")
     monkeypatch.setenv("SAGE_BROWSER_EXE", str(fake_neo))
     assert find_browseros_neo_executable() == str(fake_neo)
+
+
+def test_open_local_file_resolves_bare_workspace_filename(tmp_path: Path):
+    backend = _FakeNotepad(process="notepad.exe", title="note - Notepad")
+    launched: List[Tuple[str, str]] = []
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        launcher=lambda exe, p: launched.append((exe, p)),
+        resolver=lambda exe: r"C:\Windows\notepad.exe",
+    )
+    (tmp_path / "note.txt").write_text("hi", encoding="utf-8")
+
+    result = tools.open_local_file("note.txt", app="notepad")
+
+    assert result["process"] == "notepad.exe"
+    assert launched == [(r"C:\Windows\notepad.exe", str(tmp_path / "note.txt"))]
+
+
+def test_open_local_file_normalizes_notepad_exe_and_explains_extension(tmp_path: Path):
+    backend = _FakeNotepad()
+    tools, _ = _make_tools(
+        tmp_path,
+        backend,
+        launcher=lambda exe, p: None,
+        resolver=lambda exe: r"C:\Windows\notepad.exe",
+    )
+    (tmp_path / "note.txt").write_text("hi", encoding="utf-8")
+    tools.open_local_file(str(tmp_path / "note.txt"), app="Notepad.exe")
+
+    (tmp_path / "report.docx").write_bytes(b"PK")
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.open_local_file(str(tmp_path / "report.docx"), app="notepad")
+    message = str(exc.value)
+    assert exc.value.reason_code == DESKTOP_EXTENSION_DENIED
+    assert ".docx" in message and ".txt" in message
+
+
+def test_new_document_refusal_explains_notepad_focus_in_plain_words(tmp_path: Path):
+    backend = _FakeNotepad(process="chrome.exe", title="Gmail - BrowserOS")
+    tools, _ = _make_tools(tmp_path, backend)
+
+    with pytest.raises(DesktopSecurityError) as exc:
+        tools.new_document()
+
+    message = str(exc.value)
+    assert "Notepad" in message
+    assert "not the active window" in message
+    assert "DesktopSecurityError" not in message
+    assert backend.calls == []
