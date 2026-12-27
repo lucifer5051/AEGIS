@@ -1464,7 +1464,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
 
         taint = TaintTracker(user_messages="What needs me today?")
         mail_tool = "mcp.google_workspace.search_gmail_messages"
-        events_tool = "mcp.google_workspace.list_events"
+        events_tool = "mcp.google_workspace.get_events"
         unread_mail: Optional[List[str]] = None
         events_today: Optional[List[str]] = None
 
@@ -1525,6 +1525,111 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         check_token(request)
         return _collect_daily_brief()
 
+    def _run_google_workspace_request(gw_request) -> str:
+        """Run the deterministic read-only Google plan; never calls a model."""
+        from src.agent import google_workspace as gw
+        from src.trust.taint import TaintTracker
+
+        app = get_app()
+        broker = _pick(app, "_tool_broker", "tool_broker")
+        registered = set()
+        if broker is not None and hasattr(broker, "list_tools"):
+            try:
+                listed = broker.list_tools()
+                registered = set(listed.keys() if isinstance(listed, dict) else listed)
+            except Exception:
+                registered = set()
+        if broker is None or not any(
+            name.startswith("mcp.google_workspace.") for name in registered
+        ):
+            _run_google_workspace_request.last_tainted = False
+            return gw.not_connected_reply(gw_request)
+
+        taint = TaintTracker(user_messages="Google Workspace read request")
+
+        def _invoke(tool: str, args: Dict[str, Any]) -> str:
+            full = f"mcp.google_workspace.{tool}"
+            res = broker.invoke(tool_name=full, args=dict(args), actor="web-user")
+            raw = str(getattr(res, "output", "") or "")
+            taint.record_result(full, raw)
+            return raw
+
+        try:
+            search_tool = gw.SEARCH_TOOLS[gw_request.service]
+            search_args: Dict[str, Any]
+            if gw_request.service == "gmail":
+                search_args = {"query": gw_request.query}
+            else:
+                search_args = {"query": gw_request.query} if gw_request.query else {}
+            search_output = _invoke(search_tool, search_args)
+            read_outputs: List[str] = []
+            for step in gw.plan_google_workspace_steps(gw_request, search_output):
+                if f"mcp.google_workspace.{step.tool}" not in registered:
+                    continue
+                try:
+                    read_outputs.append(_invoke(step.tool, step.args))
+                except Exception:
+                    logger.debug("google workspace read failed: %s", step.tool, exc_info=True)
+            reply = gw.summarize_results(gw_request, search_output, read_outputs)
+        except Exception as exc:
+            logger.debug("google workspace request failed", exc_info=True)
+            reply = f"{gw_request.label} read failed: {type(exc).__name__}. Try again, or press Connect in Settings."
+        _run_google_workspace_request.last_tainted = taint.tainted
+        return reply
+
+    # -- Google Workspace connector status (read-only) -------------------
+
+    @router.get("/api/connections/google_workspace")
+    def google_workspace_status(request: Request):
+        check_token(request)
+        from src.agent import google_workspace as gw
+
+        state = gw.connector_state()
+        return {
+            "state": state,
+            "label": gw.STATE_LABELS[state],
+            "read_only": True,
+            "services": sorted(gw.SERVICE_LABELS.values()),
+            "tool_count": len(gw.READ_ONLY_TOOLS),
+        }
+
+    @router.post("/api/connections/google_workspace/connect")
+    def google_workspace_connect(request: Request):
+        check_token(request)
+        from src.agent import google_workspace as gw
+
+        gw.enable_connector()
+        state = gw.connector_state()
+        detail = {
+            "not_set_up": "Connector enabled.",
+            "sign_in_needed": "Enabled. Start any Google read in chat and the browser sign-in opens.",
+            "connected": "Connected. Mail, Calendar, Drive, Docs and Sheets are read-only.",
+            "expired": "Saved Google token is expired; a read will re-open sign-in.",
+        }[state]
+        return {
+            "state": state,
+            "label": gw.STATE_LABELS[state],
+            "detail": detail,
+            "read_only": True,
+            "services": sorted(gw.SERVICE_LABELS.values()),
+            "tool_count": len(gw.READ_ONLY_TOOLS),
+        }
+
+    @router.post("/api/connections/google_workspace/disconnect")
+    def google_workspace_disconnect(request: Request):
+        check_token(request)
+        from src.agent import google_workspace as gw
+
+        gw.disable_connector()
+        return {
+            "state": "not_set_up",
+            "label": gw.STATE_LABELS["not_set_up"],
+            "detail": "Connector disabled. Saved Google tokens were not deleted.",
+            "read_only": True,
+            "services": sorted(gw.SERVICE_LABELS.values()),
+            "tool_count": len(gw.READ_ONLY_TOOLS),
+        }
+
     @router.post("/api/chat/stream")
     async def chat_stream(body: ChatBody, request: Request):
         check_token(request)
@@ -1548,6 +1653,38 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 )
 
             return StreamingResponse(_brief_stream(), media_type="text/event-stream")
+
+        # Google Workspace (read-only): a Gmail/Calendar/Drive/Docs/Sheets
+        # question runs the connector tools in code. Mail and document text
+        # stays untrusted (TaintTracker) and never reaches a model, local or
+        # remote fallback, because the reply is composed in code.
+        gw_reply = None
+        try:
+            from src.agent import google_workspace as gw
+            from src.trust.taint import TaintTracker
+
+            gw_request = gw.detect_google_workspace_request(text)
+        except Exception:  # pragma: no cover - detection never breaks the turn
+            logger.debug("google workspace detection failed", exc_info=True)
+            gw_request = None
+        if gw_request is not None:
+            gw_reply = await asyncio.to_thread(_run_google_workspace_request, gw_request)
+            reg.record_message(session_id, role="agent", content=gw_reply, model_name="sage")
+
+            async def _google_workspace_stream():
+                yield _sse("token", {"text": gw_reply})
+                yield _sse(
+                    "done",
+                    {
+                        "session_id": session_id,
+                        "intent": "google_workspace",
+                        "ok": True,
+                        "tainted": getattr(_run_google_workspace_request, "last_tainted", False),
+                        "text": gw_reply,
+                    },
+                )
+
+            return StreamingResponse(_google_workspace_stream(), media_type="text/event-stream")
 
         # A play request is searched once, here, with yt-dlp (search only), and
         # becomes a single "open this watch URL" action. It never becomes a

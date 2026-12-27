@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { QrCode, RefreshCw, ShieldAlert, Unplug, Wifi } from "lucide-react";
-import { api, type BrowserOSStatus, type WhatsAppStatus } from "../lib/api";
+import { api, type BrowserOSStatus, type GoogleWorkspaceStatus, type WhatsAppStatus } from "../lib/api";
 import { Chip, ErrorState, Loading, ViewHead } from "../components/ui";
 
 const STATE_LABEL: Record<WhatsAppStatus["state"], string> = {
@@ -24,6 +24,8 @@ const STATE_TONE: Record<WhatsAppStatus["state"], "ok" | "warn" | "error" | "neu
 export function ConnectionsView() {
   const [status, setStatus] = useState<WhatsAppStatus | null>(null);
   const [browseros, setBrowseros] = useState<BrowserOSStatus | null>(null);
+  const [google, setGoogle] = useState<GoogleWorkspaceStatus | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"connect" | "disconnect" | "sim" | "logout" | "owner" | null>(null);
   const [ownerInput, setOwnerInput] = useState("");
@@ -44,12 +46,14 @@ export function ConnectionsView() {
 
   const load = useCallback(async () => {
     try {
-      const [wa, bo] = await Promise.all([
+      const [wa, bo, gw] = await Promise.all([
         api.whatsappStatus(),
         api.browserosStatus().catch(() => null),
+        api.googleWorkspaceStatus().catch(() => null),
       ]);
       setStatus(wa);
       if (bo) setBrowseros(bo);
+      if (gw) setGoogle(gw);
       setError(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -97,6 +101,68 @@ export function ConnectionsView() {
         />
       ) : null}
       {!status && !error ? <Loading label="Reading bridge state…" /> : null}
+
+      <article className="card">
+        <div className="card-head">
+          <h3>Google Workspace (read only)</h3>
+          <Chip
+            tone={
+              google?.state === "connected"
+                ? "ok"
+                : google && google.state !== "not_set_up"
+                  ? "warn"
+                  : "neutral"
+            }
+          >
+            {google?.label ?? "Not set up"}
+          </Chip>
+        </div>
+        <p>
+          {google?.detail ||
+            "Gmail, Calendar, Drive, Docs and Sheets through workspace-mcp --read-only. Cannot send, delete, share or edit."}
+        </p>
+        {google ? (
+          <p className="mono-sm">
+            Allowed read tools ({google.tool_count}): {google.services.join(", ")}
+          </p>
+        ) : null}
+        <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={googleBusy || google?.state === "connected"}
+            onClick={async () => {
+              setGoogleBusy(true);
+              try {
+                setGoogle(await api.googleWorkspaceConnect());
+              } catch (caught) {
+                setError(caught instanceof Error ? caught.message : String(caught));
+              } finally {
+                setGoogleBusy(false);
+              }
+            }}
+          >
+            <Wifi size={16} /> {googleBusy ? "Working…" : "Connect"}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={googleBusy || !google || google.state === "not_set_up"}
+            onClick={async () => {
+              setGoogleBusy(true);
+              try {
+                setGoogle(await api.googleWorkspaceDisconnect());
+              } catch (caught) {
+                setError(caught instanceof Error ? caught.message : String(caught));
+              } finally {
+                setGoogleBusy(false);
+              }
+            }}
+          >
+            <Unplug size={16} /> Disconnect
+          </button>
+        </div>
+      </article>
 
       {status ? (
         <>

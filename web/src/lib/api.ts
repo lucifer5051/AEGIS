@@ -257,6 +257,15 @@ export interface BrowserOSStatus {
   detail: string;
 }
 
+export interface GoogleWorkspaceStatus {
+  state: "not_set_up" | "sign_in_needed" | "connected" | "expired";
+  label: string;
+  detail?: string;
+  read_only: boolean;
+  services: string[];
+  tool_count: number;
+}
+
 export interface UnattendedStatus {
   running: boolean;
   kill_switch: boolean;
@@ -365,6 +374,11 @@ export const api = {
       body: JSON.stringify({ number }),
     }),
   browserosStatus: () => request<BrowserOSStatus>("/api/connections/browseros"),
+  googleWorkspaceStatus: () => request<GoogleWorkspaceStatus>("/api/connections/google_workspace"),
+  googleWorkspaceConnect: () =>
+    request<GoogleWorkspaceStatus>("/api/connections/google_workspace/connect", { method: "POST" }),
+  googleWorkspaceDisconnect: () =>
+    request<GoogleWorkspaceStatus>("/api/connections/google_workspace/disconnect", { method: "POST" }),
   setup: () => request<{ checks: { id: string; label: string; status: string; detail: string }[]; models_ready: number }>(
     "/api/setup",
   ),

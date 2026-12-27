@@ -41,7 +41,7 @@ def test_get_daily_brief_uses_readonly_broker_tools_and_sets_taint() -> None:
         def list_tools(self):
             return {
                 "mcp.google_workspace.search_gmail_messages": object(),
-                "mcp.google_workspace.list_events": object(),
+                "mcp.google_workspace.get_events": object(),
             }
 
         def invoke(self, tool_name, args, actor):
