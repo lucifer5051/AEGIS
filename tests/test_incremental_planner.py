@@ -417,3 +417,40 @@ def test_incremental_research_results_reach_planner_in_full(tmp_path, monkeypatc
     second_prompt = provider.requests[1].prompt
     assert "TOKENIZATION_FACT" in second_prompt
     assert second_prompt.count("TOKENIZATION_FACT") >= 40  # far beyond the old 800-char cut
+
+
+def test_incremental_planner_and_repair_use_512_tokens(tmp_path, monkeypatch):
+    """Planner and repair calls request 512 tokens again (was dropped to 256)."""
+    _, _, _, _, sup, provider, _workspace = _setup(tmp_path, monkeypatch, responses=[])
+    provider._responses = [
+        "NOT VALID JSON",
+        json.dumps({"tool": "file_list", "arguments": {"directory": "x"}}),
+        json.dumps({"final": "Listed."}),
+    ]
+
+    sup.execute_goal("List files in x")
+
+    for req in provider.requests:
+        assert req.max_tokens == 512, f"planner/repair call used max_tokens={req.max_tokens}"
+
+
+def test_incremental_length_truncation_reports_done_reason_clearly(tmp_path, monkeypatch):
+    """A planner answer cut off by the token limit fails with 'done_reason=length', not a JSON crash."""
+
+    class _LengthProvider(_ScriptedIncrementalProvider):
+        def reason(self, request):
+            self.requests.append(request)
+            text = self._responses[min(self._idx, len(self._responses) - 1)]
+            self._idx += 1
+            return ReasoningResponse(content=text, model_id="stub-inc", finish_reason="length")
+
+    _, _, _, _, sup, provider, _workspace = _setup(tmp_path, monkeypatch, responses=[])
+    provider.__class__ = _LengthProvider
+    provider._responses = ['{"tool": "file_list", "arg']
+
+    res = sup.execute_goal("List files in x")
+
+    assert res.success is False
+    assert res.task_record is not None and res.task_record.state == TaskState.FAILED
+    assert "done_reason=length" in res.synthesis
+    assert "Output was cut off" in res.synthesis or "too short" in res.synthesis

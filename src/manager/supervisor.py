@@ -3515,7 +3515,7 @@ class Supervisor:
                 prompt=prompt,
                 system_prompt=system_prompt,
                 temperature=0.0,
-                max_tokens=256,
+                max_tokens=512,
                 response_format={"type": "json_object", "schema": self._INCREMENTAL_STEP_SCHEMA},
             )
             resp = planner.provider.reason(req)
@@ -3530,14 +3530,23 @@ class Supervisor:
                     ),
                     system_prompt=system_prompt,
                     temperature=0.0,
-                    max_tokens=256,
+                    max_tokens=512,
                     response_format={"type": "json_object", "schema": self._INCREMENTAL_STEP_SCHEMA},
                 )
                 repair_resp = planner.provider.reason(repair_req)
                 try:
                     action = self._parse_incremental_action(repair_resp.content, allowed_tools)
                 except Exception as repair_err:
-                    err_msg = f"Incremental planning failed: {repair_err}"
+                    if "length" in (
+                        getattr(resp, "finish_reason", ""),
+                        getattr(repair_resp, "finish_reason", ""),
+                    ):
+                        err_msg = (
+                            "Incremental planning failed: Output was cut off at the token "
+                            f"limit (done_reason=length). {repair_err}"
+                        )
+                    else:
+                        err_msg = f"Incremental planning failed: {repair_err}"
                     failed_task = self._store.transition_task_state(
                         task.task_id, TaskState.FAILED, error_summary=err_msg
                     )
