@@ -1439,11 +1439,7 @@ class Supervisor:
             failed_step = self._store.transition_step_state(
                 step.step_id,
                 StepState.FAILED,
-                result_summary=re.sub(
-                    r"^(?:[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\s*:\s*)+",
-                    "",
-                    str(tool_result.error_summary or "The step failed."),
-                ),
+                result_summary=f"{tool_result.error_type}: {tool_result.error_summary}",
             )
             return failed_step
 
