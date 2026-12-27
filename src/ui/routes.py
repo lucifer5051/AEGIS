@@ -1097,6 +1097,21 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     system_prompt = built
             except Exception:
                 logger.debug("System prompt build failed", exc_info=True)
+        try:
+            file_tools = sorted(
+                name for name in _tool_names()
+                if any(key in name.lower() for key in ("make_", "file", "document", "generate", "open_", "read_", "csv", "pdf", "docx"))
+            )[:30]
+            if file_tools:
+                system_prompt = (
+                    system_prompt
+                    + "\n\nCapabilities SAGE really has through registered tools: "
+                    + ", ".join(file_tools)
+                    + ". Never claim you cannot access files, make a Word/PDF/Excel/CSV/Markdown document, or open something a registered tool covers; "
+                    "if a tool covers the request, say you will do it instead of refusing."
+                )
+        except Exception:
+            logger.debug("Capability prompt build failed", exc_info=True)
         aliases = {"fast", "balanced", "reasoning", "coding", "local"}
 
         # The chat used to send only the new message: every turn was a cold
@@ -1239,6 +1254,10 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
         """
         if re.search(r"https?://", text):
             return text
+        from src.agent.document_request import parse_document_goal
+
+        if parse_document_goal(text) is not None:
+            return text
         named = _FILE_NAME.search(text)
         if not named or _EDITOR_WORDS.search(text):
             return text
@@ -1342,6 +1361,10 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
     def _resolve_action_goal(part: RequestPart, text: str, session_id: str, history: List[Any]) -> str:
         goal = (part.goal or part.text).strip()
         try:
+            from src.agent.document_request import parse_document_goal
+
+            if parse_document_goal(text) is not None:
+                return text
             if _is_followup(text, history):
                 resolved = _resolve_followup(text, session_id)
                 if resolved and resolved.strip() and resolved.strip() != text.strip():
@@ -1538,6 +1561,28 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             if not play.ok:
                 raise HTTPException(status_code=422, detail=play.error)
             text = play_instruction(play)
+        # "now give this in word doc": resolve "this" to the previous answer and
+        # route a deterministic make_<format> step (document_json built in code).
+        try:
+            from src.agent.document_request import goal_for, previous_answer, resolve_document_request
+
+            doc_request = resolve_document_request(text, previous_answer(_history_before(session_id, text)))
+        except Exception:
+            logger.debug("document request resolution failed", exc_info=True)
+            doc_request = None
+        doc_turn = False
+        if doc_request is not None:
+            if not doc_request.ok:
+                reply = doc_request.question
+                reg.record_message(session_id, role="agent", content=reply, model_name="sage")
+
+                async def _ask_document_stream():
+                    yield _sse("token", {"text": reply})
+                    yield _sse("done", {"session_id": session_id, "intent": "question", "ok": True, "text": reply})
+
+                return StreamingResponse(_ask_document_stream(), media_type="text/event-stream")
+            text = goal_for(doc_request)
+            doc_turn = True
         cancel = threading.Event()
         with _cancel_lock:
             _cancel_flags.setdefault(session_id, []).append(cancel)
@@ -1716,7 +1761,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                     approval_payload: Optional[Dict[str, Any]] = None
                     approvals: List[Dict[str, Any]] = []
                     task_ids: List[str] = []
-                    limited = actions[:4]
+                    limited = actions[:1] if doc_turn else actions[:4]
 
                     # A creation part with no file or send target is content for
                     # the chat, not a supervisor goal; the model writes it here.
@@ -1750,7 +1795,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         # A resolved play turn is already its final one-step goal:
                         # neither a follow-up anchor nor a re-planned part may
                         # rewrite the watch URL action.
-                        if play is not None:
+                        if play is not None or doc_turn:
                             goal = text
                         elif len(limited) == 1:
                             goal = _resolve_action_goal(part, text, session_id, history)

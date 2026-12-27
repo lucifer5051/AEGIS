@@ -217,10 +217,21 @@ def _is_browser_word(text: str) -> bool:
 def route_clear_command(goal_text: str) -> Optional[RoutedCommand]:
     """Route a clear open/choose-profile command; ``None`` sends it to the model."""
     original = _collapse(goal_text)
-    text = original.lower()
-    if not text:
+    if not original:
         return None
 
+    from src.agent.document_request import parse_document_goal
+
+    document = parse_document_goal(goal_text)
+    if document is not None and document.ok:
+        return RoutedCommand(
+            kind="run",
+            tool=document.tool,
+            arguments=dict(document.arguments),
+            reason=f"Create a {document.label} from the answered text",
+        )
+
+    text = original.lower()
     wants_profile = _asks_profile(text)
     browser_context = _is_browser_word(text)
 
