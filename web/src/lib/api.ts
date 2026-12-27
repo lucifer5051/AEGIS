@@ -209,6 +209,7 @@ export interface TaskRecord {
 export interface ActivityEvent {
   event_type: string;
   message?: string;
+  session_id?: string | null;
   component?: string;
   status?: string;
   task_id?: string | null;
@@ -506,6 +507,7 @@ export interface ActiveTaskStep {
 export interface ActiveTask {
   task_id: string;
   session_id?: string | null;
+  title?: string;
   state: string;
   step: string;
   started_at: string;
@@ -518,6 +520,7 @@ export interface TaskActivity {
   sessionId: string | null;
   state: "running" | "waiting" | "done" | "failed" | "cancelled";
   step: string;
+  title?: string;
   startedAt: number;
   updatedAt: number;
   outcome: string;

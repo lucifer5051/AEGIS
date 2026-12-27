@@ -1274,6 +1274,11 @@ kbd {
   display: block;
 }
 
+.composer textarea:focus-visible {
+  box-shadow: none;
+  border-radius: 0;
+}
+
 .composer textarea::placeholder {
   color: var(--faint);
 }
@@ -2205,14 +2210,20 @@ table.data tr:hover td {
   color: var(--ok);
 }
 
-.task-activity-failed,
-.task-activity-cancelled {
+.task-activity-failed {
   border-color: var(--danger);
 }
 
-.task-activity-failed .task-activity-icon,
-.task-activity-cancelled .task-activity-icon {
+.task-activity-cancelled {
+  border-color: var(--border-strong, var(--border));
+}
+
+.task-activity-failed .task-activity-icon {
   color: var(--danger);
+}
+
+.task-activity-cancelled .task-activity-icon {
+  color: var(--muted);
 }
 
 .task-activity-collapsed {
@@ -2229,9 +2240,12 @@ table.data tr:hover td {
   color: var(--ok);
 }
 
-.task-activity-collapsed.task-activity-failed,
-.task-activity-collapsed.task-activity-cancelled {
+.task-activity-collapsed.task-activity-failed {
   color: var(--danger);
+}
+
+.task-activity-collapsed.task-activity-cancelled {
+  color: var(--muted);
 }
 
 .task-activity-summary {

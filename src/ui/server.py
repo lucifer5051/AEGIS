@@ -810,6 +810,7 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                     {
                         "task_id": task.task_id,
                         "session_id": getattr(task, "session_id", None),
+                        "title": getattr(task, "text", "") or "",
                         "state": state,
                         "step": detail,
                         "started_at": getattr(task, "created_at", "") or "",

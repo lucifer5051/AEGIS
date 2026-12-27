@@ -191,6 +191,11 @@ def _summary_sentence(detail: Dict[str, Any]) -> str:
     synthesis = str(detail.get("synthesis") or "").strip()
     if not detail.get("ok"):
         reason = str(detail.get("error") or "").strip() or synthesis
+        reason = re.sub(
+            r"^(?:[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\s*:\s*)+",
+            "",
+            reason,
+        ).strip()
         if reason:
             return f"Task could not complete: {reason}"
         return (

@@ -146,3 +146,62 @@ describe("ChatView approvals", () => {
     );
     expect(screen.getAllByRole("button", { name: /stop/i }).length).toBeGreaterThan(0);
   });
+describe("ChatView activity cards and failure display", () => {
+  const baseTask = {
+    taskId: "t1",
+    sessionId: "s1" as string | null,
+    title: "Open notes.txt in notepad",
+    state: "failed" as const,
+    step: "Failed",
+    startedAt: Date.now() - 1000,
+    updatedAt: Date.now(),
+    outcome: "That file does not exist in the workspace folder.",
+    steps: [],
+  };
+
+  it("shows a failed card in its own chat with a descriptive title and one failure message", async () => {
+    seed({
+      activeSessionId: "s1",
+      messages: [
+        {
+          message_id: "m1",
+          role: "agent",
+          content: "Task could not complete: ToolExecutionError: file not found",
+          model_name: null,
+          timestamp: "2026-12-12T10:00:00",
+          tool_calls: [],
+        },
+      ],
+      taskActivity: { t1: baseTask },
+      errors: { s1: "Task could not complete: file not found" },
+    });
+    render(<ChatView />);
+
+    expect(await screen.findByText("Open notes.txt in notepad")).toBeInTheDocument();
+    expect(screen.queryByText(/Task could not complete/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ToolExecutionError/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does not show a task card without a session id in a new chat", async () => {
+    seed({
+      activeSessionId: null,
+      taskActivity: { t1: { ...baseTask, sessionId: null, state: "done", title: "Old task" } },
+    });
+    render(<ChatView />);
+
+    expect(screen.queryByText("Old task")).not.toBeInTheDocument();
+  });
+
+  it("renders a stopped task with neutral non-error styling", async () => {
+    seed({
+      taskActivity: { t1: { ...baseTask, state: "cancelled", outcome: "Stopped." } },
+    });
+    render(<ChatView />);
+
+    const card = await screen.findByLabelText("Task t1");
+    expect(card.className).toContain("task-activity-cancelled");
+    expect(card.className).not.toContain("task-activity-failed");
+    expect(screen.getByText("Open notes.txt in notepad")).toBeInTheDocument();
+  });
+});

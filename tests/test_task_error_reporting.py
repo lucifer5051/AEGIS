@@ -149,3 +149,15 @@ def test_broker_keeps_the_real_desktop_error(tmp_path):
     assert res.status == ToolResultStatus.ERROR
     assert "unknown error" not in (res.error_summary or "")
     assert "allowlisted but not installed" in (res.error_summary or "")
+
+
+def test_task_summary_strips_exception_class_names():
+    summary = format_task_summary(
+        {
+            "ok": False,
+            "task_id": "t1",
+            "error": "ToolExecutionError: DesktopSecurityError: Notepad is not the active window.",
+            "synthesis": "",
+        }
+    )
+    assert summary == "Task could not complete: Notepad is not the active window."

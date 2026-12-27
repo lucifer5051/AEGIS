@@ -429,13 +429,34 @@ def _starts_with_question(text: str) -> bool:
     return bool(first) and first[0] in _QUESTION_WORDS
 
 
+_REPORT_CLAUSE = re.compile(
+    r"^(?:and\s+)?(?:please\s+)?(?:tell|show|give|report|summari[sz]e|list|let\s+me\s+know|say|share)\b",
+    re.IGNORECASE,
+)
+_GOOGLE_READ_ACTION = re.compile(
+    r"^(?:please\s+)?(?:check|read|search|look\s+through|list|find|scan)\b.*"
+    r"\b(?:gmail|email|emails|inbox|mail|calendar|drive|docs|sheets|spreadsheet|documents?)\b",
+    re.IGNORECASE,
+)
+_DOCUMENT_FORMAT_TARGET = re.compile(
+    r"\b(?:in|as|into|to)\s+(?:a\s+|an\s+|the\s+)?(?:word(?:\s+(?:doc(?:ument)?|file))?|"
+    r"excel(?:\s+sheet)?|spreadsheet|pdf|powerpoint|pptx?|docx?|xlsx?)\b",
+    re.IGNORECASE,
+)
+_DOCUMENT_BACKREF = re.compile(
+    r"\b(?:this|that|it|these|those|above|previous|the\s+answer|the\s+text|the\s+reply)\b",
+    re.IGNORECASE,
+)
+
+
 def segment_request(text: str) -> Tuple[str, ...]:
     """Split a turn into semantic parts without losing any words.
 
     Sentences always separate. A conjunction only separates when the next
     clause begins with its own action or question, so noun phrases joined by
-    "and" stay together. Every non-empty fragment is kept; fragments with no
-    verb are folded back into the preceding part.
+    "and" stay together. A reporting clause ("...and tell me what it says")
+    stays with the action it reports on. Every non-empty fragment is kept;
+    fragments with no verb are folded back into the preceding part.
     """
     normalized = _normalize(text)
     if not normalized:
@@ -449,7 +470,16 @@ def segment_request(text: str) -> Tuple[str, ...]:
 
     parts: List[str] = []
     for frag in raw:
-        if parts and not (_starts_with_action(frag) or _starts_with_question(frag) or frag.endswith("?")):
+        continues_action = bool(
+            parts
+            and _REPORT_CLAUSE.match(frag)
+            and _GOOGLE_READ_ACTION.match(parts[-1])
+            and not frag.endswith("?")
+        )
+        if parts and (
+            continues_action
+            or not (_starts_with_action(frag) or _starts_with_question(frag) or frag.endswith("?"))
+        ):
             parts[-1] = f"{parts[-1]}, {frag}".strip(" ,")
         else:
             parts.append(frag)
@@ -534,6 +564,17 @@ def classify_part(text: str, has_history: bool = False, has_attachments: bool = 
     create = bool(_CUE_CREATE.search(lowered)) and (
         first_verb in creation_openers or first_verb not in _ACTION_VERBS
     )
+    # "now give this in word doc" / "open it in word" makes a document, not chat or app control.
+    # "Save it as a PDF" stays a file operation.
+    if (
+        _DOCUMENT_FORMAT_TARGET.search(lowered)
+        and _DOCUMENT_BACKREF.search(lowered)
+        and not re.search(r"\b(save|export)\b", lowered)
+    ):
+        create = True
+        app = False
+        if pronoun_category is not None:
+            pronoun_category = PartCategory.CREATE
     lookup = bool(_CUE_LOOKUP.search(lowered)) or bool(_FRESHNESS.search(lowered) and not question)
 
     # "What's on my screen?" asks about a surface only a tool can see.

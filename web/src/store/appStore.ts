@@ -124,6 +124,19 @@ let streamRunId = 0;
 
 type TaskPatch = Partial<Omit<TaskActivity, "steps">> & { stepEntry?: { index: number; tool: string; state: string } };
 
+const GENERIC_OUTCOME = /^(?:finished|stopped|failed)\.?$/i;
+
+/** Strip exception class prefixes (ToolExecutionError: ...) from user-facing failure text. */
+function plainError(text: string): string {
+  let out = text.trim();
+  for (let i = 0; i < 3; i += 1) {
+    const next = out.replace(/^[A-Za-z_][\w.]*(?:Error|Exception)\s*:\s*/i, "");
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
 function mergeTask(tasks: Record<string, TaskActivity>, taskId: string, patch: TaskPatch): Record<string, TaskActivity> {
   const now = Date.now();
   const prev = tasks[taskId];
@@ -131,6 +144,7 @@ function mergeTask(tasks: Record<string, TaskActivity>, taskId: string, patch: T
     prev ?? {
       taskId,
       sessionId: null,
+      title: "",
       state: "running",
       step: "Starting",
       startedAt: now,
@@ -146,7 +160,7 @@ function mergeTask(tasks: Record<string, TaskActivity>, taskId: string, patch: T
   return { ...tasks, [taskId]: { ...base, ...rest, steps, updatedAt: now } };
 }
 
-function nextActivityTasks(tasks: Record<string, TaskActivity>, event: ActivityEvent): Record<string, TaskActivity> | null {
+export function nextActivityTasks(tasks: Record<string, TaskActivity>, event: ActivityEvent): Record<string, TaskActivity> | null {
   const taskId = typeof event.task_id === "string" && event.task_id ? event.task_id : null;
   if (!taskId) return null;
   const meta = (event.metadata ?? {}) as Record<string, unknown>;
@@ -154,47 +168,62 @@ function nextActivityTasks(tasks: Record<string, TaskActivity>, event: ActivityE
   const tool = typeof meta.tool === "string" ? meta.tool : "";
   const stepEntry = index ? { index, tool, state: "" } : undefined;
   const setStep = (state: string) => (stepEntry ? { ...stepEntry, state } : undefined);
+  const payloadTask = ((event.payload as { task?: Record<string, unknown> } | undefined)?.task ?? {}) as Record<string, unknown>;
+  const eventSession =
+    typeof payloadTask.session_id === "string" && payloadTask.session_id
+      ? payloadTask.session_id
+      : typeof event.session_id === "string" && event.session_id
+        ? event.session_id
+        : null;
+  const eventTitle = typeof payloadTask.text === "string" ? payloadTask.text.trim().slice(0, 120) : "";
+  const context: TaskPatch = {
+    ...(eventSession ? { sessionId: eventSession } : {}),
+    ...(eventTitle ? { title: eventTitle } : {}),
+  };
+  const merge = (patch: TaskPatch) => mergeTask(tasks, taskId, { ...context, ...patch });
   switch (event.event_type) {
     case "task.started":
-      return mergeTask(tasks, taskId, { state: "running", step: "Starting", outcome: "", collapsed: false });
+      return merge({ state: "running", step: "Starting", outcome: "", collapsed: false });
     case "approval.granted":
       if (tasks[taskId]?.state !== "running") {
-        return mergeTask(tasks, taskId, { state: "running", step: "Continuing" });
+        return merge({ state: "running", step: "Continuing" });
       }
       return null;
     case "step.started":
-      return mergeTask(tasks, taskId, { state: "running", step: event.message || "Working", stepEntry: setStep("RUNNING") });
+      return merge({ state: "running", step: event.message || "Working", stepEntry: setStep("RUNNING") });
     case "step.completed":
-      return mergeTask(tasks, taskId, {
+      return merge({
         state: "running",
         step: event.message || tasks[taskId]?.step || "Step finished",
         stepEntry: setStep("COMPLETED"),
       });
     case "step.failed":
-      return mergeTask(tasks, taskId, { state: "failed", step: event.message || "Step failed", stepEntry: setStep("FAILED") });
+      return merge({ state: "failed", step: plainError(event.message || "Step failed"), stepEntry: setStep("FAILED") });
     case "task.updated":
       if (event.status === "AWAITING_APPROVAL") {
-        return mergeTask(tasks, taskId, { state: "waiting", step: "Waiting for your approval" });
+        return merge({ state: "waiting", step: "Waiting for your approval" });
       }
       return null;
     case "approval.requested":
-      return mergeTask(tasks, taskId, { state: "waiting", step: "Waiting for your approval" });
-    case "task.completed":
-      return mergeTask(tasks, taskId, {
+      return merge({ state: "waiting", step: "Waiting for your approval" });
+    case "task.completed": {
+      const message = event.message && !GENERIC_OUTCOME.test(event.message.trim()) ? event.message : "";
+      return merge({
         state: "done",
         step: "Finished",
-        outcome: event.message || "Finished.",
+        outcome: message || tasks[taskId]?.outcome || "",
         collapsed: false,
       });
+    }
     case "task.failed":
-      return mergeTask(tasks, taskId, {
+      return merge({
         state: "failed",
         step: "Failed",
-        outcome: event.message || "The task failed.",
+        outcome: plainError(event.message || "The task failed."),
         collapsed: false,
       });
     case "task.cancelled":
-      return mergeTask(tasks, taskId, { state: "cancelled", step: "Stopped", outcome: "Stopped." });
+      return merge({ state: "cancelled", step: "Stopped", outcome: "Stopped." });
     default:
       return null;
   }

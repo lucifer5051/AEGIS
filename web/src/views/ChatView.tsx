@@ -31,6 +31,16 @@ const CATEGORY_LABEL: Record<string, string> = {
 function BriefBlock({ brief, failed }: { brief: Brief; failed?: boolean }) {
   const parts = brief.parts ?? [];
   if (!parts.length) return null;
+  const addsInfo =
+    parts.length > 1 ||
+    Boolean(brief.assumptions?.length) ||
+    parts.some(
+      (part) =>
+        (part.category !== "question" && part.category !== "chat") ||
+        part.risk === "approval" ||
+        part.available === false,
+    );
+  if (!addsInfo) return null;
   return (
     <div className="brief" aria-label="What SAGE understood">
       <span className="brief-title">Understood</span>
@@ -228,7 +238,7 @@ function TaskActivityStack() {
   const streaming = useApp((s) => s.streaming);
   const streamTask = useApp((s) => s.streamTask);
   const cards = Object.values(taskActivity)
-    .filter((t) => !t.sessionId || t.sessionId === sessionId)
+    .filter((t) => t.sessionId !== null && t.sessionId === sessionId)
     .filter((t) => !(streaming && streamTask?.id === t.taskId && t.state !== "done" && t.state !== "failed"))
     .sort((a, b) => a.startedAt - b.startedAt)
     .slice(-3);
@@ -305,6 +315,10 @@ export function ChatView() {
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
   const openSession = useApp((s) => s.openSession);
+  const taskActivity = useApp((s) => s.taskActivity);
+  const failedCardVisible = Object.values(taskActivity).some(
+    (t) => t.sessionId !== null && t.sessionId === sessionId && (t.state === "failed" || t.state === "cancelled"),
+  );
 
   const models = useResource(() => api.models(), []);
   const scroller = useRef<HTMLDivElement>(null);
@@ -429,6 +443,16 @@ export function ChatView() {
           <div className="thread">
             {messages.map((message) => {
               const isUser = message.role === "user";
+              // One message per failure: the failed task card carries it.
+              if (
+                !isUser &&
+                failedCardVisible &&
+                /^(task could not complete|task failed|that did not finish|planning failed|couldn't finish)\b/i.test(
+                  message.content.trim(),
+                )
+              ) {
+                return null;
+              }
               return (
                 <article className={`msg ${isUser ? "msg-user" : "msg-agent"}`} key={message.localId}>
                   <div className="msg-meta">
@@ -490,7 +514,7 @@ export function ChatView() {
               </article>
             ))}
 
-            {draftError ? (
+            {!failedCardVisible && draftError ? (
               <div className="approval" role="alert">
                 <h3 style={{ color: "var(--danger)" }}>
                   <AlertTriangle size={15} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />

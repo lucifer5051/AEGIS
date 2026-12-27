@@ -30,7 +30,7 @@ vi.mock("../lib/api", () => {
   };
 });
 
-import { useApp } from "./appStore";
+import { nextActivityTasks, useApp } from "./appStore";
 
 function history(...contents: string[]) {
   return contents.map((content, index) => ({
@@ -138,5 +138,38 @@ describe("appStore conversation isolation", () => {
     expect(useApp.getState().errors.a).toBe("Tool failed: boom");
     await useApp.getState().openSession("b");
     expect(useApp.getState().errors.b).toBeUndefined();
+  });
+});
+
+describe("nextActivityTasks session and title", () => {
+  it("stores session id and title from task events and keeps a descriptive outcome", () => {
+    const started = nextActivityTasks({}, {
+      event_type: "task.started",
+      task_id: "t9",
+      payload: { task: { session_id: "sess-9", text: "Check gmail for new mail", state: "RUNNING" } },
+    } as never);
+    expect(started?.t9.sessionId).toBe("sess-9");
+    expect(started?.t9.title).toBe("Check gmail for new mail");
+
+    const completed = nextActivityTasks(started!, {
+      event_type: "task.completed",
+      task_id: "t9",
+      message: "Finished.",
+      payload: { task: { session_id: "sess-9", text: "Check gmail for new mail" } },
+    } as never);
+    expect(completed?.t9.sessionId).toBe("sess-9");
+    expect(completed?.t9.title).toBe("Check gmail for new mail");
+    expect(completed?.t9.outcome).toBe("");
+  });
+
+  it("strips class-name prefixes from failure messages", () => {
+    const next = nextActivityTasks({}, {
+      event_type: "task.failed",
+      task_id: "t9",
+      message: "ToolExecutionError: DesktopSecurityError: Notepad is not the active window.",
+      payload: { task: { session_id: "sess-9", text: "New document" } },
+    } as never);
+    expect(next?.t9.outcome).toBe("Notepad is not the active window.");
+    expect(next?.t9.sessionId).toBe("sess-9");
   });
 });

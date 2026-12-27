@@ -16,7 +16,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.agent.request_brief import PartCategory, build_brief, compose_reply, unsupported_message
+from src.agent.request_brief import (
+    PartCategory,
+    build_brief,
+    classify_part,
+    compose_reply,
+    segment_request,
+    unsupported_message,
+)
 
 DATA = Path(__file__).parent / "data"
 
@@ -331,3 +338,20 @@ def test_genuine_followups_still_resolve():
             text,
             brief.parts,
         )
+
+
+def test_word_and_excel_followups_are_create_not_app_or_question():
+    for text in (
+        "now give this in word doc",
+        "now it in word",
+        "open it in word",
+        "put it in excel",
+    ):
+        part = classify_part(text)
+        assert part.category == PartCategory.CREATE, (text, part.category)
+
+
+def test_gmail_read_and_report_stays_one_request():
+    assert segment_request("check gmail and tell me new mails") == (
+        "check gmail, tell me new mails",
+    )

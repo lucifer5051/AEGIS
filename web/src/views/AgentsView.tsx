@@ -2,6 +2,14 @@ import { useResource } from "../lib/useResource";
 import { api } from "../lib/api";
 import { Card, Chip, ErrorState, Loading, ViewHead } from "../components/ui";
 
+const MODEL_ALIAS_LABEL: Record<string, string> = {
+  balanced: "Standard model (balanced speed and depth)",
+  fast: "Fast model",
+  reasoning: "Deep reasoning model",
+  coding: "Coding model",
+  local: "Local model",
+};
+
 export function AgentsView() {
   const agents = useResource(() => api.agents(), []);
 
@@ -25,7 +33,9 @@ export function AgentsView() {
               </div>
               <p>{agent.description || agent.persona || "No description recorded for this agent."}</p>
               <div className="card-foot">
-                <Chip>{agent.model_alias || "default model"}</Chip>
+                <Chip title="Model profile this agent uses">
+                  {MODEL_ALIAS_LABEL[agent.model_alias ?? ""] ?? agent.model_alias ?? "Default model"}
+                </Chip>
                 <Chip>{(agent.skills || []).length} skills</Chip>
                 <Chip>{(agent.tool_permissions || []).length} permissions</Chip>
               </div>

@@ -9,6 +9,8 @@ function formatElapsed(seconds: number): string {
   return `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
+const GENERIC_OUTCOME = /^(?:finished|stopped|failed)\.?$/i;
+
 export function TaskActivityCard({ task }: { task: TaskActivity }) {
   const stopTask = useApp((s) => s.stopTask);
   const live = task.state === "running" || task.state === "waiting";
@@ -34,9 +36,20 @@ export function TaskActivityCard({ task }: { task: TaskActivity }) {
 
   const elapsed = formatElapsed(((live ? now : task.updatedAt) - task.startedAt) / 1000);
   const finishedSteps = task.steps.filter((s) => s.state === "COMPLETED");
+  const title = task.title?.trim() || "";
+  const outcome = task.outcome && !GENERIC_OUTCOME.test(task.outcome.trim()) ? task.outcome.trim() : "";
+  const failureText = task.state === "failed" ? outcome || task.step : "";
   const statusText = live
     ? `${task.state === "waiting" ? "Waiting for approval: " : ""}${task.step}`
-    : task.outcome || task.step;
+    : title || outcome || task.step;
+  const stateIcon = (size: number) =>
+    task.state === "done" ? (
+      <Check size={size} aria-hidden="true" />
+    ) : task.state === "cancelled" ? (
+      <Square size={size} aria-hidden="true" />
+    ) : (
+      <X size={size} aria-hidden="true" />
+    );
 
   const onStop = async () => {
     if (stopping) return;
@@ -50,13 +63,9 @@ export function TaskActivityCard({ task }: { task: TaskActivity }) {
         type="button"
         className={`task-activity task-activity-collapsed task-activity-${task.state}`}
         onClick={() => setCollapsed(false)}
-        aria-label={`Show details for finished task: ${statusText}`}
+        aria-label={`Show details: ${statusText}`}
       >
-        {task.state === "done" ? (
-          <Check size={15} aria-hidden="true" />
-        ) : (
-          <X size={15} aria-hidden="true" />
-        )}
+        {stateIcon(15)}
         <span className="task-activity-summary">{statusText}</span>
         <span className="task-activity-elapsed" aria-hidden="true">{elapsed}</span>
         <ChevronDown size={14} aria-hidden="true" />
@@ -72,13 +81,7 @@ export function TaskActivityCard({ task }: { task: TaskActivity }) {
     >
       <div className="task-activity-head">
         <span className="task-activity-icon" aria-hidden="true">
-          {live ? (
-            <span className="task-activity-pulse" />
-          ) : task.state === "done" ? (
-            <Check size={16} />
-          ) : (
-            <X size={16} />
-          )}
+          {live ? <span className="task-activity-pulse" /> : stateIcon(16)}
         </span>
         <div className="task-activity-body">
           <p className="task-activity-step">{statusText}</p>
@@ -130,7 +133,7 @@ export function TaskActivityCard({ task }: { task: TaskActivity }) {
             ? `${finishedSteps.length} step${finishedSteps.length === 1 ? "" : "s"} finished`
             : task.state === "cancelled"
               ? "Stopped before finishing."
-              : "Did not finish."}
+              : failureText || "Did not finish."}
         </p>
       )}
     </section>
