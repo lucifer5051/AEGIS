@@ -66,7 +66,7 @@ describe("ConnectionsView", () => {
     render(<ConnectionsView />);
 
     const input = await screen.findByLabelText("Owner WhatsApp number");
-    expect(screen.getByText(/not set/i)).toBeInTheDocument();
+    expect(screen.getByText(/Saved masked: not set/i)).toBeInTheDocument();
 
     const { fireEvent, waitFor } = await import("@testing-library/react");
     fireEvent.change(input, { target: { value: "919876543210" } });

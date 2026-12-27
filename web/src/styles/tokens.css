@@ -48,7 +48,7 @@
   --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "SF Mono", ui-monospace, monospace;
 
-  --fs-2xs: 0.6875rem; /* 11 */
+  --fs-2xs: 0.75rem; /* 12 */
   --fs-xs: 0.75rem; /* 12 */
   --fs-sm: 0.8125rem; /* 13 */
   --fs-base: 0.9375rem; /* 15 */
@@ -113,7 +113,7 @@
   --text: #23211d;
   --text-strong: #12100d;
   --muted: #5d5a53;
-  --faint: #6d6a62;
+  --faint: #5f5c55;
   --inverse: #fffdf9;
 
   --border: #ded9cf;

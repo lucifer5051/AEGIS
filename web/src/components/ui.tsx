@@ -31,11 +31,11 @@ export function ViewHead({
   children?: ReactNode;
 }) {
   return (
-    <header className="view-head">
+    <div className="view-head">
       <span className="view-eyebrow">{eyebrow}</span>
       <h2>{title}</h2>
       {children ? <p>{children}</p> : null}
-    </header>
+    </div>
   );
 }
 

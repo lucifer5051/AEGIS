@@ -610,9 +610,16 @@ kbd {
   color: var(--text-strong);
 }
 
-.session-item span {
+.session-item span:not(.session-meta) {
   overflow: hidden;
-  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.session-item .session-meta {
   white-space: nowrap;
 }
 
@@ -650,8 +657,7 @@ kbd {
   gap: var(--s-3);
   padding: 0 var(--s-4);
   border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--bg);
 }
 
 .topbar-title {
@@ -672,7 +678,7 @@ kbd {
   font-size: var(--fs-2xs);
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .topbar-spacer {
