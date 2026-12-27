@@ -4784,3 +4784,30 @@ Transform SAGE into an intelligent, multi-agent desktop workstation with dynamic
 - Test: `test_owner_whatsapp_task_channel_submits_and_replies` checks a plain owner
   message becomes a `whatsapp` task in session `whatsapp:<owner>` and its answer is
   sent as an owner notice.
+
+
+## Assistant connectors and UI pass (branch feat/assistant-connectors)
+
+- Part 1 (Google Workspace, read only): connector logic lives in
+  `src/agent/google_workspace.py`; allowlist covers Gmail, Calendar, Drive, Docs and
+  Sheets read tools only (no send/delete/share/edit). State endpoint
+  `GET /api/connections/google_workspace` reports Not set up / Sign in needed /
+  Connected / Expired, with POST .../connect and .../disconnect; the Settings >
+  Connections view shows the card with Connect and Disconnect. Questions about Gmail,
+  Calendar, Drive, Docs or Sheets route to the read tools via `src/ui/routes.py`;
+  mail/document output stays tainted (existing taint rules) and is never sent to a
+  remote model fallback. The `google_workspace` entry is enabled in the user-level
+  `%USERPROFILE%\.aegis\mcp_servers.json`, which is outside the repository.
+- Part 2: concise follow-ups such as "now it in word" classify as document_request
+  and get a generated output path (`src/agent/request_brief.py`); planner and repair
+  calls use num_predict 512 and surface done_reason=length
+  (`src/models/ollama_adapter.py`); `windows.open_local_file` and
+  `windows.new_document` resolve bare workspace filenames, normalize app names and
+  refuse in plain words instead of raising DesktopSecurityError.
+- Part 3 (UI): activity cards are stored with session_id, shown only in their own
+  chat, and titled with what they did; one plain failure message (no exception class
+  names outside Details); cancelled state is neutral; single focus ring on the message
+  box; request-brief labels and the Understood box corrected; model profile names
+  spelled out. Audit fixes: light-theme contrast, opaque topbar, unique landmarks,
+  12px minimum label size, sidebar title wrapping. Trust files
+  (`src/trust/policy.py`, `src/trust/taint.py`) are unchanged since ac1ebb1.
