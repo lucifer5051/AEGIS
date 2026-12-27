@@ -117,6 +117,20 @@ def test_website_opens_in_neo_via_page_tool(goal: str, url: str):
     assert dict(routed.arguments) == {"path": url, "app": "browser"}
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/watch?v=pAgnJDJN4VA",
+        "https://example.com/Case/Path?ID=AbC&x=Y",
+        "https://en.wikipedia.org/wiki/Tokenization_(lexical_analysis)",
+    ],
+)
+def test_url_is_copied_with_its_original_case(url: str):
+    routed = route_clear_command(f"Open this page in browser: {url}")
+    assert routed is not None and routed.kind == "run"
+    assert routed.arguments["path"] == url
+
+
 def test_profile_question_is_asked_in_chat_and_never_reads_credentials():
     routed = route_clear_command("open youtube in broser and also choose which broser accout")
     assert routed.follow_up and "profile" in routed.follow_up.lower()

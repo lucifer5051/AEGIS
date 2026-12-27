@@ -60,6 +60,7 @@ class PlayRequest:
     query: str
     browser: str = "browser"
     explicit_browser: bool = False
+    site: str = "youtube"
 
 
 @dataclass(frozen=True)
@@ -94,15 +95,26 @@ def _is_browser_name(candidate: str) -> bool:
 def _split_browser(rest: str) -> tuple[str, str, bool]:
     """Pull a trailing "in <browser>" / "on <browser>" off the query."""
     text = re.sub(r"\s+", " ", rest).strip()
-    match = re.search(r"\s+(?:in|on|with|using)\s+(the\s+)?([a-z0-9 .]+)$", text, re.IGNORECASE)
-    if match:
-        candidate = re.sub(r"\s+", " ", match.group(2)).strip().strip(".,!?").lower()
+    matches = list(re.finditer(r"\s+(?:in|on|with|using)\s+", text, re.IGNORECASE))
+    for match in reversed(matches):
+        candidate = re.sub(r"\s+", " ", text[match.end() :]).strip().strip(".,!?").lower()
         candidate = re.sub(r"^the\s+", "", candidate)
+        if not re.fullmatch(r"[a-z0-9 .]+", candidate):
+            continue
         if candidate in _BROWSER_WORDS or _is_browser_name(candidate):
             query = text[: match.start()].strip(" ,")
             if query:
                 return query, _BROWSER_WORDS.get(candidate, candidate), True
     return text, "browser", False
+
+
+_SITE_PHRASE_RE = re.compile(r"(?:^|\s)(?:in|on|from)\s+youtube(?=\s|$)", re.IGNORECASE)
+
+
+def _strip_site_phrase(query: str) -> str:
+    """Drop a "in youtube" / "on youtube" phrase from the search query."""
+    stripped = _SITE_PHRASE_RE.sub(" ", query)
+    return re.sub(r"\s+", " ", stripped).strip(" ,")
 
 
 def parse_play_request(text: str) -> Optional[PlayRequest]:
@@ -123,10 +135,10 @@ def parse_play_request(text: str) -> Optional[PlayRequest]:
     if lowered.startswith(("how ", "why ", "what ", "which ", "where ")):
         return None
     query, browser, explicit = _split_browser(rest)
-    query = query.strip(" \"'")
+    query = _strip_site_phrase(query).strip(" \"'")
     if not query:
         return None
-    return PlayRequest(original=text, query=query, browser=browser, explicit_browser=explicit)
+    return PlayRequest(original=text, query=query, browser=browser, explicit_browser=explicit, site="youtube")
 
 
 def _ytdlp_json(query: str, timeout: int = SEARCH_TIMEOUT_SECONDS) -> dict:

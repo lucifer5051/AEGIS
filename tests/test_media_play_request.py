@@ -70,6 +70,25 @@ def test_browser_is_taken_from_the_end_of_the_request():
     assert request.explicit_browser is True
 
 
+def test_youtube_phrase_is_stripped_and_targets_youtube():
+    request = media.parse_play_request("play black in black in youtube by acdc")
+
+    assert request is not None
+    assert request.query == "black in black by acdc"
+    assert request.site == "youtube"
+    assert request.browser == "browser"
+
+
+def test_browser_and_youtube_phrase_are_both_taken_out_of_the_query():
+    request = media.parse_play_request("play lofi beats on youtube in firefox")
+
+    assert request is not None
+    assert request.query == "lofi beats"
+    assert request.site == "youtube"
+    assert request.browser == "firefox"
+    assert request.explicit_browser is True
+
+
 def test_default_browser_when_none_is_named():
     request = media.parse_play_request("play despacito")
 
@@ -261,6 +280,32 @@ def test_play_turn_reaches_the_supervisor_as_one_open_url_action(sage, monkeypat
     goal = supervisor.goals[0]
     assert goal == "Open this page in firefox: https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     assert "snapshot" not in goal.lower()
+
+
+def test_play_turn_keeps_the_video_id_case_all_the_way_to_the_routed_action(sage, monkeypatch):
+    app, client = sage
+    supervisor = _Supervisor()
+    app._supervisor = supervisor
+    url = "https://www.youtube.com/watch?v=pAgnJDJN4VA"
+
+    def fake_resolve(text, runner=None):
+        return media.PlayResult(
+            request=media.PlayRequest(original=text, query="black in black by acdc", browser="browser", site="youtube"),
+            url=url,
+            title="AC/DC - Back In Black",
+        )
+
+    monkeypatch.setattr(routes, "resolve_play_request", fake_resolve)
+
+    events = _read_sse(client, {"text": "play black in black in youtube by acdc", "agent_id": "friday"})
+    done = next(payload for kind, payload in events if kind == "done")
+
+    assert done.get("question") is not True
+    assert supervisor.goals[0] == f"Open this page in browser: {url}"
+    from src.agent.command_router import route_clear_command
+    routed = route_clear_command(supervisor.goals[0])
+    assert routed is not None
+    assert routed.arguments["path"] == url
 
 
 def test_play_failure_is_a_clear_message_and_runs_nothing(sage, monkeypatch):

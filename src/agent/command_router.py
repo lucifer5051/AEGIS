@@ -107,9 +107,14 @@ class RoutedCommand:
     reason: str = ""
 
 
-def _normalize(text: str) -> str:
-    cleaned = re.sub(r"\s+", " ", (text or "").strip().lower())
+def _collapse(text: str) -> str:
+    """Trim and collapse whitespace while keeping the user's original case."""
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
     return cleaned.strip(" .,!?;:\"'")
+
+
+def _normalize(text: str) -> str:
+    return _collapse(text).lower()
 
 
 def _fuzzy_token(word: str, token: str) -> bool:
@@ -139,28 +144,38 @@ def _split_command(text: str) -> Tuple[Optional[str], str]:
         if stripped == body:
             break
         body = stripped
+    lowered = body.lower()
     for verb in _OPEN_VERBS_TRAILING:
         suffix = " " + verb
-        if body.endswith(suffix):
+        if lowered.endswith(suffix):
             return verb, body[: -len(suffix)].strip()
     for verb in _OPEN_VERBS_LEADING:
-        if body == verb:
+        if lowered == verb:
             return verb, ""
-        if body.startswith(verb + " "):
+        if lowered.startswith(verb + " "):
             return verb, body[len(verb) :].strip()
     return None, ""
+
+
+def _strip_url_tail(url: str) -> str:
+    """Drop sentence punctuation without touching case or balanced parentheses."""
+    while url and url[-1] in ".,;:!?'\"":
+        url = url[:-1]
+    while url.endswith(")") and url.count(")") > url.count("("):
+        url = url[:-1]
+    return url
 
 
 def _find_url(text: str) -> Optional[str]:
     match = _URL_RE.search(text)
     if match:
-        return match.group(0).rstrip(".,;:!?)")
+        return _strip_url_tail(match.group(0))
     match = _WWW_RE.search(text)
     if match:
-        return "https://" + match.group(1).rstrip(".,;:!?)")
+        return "https://" + _strip_url_tail(match.group(1))
     match = _DOMAIN_RE.search(text)
     if match:
-        return "https://" + match.group(1).rstrip(".,;:!?)")
+        return "https://" + _strip_url_tail(match.group(1))
     return None
 
 
@@ -201,15 +216,16 @@ def _is_browser_word(text: str) -> bool:
 
 def route_clear_command(goal_text: str) -> Optional[RoutedCommand]:
     """Route a clear open/choose-profile command; ``None`` sends it to the model."""
-    text = _normalize(goal_text)
+    original = _collapse(goal_text)
+    text = original.lower()
     if not text:
         return None
 
     wants_profile = _asks_profile(text)
     browser_context = _is_browser_word(text)
 
-    # A profile/account question with no open command at all: ask in chat.
-    verb, subject = _split_command(text)
+    verb, subject = _split_command(original)
+    subject_lower = (subject or text).lower()
     if verb is None:
         if wants_profile and browser_context:
             return RoutedCommand(
@@ -222,9 +238,9 @@ def route_clear_command(goal_text: str) -> Optional[RoutedCommand]:
     follow_up = PROFILE_QUESTION if wants_profile else None
 
     # A URL / website name is always a website, never an application.
-    url = _find_url(text)
+    url = _find_url(original)
     if url is None:
-        site = _find_site(subject or text)
+        site = _find_site(subject_lower)
         if site is not None:
             url = site[1]
     if url is not None:
@@ -237,7 +253,7 @@ def route_clear_command(goal_text: str) -> Optional[RoutedCommand]:
         )
 
     # Installed app named in the subject ("open notepad", "notepad kholo").
-    app = _find_app(subject or text)
+    app = _find_app(subject_lower)
     if app is not None:
         return RoutedCommand(
             kind="run",
