@@ -15,6 +15,7 @@ function taskStatusLabel(task: TaskInfo | null, phase: string, elapsed: number):
 import { Markdown } from "../components/Markdown";
 import { Composer } from "../components/Composer";
 import { ErrorState } from "../components/ui";
+import { TaskActivityCard } from "../components/TaskActivityCard";
 
 const CATEGORY_LABEL: Record<string, string> = {
   chat: "Chat",
@@ -166,6 +167,7 @@ function usePendingApprovals(): Approval[] {
   const approvals = useApp((s) => s.approvals);
   const messages = useApp((s) => s.messages);
   const sessionId = useApp((s) => s.activeSessionId);
+  const taskActivity = useApp((s) => s.taskActivity);
   // Mid-turn the approvals arrive on the stream; after a reload the pending
   // approvals of this chat come from the list. A turn can queue several, so
   // every pending request gets its own card.
@@ -174,7 +176,10 @@ function usePendingApprovals(): Approval[] {
     (a) => (sessionId && a.session_id === sessionId) || (taskId && a.task_id === taskId),
   );
   const seen = new Set(liveApprovals.map((a) => a.request_id));
-  return [...liveApprovals, ...fromList.filter((a) => !seen.has(a.request_id))];
+  return [...liveApprovals, ...fromList.filter((a) => !seen.has(a.request_id))].filter(
+    // Once approved, the task's live activity card replaces its approval card.
+    (a) => !(a.task_id && taskActivity[a.task_id] && taskActivity[a.task_id].state !== "waiting"),
+  );
 }
 
 function ApprovalPin({ approvals }: { approvals: Approval[] }) {
@@ -213,6 +218,26 @@ function ApprovalPin({ approvals }: { approvals: Approval[] }) {
           <X size={13} aria-hidden="true" /> Reject
         </button>
       </span>
+    </div>
+  );
+}
+
+function TaskActivityStack() {
+  const taskActivity = useApp((s) => s.taskActivity);
+  const sessionId = useApp((s) => s.activeSessionId);
+  const streaming = useApp((s) => s.streaming);
+  const streamTask = useApp((s) => s.streamTask);
+  const cards = Object.values(taskActivity)
+    .filter((t) => !t.sessionId || t.sessionId === sessionId)
+    .filter((t) => !(streaming && streamTask?.id === t.taskId && t.state !== "done" && t.state !== "failed"))
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .slice(-3);
+  if (!cards.length) return null;
+  return (
+    <div className="task-activity-stack">
+      {cards.map((task) => (
+        <TaskActivityCard key={task.taskId} task={task} />
+      ))}
     </div>
   );
 }
@@ -365,11 +390,13 @@ export function ChatView() {
             <div className="skeleton skeleton-row" style={{ height: 18 }} />
             <div className="skeleton skeleton-row" />
             <div className="skeleton skeleton-row" />
+            <TaskActivityStack />
             <PendingApproval />
           </div>
         ) : threadError ? (
           <div className="thread">
             <ErrorState message={threadError} onRetry={() => (sessionId ? void openSession(sessionId) : undefined)} />
+            <TaskActivityStack />
             <PendingApproval />
           </div>
         ) : showWelcome ? (
@@ -395,6 +422,7 @@ export function ChatView() {
                 </button>
               ))}
             </div>
+            <TaskActivityStack />
             <PendingApproval />
           </div>
         ) : (
@@ -489,6 +517,7 @@ export function ChatView() {
               </div>
             ) : null}
 
+            <TaskActivityStack />
             <PendingApproval />
 
             {messages.some((message) => message.model_name === "supervisor") ? (

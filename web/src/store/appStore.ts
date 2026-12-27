@@ -4,8 +4,10 @@ import {
   ApiError,
   streamChat,
   subscribeEvents,
+  type ActiveTask,
   type ActivityEvent,
   type Approval,
+  type TaskActivity,
   type Brief,
   type ChatMessage,
   type SessionSummary,
@@ -67,6 +69,8 @@ interface AppState {
   /** Per-session turn errors, so a failure stays in the conversation that caused it. */
   errors: Record<string, string>;
   activity: ActivityEvent[];
+  /** One live activity card per task, keyed by task id; survives a reload from stored state. */
+  taskActivity: Record<string, TaskActivity>;
   approvals: Approval[];
   /** Approvals raised by the current turn, shown inline in the chat — one card each. */
   liveApprovals: Approval[];
@@ -94,6 +98,7 @@ interface AppState {
   newSession: () => void;
   send: (text: string, model?: string | null, mode?: "chat" | "task") => Promise<void>;
   stop: () => Promise<void>;
+  stopTask: (taskId: string) => Promise<void>;
   decideApproval: (requestId: string, decision: "approve" | "reject", reason?: string) => Promise<string | null>;
   decideApprovals: (requestIds: string[], decision: "approve" | "reject") => Promise<string | null>;
   dismissDraftError: () => void;
@@ -116,6 +121,100 @@ let unsubscribeEvents: (() => void) | null = null;
 let abortController: AbortController | null = null;
 /** Identifies the current turn so late callbacks from a stopped or replaced one are ignored. */
 let streamRunId = 0;
+
+type TaskPatch = Partial<Omit<TaskActivity, "steps">> & { stepEntry?: { index: number; tool: string; state: string } };
+
+function mergeTask(tasks: Record<string, TaskActivity>, taskId: string, patch: TaskPatch): Record<string, TaskActivity> {
+  const now = Date.now();
+  const prev = tasks[taskId];
+  const base: TaskActivity =
+    prev ?? {
+      taskId,
+      sessionId: null,
+      state: "running",
+      step: "Starting",
+      startedAt: now,
+      updatedAt: now,
+      outcome: "",
+      steps: [],
+    };
+  const { stepEntry, ...rest } = patch;
+  let steps = base.steps;
+  if (stepEntry) {
+    steps = [...steps.filter((s) => s.index !== stepEntry.index), stepEntry].sort((a, b) => a.index - b.index);
+  }
+  return { ...tasks, [taskId]: { ...base, ...rest, steps, updatedAt: now } };
+}
+
+function nextActivityTasks(tasks: Record<string, TaskActivity>, event: ActivityEvent): Record<string, TaskActivity> | null {
+  const taskId = typeof event.task_id === "string" && event.task_id ? event.task_id : null;
+  if (!taskId) return null;
+  const meta = (event.metadata ?? {}) as Record<string, unknown>;
+  const index = typeof meta.step_index === "number" ? meta.step_index : 0;
+  const tool = typeof meta.tool === "string" ? meta.tool : "";
+  const stepEntry = index ? { index, tool, state: "" } : undefined;
+  const setStep = (state: string) => (stepEntry ? { ...stepEntry, state } : undefined);
+  switch (event.event_type) {
+    case "task.started":
+      return mergeTask(tasks, taskId, { state: "running", step: "Starting", outcome: "", collapsed: false });
+    case "approval.granted":
+      if (tasks[taskId]?.state !== "running") {
+        return mergeTask(tasks, taskId, { state: "running", step: "Continuing" });
+      }
+      return null;
+    case "step.started":
+      return mergeTask(tasks, taskId, { state: "running", step: event.message || "Working", stepEntry: setStep("RUNNING") });
+    case "step.completed":
+      return mergeTask(tasks, taskId, {
+        state: "running",
+        step: event.message || tasks[taskId]?.step || "Step finished",
+        stepEntry: setStep("COMPLETED"),
+      });
+    case "step.failed":
+      return mergeTask(tasks, taskId, { state: "failed", step: event.message || "Step failed", stepEntry: setStep("FAILED") });
+    case "task.updated":
+      if (event.status === "AWAITING_APPROVAL") {
+        return mergeTask(tasks, taskId, { state: "waiting", step: "Waiting for your approval" });
+      }
+      return null;
+    case "approval.requested":
+      return mergeTask(tasks, taskId, { state: "waiting", step: "Waiting for your approval" });
+    case "task.completed":
+      return mergeTask(tasks, taskId, {
+        state: "done",
+        step: "Finished",
+        outcome: event.message || "Finished.",
+        collapsed: false,
+      });
+    case "task.failed":
+      return mergeTask(tasks, taskId, {
+        state: "failed",
+        step: "Failed",
+        outcome: event.message || "The task failed.",
+        collapsed: false,
+      });
+    case "task.cancelled":
+      return mergeTask(tasks, taskId, { state: "cancelled", step: "Stopped", outcome: "Stopped." });
+    default:
+      return null;
+  }
+}
+
+function activityFromActiveTask(task: ActiveTask): TaskActivity {
+  const startedAt = Date.parse(task.started_at) || Date.now();
+  const waiting = task.state === "AWAITING_APPROVAL";
+  return {
+    taskId: task.task_id,
+    sessionId: task.session_id ?? null,
+    state: waiting ? "waiting" : "running",
+    step: task.step || (waiting ? "Waiting for your approval" : "Working"),
+    startedAt: Math.min(startedAt, Date.now()),
+    updatedAt: Date.now(),
+    outcome: "",
+    steps: task.steps ?? [],
+    collapsed: false,
+  };
+}
 
 function drainQueue() {
   const state = useApp.getState();
@@ -147,6 +246,7 @@ export const useApp = create<AppState>((set, get) => ({
   phase: "",
   errors: {},
   activity: [],
+  taskActivity: {},
   approvals: [],
   liveApprovals: [],
   approvalsBusy: new Set(),
@@ -181,10 +281,28 @@ export const useApp = create<AppState>((set, get) => ({
         const activity = [event, ...get().activity].slice(0, 80);
         const patch: Partial<AppState> = { activity };
         if (event.event_type === "approval.requested") patch.inspectorOpen = true;
+        const next = nextActivityTasks(get().taskActivity, event);
+        if (next) patch.taskActivity = next;
         set(patch);
       });
     }
     await Promise.all([get().refreshStatus(), get().refreshSessions(), get().refreshApprovals()]);
+    try {
+      const { tasks } = await api.activeTasks();
+      if (tasks.length) {
+        set((state) => {
+          const taskActivity = { ...state.taskActivity };
+          for (const task of tasks) {
+            const existing = taskActivity[task.task_id];
+            if (existing && existing.state !== "running" && existing.state !== "waiting") continue;
+            taskActivity[task.task_id] = { ...activityFromActiveTask(task), ...(existing ?? {}) };
+          }
+          return { taskActivity };
+        });
+      }
+    } catch {
+      /* the card still appears once an event arrives */
+    }
   },
 
   refreshStatus: async () => {
@@ -409,6 +527,17 @@ export const useApp = create<AppState>((set, get) => ({
     queueMicrotask(drainQueue);
   },
 
+  stopTask: async (taskId) => {
+    try {
+      await api.cancelTask(taskId);
+    } catch {
+      /* cancel can race the task ending; the stream reports the real end state */
+    }
+    set((state) => ({
+      taskActivity: mergeTask(state.taskActivity, taskId, { state: "cancelled", step: "Stopped", outcome: "Stopped." }),
+    }));
+  },
+
   decideApproval: async (requestId, decision) => {
     return get().decideApprovals([requestId], decision);
   },
@@ -419,6 +548,15 @@ export const useApp = create<AppState>((set, get) => ({
         approvalsBusy: new Set([...state.approvalsBusy, ...requestIds]),
       }));
       const results = await api.decideApprovals(requestIds, decision);
+      if (decision === "approve") {
+        const started = results as unknown as Array<{ task_id?: string | null; message?: string }>;
+        const taskId = started.map((r) => r?.task_id).find((id): id is string => typeof id === "string" && !!id);
+        if (taskId) {
+          set((state) => ({
+            taskActivity: mergeTask(state.taskActivity, taskId, { state: "running", step: "Continuing", outcome: "", collapsed: false }),
+          }));
+        }
+      }
       set((state) => ({
         // While the turn keeps streaming the approved card stays mounted and
         // shows Running with a Stop button; it leaves only when it is over.

@@ -215,6 +215,7 @@ export interface ActivityEvent {
   step_id?: string | null;
   timestamp?: string;
   payload?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
 }
 
 export interface SkillRecord {
@@ -326,6 +327,7 @@ export const api = {
     ),
   workflows: () => request<{ workflows: Record<string, unknown>[] }>("/api/workflows"),
   tasks: () => request<{ tasks: TaskRecord[] }>("/api/tasks/recent"),
+  activeTasks: () => request<{ tasks: ActiveTask[] }>("/api/tasks/active"),
   task: (id: string) => request<Record<string, unknown>>(`/api/task/${encodeURIComponent(id)}`),
   artifacts: () => request<{ root: string; artifacts: Artifact[] }>("/api/artifacts"),
   revealArtifact: (name: string) =>
@@ -479,6 +481,34 @@ export interface TaskInfo {
   queue_position?: number | null;
   elapsed_seconds?: number | null;
   error_summary?: string | null;
+}
+
+export interface ActiveTaskStep {
+  index: number;
+  tool: string;
+  state: string;
+}
+
+export interface ActiveTask {
+  task_id: string;
+  session_id?: string | null;
+  state: string;
+  step: string;
+  started_at: string;
+  steps: ActiveTaskStep[];
+}
+
+/** One live activity card per task; updated from SSE events and stored state. */
+export interface TaskActivity {
+  taskId: string;
+  sessionId: string | null;
+  state: "running" | "waiting" | "done" | "failed" | "cancelled";
+  step: string;
+  startedAt: number;
+  updatedAt: number;
+  outcome: string;
+  steps: ActiveTaskStep[];
+  collapsed?: boolean;
 }
 
 export interface StreamHandlers {

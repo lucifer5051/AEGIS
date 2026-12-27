@@ -2052,3 +2052,220 @@ table.data tr:hover td {
 .desktop-step-flag { font-size: var(--fs-2xs); color: var(--accent); border: 1px solid var(--accent); border-radius: var(--r-pill); padding: 0 var(--s-2); }
 .desktop-step-detail { color: var(--muted); flex-basis: 100%; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .desktop-control * { transition: none !important; animation: none !important; } }
+
+/* Live task activity card (D5): one per task, replaces the approval card after Approve */
+.task-activity-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.task-activity {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  animation: rise 240ms ease-out both;
+}
+
+.task-activity-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+
+.task-activity-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: var(--accent);
+}
+
+.task-activity-pulse {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-soft, rgba(127, 127, 255, 0.25));
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+
+.task-activity-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-activity-step {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.task-activity-elapsed {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.task-activity-steps {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.task-activity-stepitem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.task-activity-stepitem.is-completed {
+  color: var(--ok);
+}
+
+.task-activity-stepitem.is-failed {
+  color: var(--danger);
+}
+
+.task-activity-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.task-activity-stop {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.task-activity-toggle {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.task-activity-toggle:hover,
+.task-activity-toggle:focus-visible {
+  color: var(--text);
+}
+
+.task-activity-sweep {
+  height: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.task-activity-sweep-bar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  background-size: 200% 100%;
+  animation: sweep 1.4s linear infinite;
+}
+
+.task-activity-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.task-activity-done {
+  border-color: var(--ok);
+}
+
+.task-activity-done .task-activity-icon {
+  color: var(--ok);
+}
+
+.task-activity-failed,
+.task-activity-cancelled {
+  border-color: var(--danger);
+}
+
+.task-activity-failed .task-activity-icon,
+.task-activity-cancelled .task-activity-icon {
+  color: var(--danger);
+}
+
+.task-activity-collapsed {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.task-activity-collapsed.task-activity-done {
+  color: var(--ok);
+}
+
+.task-activity-collapsed.task-activity-failed,
+.task-activity-collapsed.task-activity-cancelled {
+  color: var(--danger);
+}
+
+.task-activity-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .task-activity-head {
+    flex-wrap: wrap;
+  }
+  .task-activity-body {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .task-activity-collapsed .task-activity-summary {
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-activity,
+  .task-activity-pulse,
+  .task-activity-sweep-bar {
+    animation: none;
+  }
+  .task-activity-pulse {
+    border-color: var(--accent);
+  }
+  .task-activity-sweep-bar {
+    background: var(--accent);
+    opacity: 0.6;
+  }
+}

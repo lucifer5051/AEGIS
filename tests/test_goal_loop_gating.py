@@ -252,6 +252,51 @@ def test_plan_loop_tainted_side_effect_demands_approval(tmp_path, monkeypatch):
     assert target.exists()
 
 
+def test_plan_loop_idempotent_retry_is_not_blocked_by_loop_guard(tmp_path, monkeypatch):
+    _, ta, broker, store, workspace = _setup_env(tmp_path, monkeypatch, AutonomyTier.FULL_BOUNDED)
+    attempts = {"n": 0}
+
+    def _flaky_handler(args: Dict[str, Any], scope: ResourceScope) -> str:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("transient failure")
+        return "ok-second-attempt"
+
+    broker.register(
+        ToolDefinition(
+            name="flaky_read",
+            action_name="filesystem.read",
+            risk=ActionRisk.LOW,
+            description="Test-only idempotent tool that fails once.",
+            parameters=[ToolParameterSchema(name="target", param_type=ParamType.STRING, required=False)],
+            scope=ResourceScope(),
+        ),
+        inline_handler=_flaky_handler,
+    )
+    plan = {
+        "goal": "Read the flaky source",
+        "rationale": "Single idempotent read.",
+        "steps": [
+            {
+                "step_number": 1,
+                "description": "Read flaky source",
+                "tool": "flaky_read",
+                "arguments": {"target": "demo"},
+                "acceptance_criteria": "Read succeeds",
+                "estimated_risk": "LOW",
+                "target_resource": str(workspace / "demo.txt"),
+                "is_idempotent": True,
+            }
+        ],
+    }
+    sup = _supervisor(store, ta, broker, plan)
+
+    result = sup.execute_goal(goal_text="Read the flaky source", actor="owner", planning_mode="whole_plan")
+    assert result.success is True, result.synthesis
+    assert result.task_record.state == TaskState.COMPLETED
+    assert attempts["n"] == 2
+
+
 def test_plan_loop_policy_denial_fails_without_pending_approval(tmp_path, monkeypatch):
     _, ta, broker, store, workspace = _setup_env(tmp_path, monkeypatch, AutonomyTier.STRICT_MANUAL)
     target = workspace / "denied.txt"

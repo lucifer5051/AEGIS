@@ -621,30 +621,83 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
         pending = _sage_app.approval_store.list_pending()
         return {"approvals": [_approval_payload(a) for a in pending]}
 
+    _approval_workers: List[Any] = []
+
+    def _wait_for_approval_workers(timeout: float = 15.0) -> None:
+        """Wait for background approval resumes to finish."""
+        import time as _time
+
+        deadline = _time.time() + timeout
+        for worker in list(_approval_workers):
+            worker.join(max(0.0, deadline - _time.time()))
+        _approval_workers[:] = [w for w in _approval_workers if w.is_alive()]
+
+    app.state.wait_for_approval_workers = _wait_for_approval_workers
+
+    def _task_failure_reason(task_id: Any) -> str:
+        try:
+            st = getattr(_sage_app, "_state_store", None)
+            if st is None or not isinstance(task_id, str) or not task_id:
+                return ""
+            task = st.get_task(task_id)
+            return str(getattr(task, "error_summary", "") or "").strip()
+        except Exception:
+            logger.debug("Could not read the failure reason for %s", task_id, exc_info=True)
+            return ""
+
+    def _approval_outcome(rec: Any, task_state: Optional[str]) -> str:
+        if task_state is None:
+            return "Approved. The approved step will now run."
+        if task_state == "COMPLETED":
+            return _completion_message(audit_task_outcome(rec.task_id))
+        if task_state == "AWAITING_APPROVAL":
+            return "Approved. The next step also needs your approval — see the new card."
+        if task_state == "FAILED":
+            failure_reason = _task_failure_reason(rec.task_id)
+            if failure_reason:
+                return f"Approved, but the task then failed: {failure_reason}"
+            return (
+                "Approved, but the task then failed. The failure reason was not recorded; "
+                "check the backend log for details."
+            )
+        return f"Approved. The task is now {task_state}."
+
+    def _finish_approval_in_background(task_id: str, actor: str, rec: Any, request_id: str) -> None:
+        """Resume the approved task off the request thread and report the outcome over SSE."""
+        bus = get_event_bus()
+        task_state: Optional[str] = None
+        try:
+            sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+            if sup is not None and isinstance(task_id, str) and task_id:
+                t_res = sup.resume_task(task_id, actor=actor)
+                task_state = getattr(getattr(t_res, "state", None), "value", None)
+            outcome = _approval_outcome(rec, task_state)
+        except Exception as exc:
+            task_state = "FAILED"
+            outcome = f"Approved, but the task could not continue: {exc}"
+            logger.exception("Resuming approved task %s failed", task_id)
+        _record_decision_message(task_id, outcome)
+        if task_state == "FAILED":
+            etype = EventType.TASK_FAILED
+        elif task_state == "AWAITING_APPROVAL":
+            etype = EventType.APPROVAL_REQUIRED
+        else:
+            etype = EventType.TASK_COMPLETED
+        bus.emit(
+            etype,
+            message=outcome,
+            task_id=task_id if isinstance(task_id, str) else None,
+            component="supervisor",
+            status=str(task_state or ""),
+            request_id=request_id,
+        )
+
     @app.post("/api/approval/{request_id}/approve")
     async def approve(request_id: str, body: ApprovalDecision, request: Request):
         _check_auth(request)
         try:
             import asyncio
-
-            def _do_approve():
-                rec = _sage_app.approval_store.approve_request(request_id, actor=body.actor)
-                sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
-                state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
-                task_state = None
-                if sup is not None and state_store is not None and isinstance(getattr(rec, "task_id", None), str) and rec.task_id:
-                    steps = state_store.list_task_steps(rec.task_id)
-                    if isinstance(steps, (list, tuple)):
-                        awaiting = [
-                            s for s in steps
-                            if getattr(getattr(s, "state", None), "value", str(getattr(s, "state", ""))) == "AWAITING_APPROVAL"
-                        ]
-                        for s in awaiting:
-                            sup.approve_step(rec.task_id, s.step_id, actor=body.actor)
-                        if awaiting:
-                            t_res = sup.resume_task(rec.task_id, actor=body.actor)
-                            task_state = getattr(getattr(t_res, "state", None), "value", None)
-                return rec, task_state
+            import threading
 
             desktop_resumed = False
             worker = getattr(_sage_app, "_desktop_control_worker", None)
@@ -656,57 +709,117 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 except Exception:
                     logger.debug("Could not resume desktop control for %s", request_id, exc_info=True)
             if desktop_resumed:
-                rec = _sage_app.approval_store.get_request(request_id)
-                task_state = None
+                rec = await asyncio.to_thread(_sage_app.approval_store.get_request, request_id)
             else:
-                rec, task_state = await asyncio.to_thread(_do_approve)
+                rec = await asyncio.to_thread(_sage_app.approval_store.approve_request, request_id, actor=body.actor)
 
-            def _task_failure_reason() -> str:
-                try:
-                    st = getattr(_sage_app, "_state_store", None)
-                    if st is None or not isinstance(rec.task_id, str) or not rec.task_id:
-                        return ""
-                    task = st.get_task(rec.task_id)
-                    return str(getattr(task, "error_summary", "") or "").strip()
-                except Exception:
-                    logger.debug("Could not read the failure reason for %s", rec.task_id, exc_info=True)
-                    return ""
+            task_id = getattr(rec, "task_id", None)
+            sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+            state_store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+            awaiting: List[Any] = []
+            if not desktop_resumed and sup is not None and state_store is not None and isinstance(task_id, str) and task_id:
+                steps = await asyncio.to_thread(state_store.list_task_steps, task_id)
+                if isinstance(steps, (list, tuple)):
+                    awaiting = [
+                        s for s in steps
+                        if getattr(getattr(s, "state", None), "value", str(getattr(s, "state", ""))) == "AWAITING_APPROVAL"
+                    ]
+                    for s in awaiting:
+                        await asyncio.to_thread(sup.approve_step, task_id, s.step_id, actor=body.actor)
 
-            failure_reason = ""
-            if task_state == "FAILED":
-                failure_reason = await asyncio.to_thread(_task_failure_reason)
             bus = get_event_bus()
             bus.emit(
                 EventType.APPROVAL_GRANTED,
                 message=f"Approval granted for {rec.action_name}",
-                task_id=rec.task_id,
+                task_id=task_id,
                 component="trustcore",
                 status="APPROVED",
                 request_id=request_id,
             )
+
             if desktop_resumed:
                 outcome = "Approved. Continuing the desktop-control step now."
-            elif task_state is None:
-                outcome = "Approved. The approved step will now run."
-            elif task_state == "COMPLETED":
-                audit = await asyncio.to_thread(audit_task_outcome, rec.task_id)
-                outcome = _completion_message(audit)
-            elif task_state == "AWAITING_APPROVAL":
-                outcome = "Approved. The next step also needs your approval — see the new card."
-            elif task_state == "FAILED":
-                if failure_reason:
-                    outcome = f"Approved, but the task then failed: {failure_reason}"
-                else:
-                    outcome = (
-                        "Approved, but the task then failed. The failure reason was not recorded; "
-                        "check the backend log for details."
-                    )
-            else:
-                outcome = f"Approved. The task is now {task_state}."
-            await asyncio.to_thread(_record_decision_message, rec.task_id, outcome)
-            return {"status": rec.status, "task_state": task_state, "message": outcome}
+                await asyncio.to_thread(_record_decision_message, task_id, outcome)
+                return {"status": rec.status, "task_state": None, "task_id": task_id, "message": outcome}
+
+            if awaiting and isinstance(task_id, str) and task_id:
+                bus.emit(
+                    EventType.TASK_STARTED,
+                    message="Task running",
+                    task_id=task_id,
+                    component="supervisor",
+                    status="EXECUTING",
+                )
+                thread = threading.Thread(
+                    target=_finish_approval_in_background,
+                    args=(task_id, body.actor, rec, request_id),
+                    daemon=True,
+                    name=f"sage-approve-{task_id[:8]}",
+                )
+                _approval_workers.append(thread)
+                thread.start()
+                return {
+                    "status": rec.status,
+                    "task_state": "EXECUTING",
+                    "task_id": task_id,
+                    "message": "Approved. The task is running.",
+                }
+
+            outcome = "Approved. The approved step will now run."
+            await asyncio.to_thread(_record_decision_message, task_id, outcome)
+            return {"status": rec.status, "task_state": None, "task_id": task_id, "message": outcome}
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/tasks/active")
+    async def active_tasks(request: Request):
+        """Tasks still running or waiting, rebuilt from stored state for a reload."""
+        _check_auth(request)
+        out: List[Dict[str, Any]] = []
+        try:
+            sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
+            store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
+            if store is None:
+                return {"tasks": out}
+            for task in store.list_tasks() or []:
+                state = _state_value(getattr(task, "state", ""))
+                if state not in ("EXECUTING", "AWAITING_APPROVAL"):
+                    continue
+                steps: List[Dict[str, Any]] = []
+                detail = ""
+                try:
+                    for step in store.list_task_steps(task.task_id) or []:
+                        step_state = _state_value(getattr(step, "state", ""))
+                        steps.append(
+                            {
+                                "index": getattr(step, "step_index", len(steps) + 1),
+                                "tool": getattr(step, "tool_name", None) or getattr(step, "action_name", "") or "",
+                                "state": step_state,
+                            }
+                        )
+                    checkpoints = store.list_checkpoints(task.task_id) or []
+                    if checkpoints:
+                        snapshot = getattr(checkpoints[-1], "snapshot", None)
+                        if isinstance(snapshot, dict):
+                            detail = str(snapshot.get("detail") or "")
+                except Exception:
+                    logger.debug("Could not read steps for active task %s", task.task_id, exc_info=True)
+                out.append(
+                    {
+                        "task_id": task.task_id,
+                        "session_id": getattr(task, "session_id", None),
+                        "state": state,
+                        "step": detail,
+                        "started_at": getattr(task, "created_at", "") or "",
+                        "steps": steps,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Active tasks error: %s", exc)
+            raise HTTPException(status_code=500, detail=str(exc))
+        return {"tasks": out}
 
     @app.post("/api/approval/{request_id}/reject")
     async def reject(request_id: str, body: RejectionDecision, request: Request):

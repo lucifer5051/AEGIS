@@ -502,6 +502,7 @@ def test_approve_completed_file_task_records_file_card(tmp_path, monkeypatch):
     client = _make_client(app)
     r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
     assert r.status_code == 200
+    client.app.state.wait_for_approval_workers()
     assert registry.record_message.called
     content = registry.record_message.call_args.kwargs["content"]
     assert "```generate-file" in content
@@ -550,6 +551,7 @@ def test_approve_says_opened_the_link_not_playing_without_playback_check(monkeyp
     client = _make_client(app)
     r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
     assert r.status_code == 200
+    client.app.state.wait_for_approval_workers()
     content = registry.record_message.call_args.kwargs["content"]
     assert "the task completed" not in content
     assert f"opened the link {url}" in content
@@ -572,6 +574,7 @@ def test_approve_does_not_call_a_step_without_a_result_completed(monkeypatch, tm
     client = _make_client(app)
     r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
     assert r.status_code == 200
+    client.app.state.wait_for_approval_workers()
     content = registry.record_message.call_args.kwargs["content"]
     assert "the task completed" not in content
     assert "finished without reporting a result" in content
@@ -599,10 +602,114 @@ def test_approve_lists_what_was_done_and_what_failed(monkeypatch, tmp_path):
     client = _make_client(app)
     r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
     assert r.status_code == 200
+    client.app.state.wait_for_approval_workers()
     content = registry.record_message.call_args.kwargs["content"]
     assert "the task completed" not in content
     assert f"opened the link {url}" in content
     assert "step 2 make_pdf did not run (disk full)" in content
+
+
+def test_approve_returns_at_once_and_reports_completion_over_sse(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from src.ui.events import EventType, get_event_bus
+
+    monkeypatch.setenv("SAGE_HOME", str(tmp_path))
+    gate = threading.Event()
+    started = threading.Event()
+
+    def slow_resume(task_id, actor="ui-user"):
+        started.set()
+        assert gate.wait(5)
+        return types.SimpleNamespace(state=types.SimpleNamespace(value="COMPLETED"))
+
+    awaiting = _awaiting(tool="make_docx")
+    app = _make_sage_app(steps=[awaiting], approve_result=_make_approval(task_id="t-async"))
+    app._state_store.list_task_steps.return_value = [awaiting]
+    app._state_store.get_task.return_value.session_id = "s-1"
+    app._supervisor.resume_task.side_effect = slow_resume
+    registry = MagicMock()
+    app.agent_registry = registry
+    bus = get_event_bus()
+    q = bus.subscribe()
+    client = _make_client(app)
+    try:
+        t0 = time.time()
+        r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
+        elapsed = time.time() - t0
+        assert r.status_code == 200
+        assert r.json()["task_state"] == "EXECUTING"
+        assert elapsed < 2.0, f"approve waited {elapsed:.2f}s for the resume"
+        assert started.wait(2.0)
+        assert not registry.record_message.called
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        assert any(e["event_type"] == EventType.TASK_STARTED and e["task_id"] == "t-async" for e in events)
+        gate.set()
+        client.app.state.wait_for_approval_workers()
+        assert registry.record_message.called
+        terminal = []
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            while not q.empty():
+                terminal.append(q.get_nowait())
+            if any(e["event_type"] in (EventType.TASK_COMPLETED, EventType.TASK_FAILED) for e in terminal):
+                break
+            time.sleep(0.02)
+        assert any(e["event_type"] == EventType.TASK_COMPLETED and e["task_id"] == "t-async" for e in terminal)
+    finally:
+        gate.set()
+        bus.unsubscribe(q)
+
+
+def test_step_progress_reaches_the_event_bus_with_the_task_id():
+    from src.manager.supervisor import Supervisor
+    from src.ui.events import EventType, get_event_bus
+
+    sup = Supervisor.__new__(Supervisor)
+    sup._store = MagicMock()
+    sup._store.list_checkpoints.return_value = []
+    sup._notifications = None
+    bus = get_event_bus()
+    q = bus.subscribe()
+    try:
+        sup._emit_step_progress("t-step", 2, "started", "Writing section 2 of 4", tool_name="generate_file")
+        sup._emit_step_progress("t-step", 2, "completed", "Saved the file", tool_name="generate_file")
+        sup._emit_step_progress("t-step", 3, "awaiting_approval", "Waiting for approval", tool_name="make_docx")
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+    finally:
+        bus.unsubscribe(q)
+    pairs = [(e["event_type"], e["task_id"], e["status"]) for e in events]
+    assert (EventType.STEP_STARTED, "t-step", "started") in pairs
+    assert (EventType.STEP_COMPLETED, "t-step", "completed") in pairs
+    assert (EventType.TASK_UPDATED, "t-step", "AWAITING_APPROVAL") in pairs
+    started = next(e for e in events if e["event_type"] == EventType.STEP_STARTED)
+    assert started["message"] == "Writing section 2 of 4"
+    assert started["metadata"]["step_index"] == 2 and started["metadata"]["tool"] == "generate_file"
+
+
+def test_active_tasks_endpoint_rebuilds_running_task_from_stored_state():
+    task = types.SimpleNamespace(task_id="t-live", session_id="s-9", state=types.SimpleNamespace(value="EXECUTING"), created_at="2026-12-27T10:00:00Z")
+    done_step = types.SimpleNamespace(step_index=1, tool_name="search", action_name="search", state=types.SimpleNamespace(value="COMPLETED"))
+    running = types.SimpleNamespace(step_index=2, tool_name="make_docx", action_name="make_docx", state=types.SimpleNamespace(value="AWAITING_APPROVAL"))
+    checkpoint = types.SimpleNamespace(snapshot={"detail": "Saving the document"})
+    app = _make_sage_app()
+    app._state_store.list_tasks.return_value = [task]
+    app._state_store.list_task_steps.return_value = [done_step, running]
+    app._state_store.list_checkpoints.return_value = [checkpoint]
+    client = _make_client(app)
+    r = client.get("/api/tasks/active", headers={"X-SAGE-Token": TOKEN})
+    assert r.status_code == 200
+    tasks = r.json()["tasks"]
+    assert len(tasks) == 1
+    assert tasks[0]["task_id"] == "t-live"
+    assert tasks[0]["session_id"] == "s-9"
+    assert tasks[0]["step"] == "Saving the document"
+    assert [s["state"] for s in tasks[0]["steps"]] == ["COMPLETED", "AWAITING_APPROVAL"]
 
 
 def test_unattended_available_when_runtime_exposes_conn_only():

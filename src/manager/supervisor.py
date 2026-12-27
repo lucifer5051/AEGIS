@@ -1160,6 +1160,7 @@ class Supervisor:
         task: TaskRecord,
         step: StepRecord,
         next_seq: int,
+        check_loop_guard: bool = True,
     ) -> Tuple[Optional[StepRecord], Optional[str]]:
         """Shared pre-invoke gate for every step: approval checkpoint binding,
         taint rule and loop guard. Returns (blocked_step, approval_request_id)."""
@@ -1246,8 +1247,8 @@ class Supervisor:
                 )
 
         # Loop guard: per-task scope so separate tasks never collide
-        # (skip when resuming an explicitly approved checkpoint).
-        if pending_cp is None:
+        # (skip when resuming an explicitly approved checkpoint or retrying one step).
+        if pending_cp is None and check_loop_guard:
             guards = getattr(self, "_task_loop_guards", None)
             if guards is None:
                 guards = {}
@@ -2312,7 +2313,7 @@ class Supervisor:
                 # Same pre-invoke gate as _execute_step: approval binding, taint rule, loop guard.
                 gate_seq = len(self._store.list_checkpoints(task.task_id))
                 blocked_step, approval_request_id = self._gate_step_dispatch(
-                    task, step_record, gate_seq
+                    task, step_record, gate_seq, check_loop_guard=(retry_count == 0)
                 )
                 if blocked_step is not None:
                     obs = StepObservation(
@@ -2342,15 +2343,26 @@ class Supervisor:
                             task_record=final_task,
                             observations=all_observations,
                         )
+                    blocked_reason = blocked_step.result_summary or "Step blocked by execution guard."
                     final_task = self._store.transition_task_state(
                         task.task_id,
                         TaskState.FAILED,
-                        error_summary=blocked_step.result_summary or "Step blocked by execution guard.",
+                        error_summary=blocked_reason,
+                    )
+                    synthesis = f"Execution halted: {blocked_reason}"
+                    self._record_goal_experience(
+                        task=final_task,
+                        goal_text=goal_text,
+                        success=False,
+                        completed_steps=completed_steps,
+                        error_summary=synthesis,
+                        project_id=project_id,
+                        latency_ms=(time.perf_counter() - t_start) * 1000.0,
                     )
                     return GoalExecutionResult(
                         goal_text=goal_text,
                         success=False,
-                        synthesis=f"Execution halted: {blocked_step.result_summary or 'Step blocked by execution guard.'}",
+                        synthesis=synthesis,
                         task_record=final_task,
                         observations=all_observations,
                     )
@@ -2410,15 +2422,26 @@ class Supervisor:
                             task_record=final_task,
                             observations=all_observations,
                         )
+                    denied_reason = denied_step.result_summary or "Policy denied."
                     final_task = self._store.transition_task_state(
                         task.task_id,
                         TaskState.FAILED,
-                        error_summary=denied_step.result_summary or "Policy denied.",
+                        error_summary=denied_reason,
+                    )
+                    synthesis = f"Execution halted: {denied_reason}"
+                    self._record_goal_experience(
+                        task=final_task,
+                        goal_text=goal_text,
+                        success=False,
+                        completed_steps=completed_steps,
+                        error_summary=synthesis,
+                        project_id=project_id,
+                        latency_ms=(time.perf_counter() - t_start) * 1000.0,
                     )
                     return GoalExecutionResult(
                         goal_text=goal_text,
                         success=False,
-                        synthesis=f"Execution halted: {denied_step.result_summary or 'Action denied.'}",
+                        synthesis=synthesis,
                         task_record=final_task,
                         observations=all_observations,
                     )
@@ -3150,6 +3173,31 @@ class Supervisor:
                 step_id=step_id,
                 checkpoint_seq=seq,
                 snapshot=payload,
+            )
+        except Exception:
+            pass
+        try:
+            from src.ui.events import EventType, get_event_bus
+
+            etype = {
+                "started": EventType.STEP_STARTED,
+                "completed": EventType.STEP_COMPLETED,
+                "observed": EventType.STEP_COMPLETED,
+                "final": EventType.STEP_COMPLETED,
+                "failed": EventType.STEP_FAILED,
+                "awaiting_approval": EventType.TASK_UPDATED,
+            }.get(status, EventType.TASK_UPDATED)
+            get_event_bus().emit(
+                etype,
+                message=detail[:200],
+                task_id=task_id,
+                step_id=step_id,
+                component="supervisor",
+                status="AWAITING_APPROVAL" if status == "awaiting_approval" else status,
+                step_index=step_index,
+                tool=tool_name or "",
+                phase=status,
+                elapsed_s=payload["elapsed_s"],
             )
         except Exception:
             pass
