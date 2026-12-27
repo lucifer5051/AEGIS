@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 from pathlib import Path
@@ -63,29 +64,41 @@ def audit_task_outcome(task_id: str) -> Dict[str, Any]:
     - any file a generate_file step claims to have written must exist and be
       non-empty, otherwise that is reported instead of a success.
 
-    Returns ``{"problems": [...], "files": [...]}`` with human-readable strings.
+    - a step with no outcome, or a COMPLETED step with no result at all, was not
+      checked and is reported as a problem;
+    - a completed local-file open says "opened the link", never "playing",
+      because playback was not checked.
+
+    Returns ``{"problems": [...], "done": [...], "files": [...], "cards": [...]}``
+    with human-readable strings.
     """
     problems: List[str] = []
+    done: List[str] = []
     files: List[str] = []
     cards: List[Dict[str, Any]] = []
+    empty = {"problems": [], "done": [], "files": [], "cards": []}
     try:
         sup = getattr(_sage_app, "supervisor", getattr(_sage_app, "_supervisor", None))
         store = getattr(_sage_app, "_state_store", getattr(sup, "_store", None))
         if store is None:
-            return {"problems": [], "files": [], "cards": []}
+            return empty
         steps = store.list_task_steps(task_id)
     except Exception:
         logger.debug("Could not audit task %s", task_id, exc_info=True)
-        return {"problems": [], "files": [], "cards": []}
+        return empty
+    steps = list(steps or [])
+    if not steps:
+        problems.append("no step recorded an outcome.")
     root = _artifacts_root().resolve()
-    for step in steps or []:
+    for step in steps:
         state = _state_value(getattr(step, "state", ""))
         tool = str(getattr(step, "tool_name", "") or "")
         summary = str(getattr(step, "result_summary", "") or "").strip()
-        if state in ("FAILED", "DENIED", "CANCELLED"):
+        index = getattr(step, "step_index", "?")
+        if state in ("FAILED", "DENIED", "CANCELLED", "PENDING", "RUNNING", "SKIPPED"):
             label = tool or str(getattr(step, "action_name", "") or "a step")
             detail = f" ({summary})" if summary else ""
-            problems.append(f"step {getattr(step, 'step_index', '?')} {label} did not run{detail}.")
+            problems.append(f"step {index} {label} did not run{detail}.")
             continue
         if state == "COMPLETED" and tool in _FILE_TOOLS:
             payload: Dict[str, Any] = {}
@@ -101,6 +114,7 @@ def audit_task_outcome(task_id: str) -> Dict[str, Any]:
             raw_path = payload.get("path") or args.get("path") or args.get("filename") \
                 or args.get("output_path") or args.get("target_path")
             if not (isinstance(raw_path, str) and raw_path.strip()):
+                problems.append(f"step {index} {tool} finished without reporting a result.")
                 continue
             candidate = Path(raw_path.strip())
             if not candidate.is_absolute():
@@ -127,7 +141,65 @@ def audit_task_outcome(task_id: str) -> Dict[str, Any]:
                     })
             else:
                 problems.append(f"the file {candidate.name} was reported created but is missing or empty.")
-    return {"problems": problems, "files": files, "cards": cards}
+            continue
+        if state == "COMPLETED":
+            line = _plain_step_outcome(step, tool, summary, index, problems)
+            if line:
+                done.append(line)
+            continue
+        if state != "AWAITING_APPROVAL":
+            problems.append(f"step {index} {tool or 'a step'} has no recorded outcome.")
+    return {"problems": problems, "done": done, "files": files, "cards": cards}
+
+
+def _completion_message(audit: Dict[str, Any]) -> str:
+    """Say completed only when every step succeeded and its result was checked."""
+    done = list(audit.get("done") or [])
+    problems = list(audit.get("problems") or [])
+    files = list(audit.get("files") or [])
+    cards = list(audit.get("cards") or [])
+    if problems:
+        parts = []
+        parts.append("Done: " + "; ".join(done) + "." if done else "Nothing was completed.")
+        parts.append("What failed: " + " ".join(problems))
+        text = "Approved, but the task did not finish cleanly. " + " ".join(parts)
+        if cards:
+            text += "\n\n" + _file_card(cards)
+        return text
+    joined = "; ".join(done)
+    done_text = (" " + joined[:1].upper() + joined[1:] + ".") if joined else ""
+    if cards:
+        return "Approved and finished." + done_text + " Created " + ", ".join(files) + ".\n\n" + _file_card(cards)
+    if files:
+        return "Approved and finished." + done_text + " Created " + ", ".join(files) + " — it is on the files card above."
+    return "Approved and finished." + done_text
+
+
+_LOCAL_OPEN_TOOL = "windows.open_local_file"
+
+
+def _plain_step_outcome(step: Any, tool: str, summary: str, index: Any, problems: List[str]) -> str:
+    """One plain line saying what a completed step did, or a problem when nothing was recorded."""
+    args = getattr(step, "arguments", None)
+    if not isinstance(args, dict):
+        args = {}
+    if tool == _LOCAL_OPEN_TOOL:
+        path = str(args.get("path") or "").strip()
+        if not path:
+            match = re.search(r"https?://\S+", summary)
+            path = match.group(0) if match else ""
+        if path.lower().startswith(("http://", "https://")):
+            return f"opened the link {path}"
+        if path:
+            return f"opened {Path(path).name or path}"
+        if summary:
+            return f"opened {summary.splitlines()[0][:120]}"
+        problems.append(f"step {index} {tool} finished without reporting a result.")
+        return ""
+    if summary:
+        return summary.splitlines()[0][:200]
+    problems.append(f"step {index} {tool or 'a step'} finished without reporting a result.")
+    return ""
 
 # ---------------------------------------------------------------------------
 # Request Models
@@ -618,23 +690,7 @@ def create_app(sage_application: Any, session_token: Optional[str] = None) -> Fa
                 outcome = "Approved. The approved step will now run."
             elif task_state == "COMPLETED":
                 audit = await asyncio.to_thread(audit_task_outcome, rec.task_id)
-                if audit["problems"]:
-                    outcome = "Approved, but the task did not finish as reported: " + " ".join(audit["problems"])
-                elif audit["cards"]:
-                    outcome = (
-                        "Approved and finished. Created "
-                        + ", ".join(audit["files"])
-                        + ".\n\n"
-                        + _file_card(audit["cards"])
-                    )
-                elif audit["files"]:
-                    outcome = (
-                        "Approved and finished. Created "
-                        + ", ".join(audit["files"])
-                        + " — it is on the files card above."
-                    )
-                else:
-                    outcome = "Approved and finished: the task completed."
+                outcome = _completion_message(audit)
             elif task_state == "AWAITING_APPROVAL":
                 outcome = "Approved. The next step also needs your approval — see the new card."
             elif task_state == "FAILED":

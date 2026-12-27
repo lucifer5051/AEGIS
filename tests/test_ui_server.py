@@ -509,6 +509,102 @@ def test_approve_completed_file_task_records_file_card(tmp_path, monkeypatch):
     assert "/api/artifacts/download?name=solar.pdf" in content
 
 
+def _completed_resume(app, awaiting_step):
+    app._state_store.get_task.return_value.session_id = "s-1"
+
+    def _resume(task_id, actor="ui-user"):
+        awaiting_step.state = types.SimpleNamespace(value="COMPLETED")
+        if not awaiting_step.result_summary:
+            awaiting_step.result_summary = "Opened"
+        return types.SimpleNamespace(state=types.SimpleNamespace(value="COMPLETED"))
+
+    app._supervisor.resume_task.side_effect = _resume
+    registry = MagicMock()
+    app.agent_registry = registry
+    return registry
+
+
+def _awaiting(name="open", tool="windows.open_local_file"):
+    step = _make_step(step_id="s-0", name=name, state="AWAITING_APPROVAL")
+    step.tool_name = tool
+    step.step_index = 0
+    step.arguments = {}
+    step.result_summary = ""
+    return step
+
+
+def test_approve_says_opened_the_link_not_playing_without_playback_check(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAGE_HOME", str(tmp_path))
+    url = "https://www.youtube.com/watch?v=pAgnJDJN4VA"
+    opened = _make_step(step_id="s-1", name="open", state="COMPLETED")
+    opened.tool_name = "windows.open_local_file"
+    opened.step_index = 1
+    opened.arguments = {"path": url, "app": "browser"}
+    opened.result_summary = "playing video"
+
+    awaiting = _awaiting()
+    app = _make_sage_app(steps=[awaiting, opened], approve_result=_make_approval(task_id="t-1"))
+    app._state_store.list_task_steps.return_value = [awaiting, opened]
+    registry = _completed_resume(app, awaiting)
+
+    client = _make_client(app)
+    r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
+    assert r.status_code == 200
+    content = registry.record_message.call_args.kwargs["content"]
+    assert "the task completed" not in content
+    assert f"opened the link {url}" in content
+    assert "playing" not in content.lower()
+
+
+def test_approve_does_not_call_a_step_without_a_result_completed(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAGE_HOME", str(tmp_path))
+    blank = _make_step(step_id="s-1", name="mystery", state="COMPLETED")
+    blank.tool_name = "some_tool"
+    blank.step_index = 1
+    blank.arguments = {}
+    blank.result_summary = ""
+
+    awaiting = _awaiting(tool="some_tool")
+    app = _make_sage_app(steps=[awaiting, blank], approve_result=_make_approval(task_id="t-1"))
+    app._state_store.list_task_steps.return_value = [awaiting, blank]
+    registry = _completed_resume(app, awaiting)
+
+    client = _make_client(app)
+    r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
+    assert r.status_code == 200
+    content = registry.record_message.call_args.kwargs["content"]
+    assert "the task completed" not in content
+    assert "finished without reporting a result" in content
+
+
+def test_approve_lists_what_was_done_and_what_failed(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAGE_HOME", str(tmp_path))
+    url = "https://www.youtube.com/watch?v=pAgnJDJN4VA"
+    done = _make_step(step_id="s-1", name="open", state="COMPLETED")
+    done.tool_name = "windows.open_local_file"
+    done.step_index = 1
+    done.arguments = {"path": url, "app": "browser"}
+    done.result_summary = "Opened"
+    failed = _make_step(step_id="s-2", name="make_pdf", state="FAILED")
+    failed.tool_name = "make_pdf"
+    failed.step_index = 2
+    failed.arguments = {"path": "out.pdf"}
+    failed.result_summary = "disk full"
+
+    awaiting = _awaiting(tool="windows.open_local_file")
+    app = _make_sage_app(steps=[awaiting, done, failed], approve_result=_make_approval(task_id="t-1"))
+    app._state_store.list_task_steps.return_value = [awaiting, done, failed]
+    registry = _completed_resume(app, awaiting)
+
+    client = _make_client(app)
+    r = client.post("/api/approval/r-1/approve", json={"actor": "tester"}, headers={"X-SAGE-Token": TOKEN})
+    assert r.status_code == 200
+    content = registry.record_message.call_args.kwargs["content"]
+    assert "the task completed" not in content
+    assert f"opened the link {url}" in content
+    assert "step 2 make_pdf did not run (disk full)" in content
+
+
 def test_unattended_available_when_runtime_exposes_conn_only():
     """Runtime keeps its SQLite handle as `_conn`; /api/unattended must find it."""
     conn = sqlite3.connect(":memory:", check_same_thread=False)
