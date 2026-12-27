@@ -35,6 +35,13 @@ _BACKREF = re.compile(
     r"\b(?:this|that|it|these|those|above|previous|the answer|your answer|the text|the paragraph|the reply|the response)\b",
     re.I,
 )
+# A short follow-up like "now it in word" has back reference + format but no verb.
+_FOLLOWUP_MAKE = re.compile(
+    r"\b(?:this|that|it|these|those|above|the answer|your answer|the text|the paragraph|the reply|the response)\s+"
+    r"(?:in|as|into|to)\s+(?:a\s+|an\s+|the\s+)?"
+    r"(?:word(?:\s+(?:doc(?:ument)?|file))?\b|docx?\b|pdf\b|excel\b|spreadsheet\b|xlsx?\b|csv\b|markdown\b|md\b)",
+    re.I,
+)
 _GOAL_PREFIX = "Give this text in "
 _GOAL_RE = re.compile(
     r"Give this text in (?P<label>[^\n(]+?)\s*\((?P<ext>\.[a-z0-9]+)\):\n(?P<source>.+)",
@@ -65,7 +72,9 @@ def detect_format(message: str) -> Optional[str]:
 
 def parse_document_request(message: str) -> Optional[str]:
     """Return the requested format when *message* asks for "this/that/it" as a file."""
-    if not message or not _BACKREF.search(message) or not _MAKE_VERB.search(message):
+    if not message or not _BACKREF.search(message):
+        return None
+    if not (_MAKE_VERB.search(message) or _FOLLOWUP_MAKE.search(message)):
         return None
     return detect_format(message)
 

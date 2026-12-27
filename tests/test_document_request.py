@@ -66,6 +66,15 @@ def test_pdf_excel_csv_and_markdown_resolve_to_their_registered_tools(phrase, to
     validate_document(json.loads(request.arguments["document_json"]))
 
 
+def test_concise_followup_now_it_in_word_routes_to_docx_with_generated_path():
+    request = resolve_document_request("now it in word", PARAGRAPH)
+
+    assert request is not None and request.ok
+    assert request.tool == "make_docx"
+    assert request.arguments["path"].endswith(".docx")
+    assert Path(request.arguments["path"]).name
+
+
 def test_explicit_document_requests_without_a_back_reference_are_left_to_the_planner():
     assert resolve_document_request("make a word doc about tokenization", PARAGRAPH) is None
     assert resolve_document_request("what is a word document?", PARAGRAPH) is None
