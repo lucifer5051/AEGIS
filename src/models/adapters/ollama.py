@@ -212,16 +212,15 @@ class OllamaProviderAdapter(BaseModelProvider):
             messages.append({"role": "system", "content": request.system_prompt})
         messages.append({"role": "user", "content": request.prompt})
 
-        requested_predict = request.max_tokens or 0
         if reasoning_override:
-            default_predict = max(requested_predict, 2048)
+            default_predict = max(request.max_tokens or 0, 2048)
             timeout = max(float(timeout) if timeout is not None else 0.0, 180.0)
         elif is_planning:
             # Planning stays capped at 512, but a smaller explicit request wins.
-            default_predict = min(requested_predict, 512) if requested_predict else 512
+            default_predict = min(request.max_tokens or 0, 512) if request.max_tokens else 512
             timeout = min(float(timeout), 60.0) if timeout is not None else 60.0
         else:
-            default_predict = max(requested_predict, 1024)
+            default_predict = max(request.max_tokens or 0, 1024)
 
         options: Dict[str, Any] = {
             "temperature": request.temperature,
