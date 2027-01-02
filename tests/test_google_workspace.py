@@ -185,12 +185,18 @@ def test_state_sign_in_needed_when_enabled_without_tokens(tmp_path: Path) -> Non
     assert connector_state(config_path=cfg, env={"GOOGLE_MCP_CREDENTIALS_DIR": str(tmp_path / "creds")}) == "sign_in_needed"
 
 
-def test_state_connected_with_refresh_token(tmp_path: Path) -> None:
+def test_state_connected_with_refresh_token(tmp_path: Path, monkeypatch) -> None:
+    from src.agent import google_signin as gs
+
     cfg = tmp_path / "mcp_servers.json"
+    state = tmp_path / "google_state.json"
+    monkeypatch.setattr(gs, "STATE_PATH", state)
     enable_connector(cfg)
     creds = tmp_path / "creds"
     creds.mkdir()
-    (creds / "token.json").write_text(json.dumps({"refresh_token": "1//refresh", "expiry": "2020-01-01T00:00:00Z"}), encoding="utf-8")
+    (creds / "token.json").write_text(json.dumps({"refresh_token": "1//refresh", "email": "owner@example.com", "expiry": "2020-01-01T00:00:00Z"}), encoding="utf-8")
+    assert connector_state(config_path=cfg, env={"GOOGLE_MCP_CREDENTIALS_DIR": str(creds)}) == "sign_in_needed"
+    gs.write_proof(email="owner@example.com", services=["Gmail"], state_path=state)
     assert connector_state(config_path=cfg, env={"GOOGLE_MCP_CREDENTIALS_DIR": str(creds)}) == "connected"
 
 
@@ -266,9 +272,18 @@ def _make_client(broker: _FakeBroker) -> tuple[TestClient, _RecordingGateway]:
 
 
 def test_chat_gmail_question_calls_tools_not_model(tmp_path: Path, monkeypatch) -> None:
+    from src.agent import google_signin as gs
+
     cfg = tmp_path / "mcp_servers.json"
+    creds = tmp_path / "creds"
+    state = tmp_path / "google_state.json"
+    creds.mkdir()
+    (creds / "owner@example.com.json").write_text(json.dumps({"refresh_token": "1//refresh"}), encoding="utf-8")
+    gs.write_proof(email="owner@example.com", services=["Gmail"], state_path=state)
     enable_connector(cfg)
     monkeypatch.setattr("src.agent.google_workspace.USER_CONFIG_PATH", cfg)
+    monkeypatch.setattr("src.agent.google_workspace.DEFAULT_CREDENTIALS_DIR", creds)
+    monkeypatch.setattr(gs, "STATE_PATH", state)
     broker = _FakeBroker()
     client, gateway = _make_client(broker)
     with client:
@@ -311,26 +326,182 @@ def test_chat_without_connector_offers_connect(tmp_path: Path, monkeypatch) -> N
         with client.stream("POST", "/api/chat/stream", json={"text": "check gmail and tell me new mails"}) as resp:
             body = "".join(chunk for chunk in resp.iter_text())
     assert "Connect" in body
+    assert '"action": "connections"' in body or '"action":"connections"' in body
 
 
 def test_connection_status_endpoint(tmp_path: Path, monkeypatch) -> None:
+    from src.agent import google_signin as gs
+
     cfg = tmp_path / "mcp_servers.json"
+    creds = tmp_path / "creds"
+    state = tmp_path / "google_state.json"
     monkeypatch.setattr("src.agent.google_workspace.USER_CONFIG_PATH", cfg)
-    monkeypatch.setattr("src.agent.google_workspace.DEFAULT_CREDENTIALS_DIR", tmp_path / "creds")
+    monkeypatch.setattr("src.agent.google_workspace.DEFAULT_CREDENTIALS_DIR", creds)
+    monkeypatch.setattr(gs, "STATE_PATH", state)
+    monkeypatch.setattr(gs, "DEFAULT_CREDENTIALS_DIR", creds)
+    monkeypatch.setattr(gs, "USER_CONFIG_PATH", cfg)
+    gs.reset_session()
     client, _gateway = _make_client(_FakeBroker())
 
     data = client.get("/api/connections/google_workspace").json()
     assert data["state"] == "not_set_up"
     assert data["label"] == "Not set up"
 
+    monkeypatch.setattr(
+        gs,
+        "begin_sign_in",
+        lambda **kwargs: {
+            "state": "waiting_for_sign_in",
+            "label": "Waiting for sign-in",
+            "detail": "Sign-in opened in BrowserOS neo.",
+            "auth_url": "https://accounts.google.com/o/oauth2/auth?state=x",
+            "email": "",
+            "services": [],
+            "last_checked": "",
+        },
+    )
     data = client.post("/api/connections/google_workspace/connect").json()
-    assert data["state"] == "sign_in_needed"
+    assert data["state"] == "waiting_for_sign_in"
+    assert data["label"] == "Waiting for sign-in"
     assert [s["enabled"] for s in load_user_config(cfg)["servers"] if s["name"] == "google_workspace"] == [True]
 
-    (tmp_path / "creds").mkdir()
-    (tmp_path / "creds" / "token.json").write_text(json.dumps({"refresh_token": "1//ok"}), encoding="utf-8")
+    # A token alone is not a proven connection.
+    creds.mkdir()
+    (creds / "token.json").write_text(json.dumps({"refresh_token": "1//ok", "email": "owner@example.com"}), encoding="utf-8")
+    data = client.get("/api/connections/google_workspace").json()
+    assert data["state"] == "sign_in_needed"
+    assert data["label"] == "Ready to connect"
+
+    gs.write_proof(email="owner@example.com", services=["Calendar", "Gmail"], state_path=state)
     data = client.get("/api/connections/google_workspace").json()
     assert data["state"] == "connected"
+    assert data["email"] == "owner@example.com"
+    assert data["services"] == ["Calendar", "Gmail"]
+    assert data["last_checked"]
+
+    monkeypatch.setattr(
+        gs,
+        "test_connection",
+        lambda **kwargs: {
+            "state": "error",
+            "label": "Error",
+            "detail": "Enable the Google Calendar API.",
+            "email": "owner@example.com",
+            "services": ["Gmail"],
+            "last_checked": "",
+        },
+    )
+    data = client.post("/api/connections/google_workspace/test").json()
+    assert data["state"] == "error"
+    assert "Enable the Google Calendar API" in data["detail"]
 
     data = client.post("/api/connections/google_workspace/disconnect").json()
     assert data["state"] == "not_set_up"
+    assert not state.exists()
+    gs.reset_session()
+
+
+def test_enable_connector_writes_full_read_only_entry(tmp_path: Path) -> None:
+    cfg = tmp_path / "mcp_servers.json"
+    enable_connector(cfg)
+    entry = next(s for s in load_user_config(cfg)["servers"] if s["name"] == "google_workspace")
+    assert entry["command"] == "uvx"
+    assert "workspace-mcp" in entry["args"]
+    assert "--read-only" in entry["args"]
+    assert "search_gmail_messages" in entry["tools_allow"]
+    for tool in FORBIDDEN_TOOLS:
+        assert tool not in entry["tools_allow"]
+
+
+class _FakeAuthHandle:
+    def __init__(self) -> None:
+        self.closed = False
+        self.auth_url = "https://accounts.google.com/o/oauth2/auth?state=test"
+
+    def start(self) -> str:
+        return self.auth_url
+
+    def wait_and_verify(self, timeout: float = 300.0) -> dict:
+        return {"email": "owner@example.com", "services": ["Calendar", "Docs", "Drive", "Gmail", "Sheets"]}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_begin_sign_in_opens_browseros_and_only_marks_connected_after_proof(tmp_path: Path) -> None:
+    from src.agent import google_signin as gs
+
+    cfg = tmp_path / "mcp_servers.json"
+    state = tmp_path / "google_state.json"
+    creds = tmp_path / "creds"
+    handle = _FakeAuthHandle()
+    opened: list[str] = []
+    gs.reset_session()
+    result = gs.begin_sign_in(
+        config_path=cfg,
+        state_path=state,
+        credentials_dir=creds,
+        auth_factory=lambda **kwargs: handle,
+        open_url=opened.append,
+    )
+    assert result["state"] == "waiting_for_sign_in"
+    assert result["auth_url"] == handle.auth_url
+    assert opened == [handle.auth_url]
+    assert gs.wait_for_sign_in(timeout=3) is True
+    assert handle.closed is True
+    creds.mkdir()
+    (creds / "owner@example.com.json").write_text(json.dumps({"refresh_token": "1//ok"}), encoding="utf-8")
+    status = gs.connection_status(config_path=cfg, state_path=state, credentials_dir=creds)
+    assert status["state"] == "connected"
+    assert status["email"] == "owner@example.com"
+    assert "Gmail" in status["services"]
+    assert status["last_checked"]
+    assert json.loads(state.read_text(encoding="utf-8"))["state"] == "connected"
+    gs.reset_session()
+
+
+def test_begin_sign_in_browseros_failure_is_error_not_connected(tmp_path: Path) -> None:
+    from src.agent import google_signin as gs
+
+    cfg = tmp_path / "mcp_servers.json"
+    state = tmp_path / "google_state.json"
+    gs.reset_session()
+
+    def _fail_open(url: str) -> None:
+        raise gs.SignInError("Open BrowserOS neo, then press Connect again.")
+
+    result = gs.begin_sign_in(
+        config_path=cfg,
+        state_path=state,
+        credentials_dir=tmp_path / "creds",
+        auth_factory=lambda **kwargs: _FakeAuthHandle(),
+        open_url=_fail_open,
+    )
+    assert result["state"] == "error"
+    assert "BrowserOS neo" in result["detail"]
+    assert result["state"] != "connected"
+    gs.reset_session()
+
+
+def test_test_connection_maps_api_error_to_action(tmp_path: Path) -> None:
+    from src.agent import google_signin as gs
+
+    cfg = tmp_path / "mcp_servers.json"
+    state = tmp_path / "google_state.json"
+    enable_connector(cfg)
+
+    class _Probe:
+        def probe_services(self) -> list[str]:
+            raise gs.SignInError("Enable the Google Calendar API.")
+
+        def close(self) -> None:
+            pass
+
+    result = gs.test_connection(
+        config_path=cfg,
+        state_path=state,
+        credentials_dir=tmp_path / "creds",
+        handle_factory=lambda **kwargs: _Probe(),
+    )
+    assert result["state"] == "error"
+    assert result["detail"] == "Enable the Google Calendar API."

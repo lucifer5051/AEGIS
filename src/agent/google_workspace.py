@@ -8,6 +8,7 @@ untrusted via TaintTracker in the route.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -61,6 +62,48 @@ FORBIDDEN_TOOLS: Tuple[str, ...] = (
 USER_CONFIG_PATH = Path.home() / ".aegis" / "mcp_servers.json"
 SERVER_NAME = "google_workspace"
 MAX_ITEMS_PER_SERVICE = 3
+
+#: Read-only tools exposed by workspace-mcp 2.12 for the five enabled services.
+CONNECTOR_TOOLS: Tuple[str, ...] = (
+    "search_gmail_messages",
+    "get_gmail_message_content",
+    "get_gmail_messages_content_batch",
+    "get_gmail_thread_content",
+    "list_gmail_labels",
+    "list_calendars",
+    "get_events",
+    "query_freebusy",
+    "search_drive_files",
+    "get_drive_file_content",
+    "list_drive_items",
+    "search_docs",
+    "get_doc_content",
+    "get_doc_as_markdown",
+    "list_spreadsheets",
+    "get_spreadsheet_info",
+    "read_sheet_values",
+)
+
+#: The exact stdio server config SAGE writes into %USERPROFILE%\.aegis.
+_CONNECTOR_ENTRY: Dict[str, Any] = {
+    "name": SERVER_NAME,
+    "command": "uvx",
+    "args": ["workspace-mcp", "--read-only", "--tools", "gmail", "calendar", "drive", "docs", "sheets"],
+    "env_allow": [
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+        "USER_GOOGLE_EMAIL",
+        "GOOGLE_CLIENT_SECRET_PATH",
+    ],
+    "enabled": True,
+    "tools_allow": list(CONNECTOR_TOOLS),
+    "tools_deny": list(FORBIDDEN_TOOLS),
+    "risk_overrides": {tool: "LOW" for tool in CONNECTOR_TOOLS},
+    "description": (
+        "workspace-mcp (MIT) for Gmail, Calendar, Drive, Docs, Sheets. "
+        "Read-only (--read-only); cannot send, delete, share or edit."
+    ),
+}
 
 SERVICE_LABELS: Dict[str, str] = {
     "gmail": "Gmail",
@@ -237,6 +280,7 @@ def not_connected_reply(request: GoogleWorkspaceRequest) -> str:
 # --------------------------------------------------------------------------
 
 CREDENTIALS_DIR_ENV = "GOOGLE_MCP_CREDENTIALS_DIR"
+PROOF_PATH_ENV = "SAGE_GOOGLE_WORKSPACE_STATE_PATH"
 DEFAULT_CREDENTIALS_DIR = Path.home() / ".google_workspace_mcp" / "credentials"
 
 
@@ -276,8 +320,11 @@ def enable_connector(path: Optional[Path] = None) -> bool:
     data = load_user_config(path)
     entry = _find_server(data)
     if entry is None:
-        data.setdefault("servers", []).append({"name": SERVER_NAME, "enabled": True})
+        data.setdefault("servers", []).append(copy.deepcopy(_CONNECTOR_ENTRY))
     else:
+        for key, value in _CONNECTOR_ENTRY.items():
+            if key != "name":
+                entry.setdefault(key, copy.deepcopy(value))
         entry["enabled"] = True
     save_user_config(data, path)
     return True
@@ -349,14 +396,25 @@ def connector_state(
             states.append("connected")
     if "expired" in states and "connected" not in states:
         return "expired"
-    if "expired" in states:
-        return "connected"
+    # A stored token alone is not a proven connection: the settings card may
+    # show Connected only after a harmless read succeeded for this account.
+    from src.agent import google_signin as gs
+    proof_path = str((env or {}).get(PROOF_PATH_ENV, "") or "").strip()
+    proof = gs.read_proof(Path(proof_path) if proof_path else None)
+    if not proof or proof.get("state") != "connected":
+        return "sign_in_needed"
+    proof_email = str(proof.get("email") or "").strip().lower()
+    token_emails = {gs.token_email_for(path) for path in tokens} - {""}
+    if proof_email and token_emails and proof_email not in token_emails:
+        return "sign_in_needed"
     return "connected"
 
 
 STATE_LABELS: Dict[str, str] = {
     "not_set_up": "Not set up",
-    "sign_in_needed": "Sign in needed",
+    "sign_in_needed": "Ready to connect",
+    "waiting_for_sign_in": "Waiting for sign-in",
     "connected": "Connected",
     "expired": "Expired",
+    "error": "Error",
 }

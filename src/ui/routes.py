@@ -1544,11 +1544,18 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                 registered = set(listed.keys() if isinstance(listed, dict) else listed)
             except Exception:
                 registered = set()
+        from src.agent import google_signin as gs
+        try:
+            connected = gs.connection_status().get("state") == "connected"
+        except Exception:
+            connected = False
         if broker is None or not any(
             name.startswith("mcp.google_workspace.") for name in registered
-        ):
+        ) or not connected:
             _run_google_workspace_request.last_tainted = False
+            _run_google_workspace_request.needs_connections = True
             return gw.not_connected_reply(gw_request)
+        _run_google_workspace_request.needs_connections = False
 
         taint = TaintTracker(user_messages="Google Workspace read request")
 
@@ -1587,53 +1594,38 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
     @router.get("/api/connections/google_workspace")
     def google_workspace_status(request: Request):
         check_token(request)
-        from src.agent import google_workspace as gw
+        from src.agent import google_signin as gs
 
-        state = gw.connector_state()
-        return {
-            "state": state,
-            "label": gw.STATE_LABELS[state],
-            "read_only": True,
-            "services": sorted(gw.SERVICE_LABELS.values()),
-            "tool_count": len(gw.READ_ONLY_TOOLS),
-        }
+        return gs.connection_status()
 
     @router.post("/api/connections/google_workspace/connect")
     def google_workspace_connect(request: Request):
         check_token(request)
         from src.agent import google_workspace as gw
+        from src.agent import google_signin as gs
 
         gw.enable_connector()
-        state = gw.connector_state()
-        detail = {
-            "not_set_up": "Connector enabled.",
-            "sign_in_needed": "Enabled. Start any Google read in chat and the browser sign-in opens.",
-            "connected": "Connected. Mail, Calendar, Drive, Docs and Sheets are read-only.",
-            "expired": "Saved Google token is expired; a read will re-open sign-in.",
-        }[state]
-        return {
-            "state": state,
-            "label": gw.STATE_LABELS[state],
-            "detail": detail,
-            "read_only": True,
-            "services": sorted(gw.SERVICE_LABELS.values()),
-            "tool_count": len(gw.READ_ONLY_TOOLS),
-        }
+        return gs.begin_sign_in()
+
+    @router.post("/api/connections/google_workspace/test")
+    def google_workspace_test(request: Request):
+        check_token(request)
+        from src.agent import google_signin as gs
+
+        return gs.test_connection()
 
     @router.post("/api/connections/google_workspace/disconnect")
     def google_workspace_disconnect(request: Request):
         check_token(request)
         from src.agent import google_workspace as gw
+        from src.agent import google_signin as gs
 
+        gs.reset_session()
         gw.disable_connector()
-        return {
-            "state": "not_set_up",
-            "label": gw.STATE_LABELS["not_set_up"],
-            "detail": "Connector disabled. Saved Google tokens were not deleted.",
-            "read_only": True,
-            "services": sorted(gw.SERVICE_LABELS.values()),
-            "tool_count": len(gw.READ_ONLY_TOOLS),
-        }
+        gs.clear_proof()
+        payload = gs.connection_status()
+        payload["detail"] = "Connector disabled. Saved Google tokens were not deleted."
+        return payload
 
     @router.post("/api/chat/stream")
     async def chat_stream(body: ChatBody, request: Request):
@@ -1673,8 +1665,12 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
             logger.debug("google workspace detection failed", exc_info=True)
             gw_request = None
         if gw_request is not None:
+            _run_google_workspace_request.needs_connections = False
             gw_reply = await asyncio.to_thread(_run_google_workspace_request, gw_request)
             reg.record_message(session_id, role="agent", content=gw_reply, model_name="sage")
+            google_extra: Dict[str, Any] = {}
+            if getattr(_run_google_workspace_request, "needs_connections", False):
+                google_extra["action"] = "connections"
 
             async def _google_workspace_stream():
                 yield _sse("token", {"text": gw_reply})
@@ -1686,6 +1682,7 @@ def build_router(get_app: Callable[[], Any], check_token: Callable[[Request], No
                         "ok": True,
                         "tainted": getattr(_run_google_workspace_request, "last_tainted", False),
                         "text": gw_reply,
+                        **google_extra,
                     },
                 )
 

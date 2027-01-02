@@ -82,7 +82,7 @@
     {
       "name": "google_workspace",
       "command": "uvx",
-      "args": ["workspace-mcp", "--read-only"],
+      "args": ["workspace-mcp", "--read-only", "--tools", "gmail", "calendar", "drive", "docs", "sheets"],
       "env_allow": [
         "GOOGLE_OAUTH_CLIENT_ID",
         "GOOGLE_OAUTH_CLIENT_SECRET",
