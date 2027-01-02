@@ -498,6 +498,7 @@ export const useApp = create<AppState>((set, get) => ({
                         role: "agent",
                         content: payload.text,
                         model_name: payload.model ?? null,
+                        action: payload.action ?? null,
                       }), brief },
                     ],
                   }

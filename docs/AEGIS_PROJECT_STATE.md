@@ -4789,15 +4789,24 @@ Transform SAGE into an intelligent, multi-agent desktop workstation with dynamic
 ## Assistant connectors and UI pass (branch feat/assistant-connectors)
 
 - Part 1 (Google Workspace, read only): connector logic lives in
-  `src/agent/google_workspace.py`; allowlist covers Gmail, Calendar, Drive, Docs and
-  Sheets read tools only (no send/delete/share/edit). State endpoint
-  `GET /api/connections/google_workspace` reports Not set up / Sign in needed /
-  Connected / Expired, with POST .../connect and .../disconnect; the Settings >
-  Connections view shows the card with Connect and Disconnect. Questions about Gmail,
-  Calendar, Drive, Docs or Sheets route to the read tools via `src/ui/routes.py`;
-  mail/document output stays tainted (existing taint rules) and is never sent to a
-  remote model fallback. The `google_workspace` entry is enabled in the user-level
-  `%USERPROFILE%\.aegis\mcp_servers.json`, which is outside the repository.
+  `src/agent/google_workspace.py` and `src/agent/google_signin.py`; allowlist covers
+  Gmail, Calendar, Drive, Docs and Sheets read tools only (no send/delete/share/edit).
+  Connect writes the full `--read-only --tools gmail calendar drive docs sheets`
+  entry to `%USERPROFILE%\.aegis\mcp_servers.json`, starts `workspace-mcp` 2.12,
+  captures its real Google sign-in URL through a no-browser shim, opens it only in
+  BrowserOS neo, waits for the local callback token under
+  `%USERPROFILE%\.google_workspace_mcp\credentials`, then proves access with harmless
+  reads before writing the non-secret proof file
+  `%USERPROFILE%\.aegis\google_workspace_state.json`. State endpoint
+  `GET /api/connections/google_workspace` reports Not set up / Ready to connect /
+  Waiting for sign-in / Connected / Expired / Error, with POST .../connect,
+  .../test and .../disconnect; the Settings > Connections card shows the email,
+  working services, last check, Connect/Disconnect/Test and Setup help. A token
+  without proof is never shown as Connected. Questions about Gmail, Calendar, Drive,
+  Docs or Sheets route to the read tools via `src/ui/routes.py`; when not connected
+  the chat SSE `done` event carries `action: connections` and the message renders an
+  Open Connections button. Mail/document output stays tainted and is never sent to a
+  remote model fallback.
 - Part 2: concise follow-ups such as "now it in word" classify as document_request
   and get a generated output path (`src/agent/request_brief.py`); planner and repair
   calls use num_predict 512 and surface done_reason=length

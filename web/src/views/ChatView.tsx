@@ -463,6 +463,15 @@ export function ChatView() {
                     ) : null}
                   </div>
                   <div className="msg-body">{isUser ? message.content : <Markdown text={message.content} />}</div>
+                  {!isUser && message.action === "connections" ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => useApp.getState().setView("connections")}
+                    >
+                      Open Connections
+                    </button>
+                  ) : null}
                   {!isUser && message.brief ? (
                     <BriefBlock
                       brief={message.brief}
