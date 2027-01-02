@@ -112,6 +112,7 @@ export interface ChatMessage {
   task_id?: string | null;
   model_name?: string | null;
   tool_calls?: unknown[];
+  action?: string | null;
 }
 
 export interface StatusDetail {
@@ -259,11 +260,14 @@ export interface BrowserOSStatus {
 }
 
 export interface GoogleWorkspaceStatus {
-  state: "not_set_up" | "sign_in_needed" | "connected" | "expired";
+  state: "not_set_up" | "sign_in_needed" | "waiting_for_sign_in" | "connected" | "expired" | "error";
   label: string;
   detail?: string;
   read_only: boolean;
   services: string[];
+  email?: string;
+  last_checked?: string;
+  auth_url?: string;
   tool_count: number;
 }
 
@@ -380,6 +384,8 @@ export const api = {
     request<GoogleWorkspaceStatus>("/api/connections/google_workspace/connect", { method: "POST" }),
   googleWorkspaceDisconnect: () =>
     request<GoogleWorkspaceStatus>("/api/connections/google_workspace/disconnect", { method: "POST" }),
+  googleWorkspaceTest: () =>
+    request<GoogleWorkspaceStatus>("/api/connections/google_workspace/test", { method: "POST" }),
   setup: () => request<{ checks: { id: string; label: string; status: string; detail: string }[]; models_ready: number }>(
     "/api/setup",
   ),
@@ -533,7 +539,7 @@ export interface StreamHandlers {
   onToken: (text: string) => void;
   onStatus: (phase: string, intent?: string, payload?: Record<string, unknown>) => void;
   onTask?: (task: TaskInfo) => void;
-  onDone: (payload: { text: string; model?: string; task?: unknown; approval?: Approval | null; approvals?: Approval[] }) => void;
+  onDone: (payload: { text: string; model?: string; action?: string; task?: unknown; approval?: Approval | null; approvals?: Approval[] }) => void;
   onApproval?: (approval: Approval) => void;
   onBrief?: (brief: Brief) => void;
   onError: (message: string) => void;
@@ -631,7 +637,7 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
               handlers.onBrief?.(payload as unknown as Brief);
               break;
             case "done":
-              handlers.onDone(payload as { text: string; model?: string; task?: unknown; approval?: Approval | null; approvals?: Approval[] });
+              handlers.onDone(payload as { text: string; model?: string; action?: string; task?: unknown; approval?: Approval | null; approvals?: Approval[] });
               return;
             case "error":
               handlers.onError(String(payload.message ?? "Unknown backend error."));

@@ -62,9 +62,10 @@ export function ConnectionsView() {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), status?.process_running ? 3000 : 15000);
+    const fast = status?.process_running || google?.state === "waiting_for_sign_in";
+    const timer = window.setInterval(() => void load(), fast ? 2500 : 15000);
     return () => window.clearInterval(timer);
-  }, [load, status?.process_running]);
+  }, [load, status?.process_running, google?.state]);
 
   const run = async (kind: "connect" | "disconnect" | "sim" | "logout") => {
     setBusy(kind);
@@ -109,9 +110,11 @@ export function ConnectionsView() {
             tone={
               google?.state === "connected"
                 ? "ok"
-                : google && google.state !== "not_set_up"
-                  ? "warn"
-                  : "neutral"
+                : google?.state === "error" || google?.state === "expired"
+                  ? "error"
+                  : google && google.state !== "not_set_up"
+                    ? "warn"
+                    : "neutral"
             }
           >
             {google?.label ?? "Not set up"}
@@ -121,16 +124,24 @@ export function ConnectionsView() {
           {google?.detail ||
             "Gmail, Calendar, Drive, Docs and Sheets through workspace-mcp --read-only. Cannot send, delete, share or edit."}
         </p>
-        {google ? (
-          <p className="mono-sm">
-            Allowed read tools ({google.tool_count}): {google.services.join(", ")}
+        {google?.email ? (
+          <p>
+            Connected account: <strong>{google.email}</strong>
           </p>
+        ) : null}
+        {google?.services?.length ? (
+          <p>
+            Working services: {google.services.join(", ")}
+          </p>
+        ) : null}
+        {google?.last_checked ? (
+          <p className="mono-sm">Last check: {new Date(google.last_checked).toLocaleString()}</p>
         ) : null}
         <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
           <button
             type="button"
             className="btn"
-            disabled={googleBusy || google?.state === "connected"}
+            disabled={googleBusy || google?.state === "connected" || google?.state === "waiting_for_sign_in"}
             onClick={async () => {
               setGoogleBusy(true);
               try {
@@ -161,7 +172,42 @@ export function ConnectionsView() {
           >
             <Unplug size={16} /> Disconnect
           </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={
+              googleBusy ||
+              !google ||
+              google.state === "not_set_up" ||
+              google.state === "waiting_for_sign_in"
+            }
+            onClick={async () => {
+              setGoogleBusy(true);
+              try {
+                setGoogle(await api.googleWorkspaceTest());
+              } catch (caught) {
+                setError(caught instanceof Error ? caught.message : String(caught));
+              } finally {
+                setGoogleBusy(false);
+              }
+            }}
+          >
+            <RefreshCw size={16} /> Test connection
+          </button>
         </div>
+        <details style={{ marginTop: 14 }}>
+          <summary>Setup help</summary>
+          <ul>
+            <li>Enable these five APIs in Google Cloud: Gmail API, Google Calendar API, Google Drive API, Google Docs API, Google Sheets API.</li>
+            <li>Create an OAuth client of type Desktop app, then add your Google account as a test user on the OAuth consent screen.</li>
+            <li>
+              Set Windows environment variables <code>GOOGLE_OAUTH_CLIENT_ID</code>, <code>GOOGLE_OAUTH_CLIENT_SECRET</code> and{" "}
+              <code>USER_GOOGLE_EMAIL</code>. Values stay in Windows and are never shown in SAGE.
+            </li>
+            <li>Testing sign-in expires after 7 days; press Connect again to renew it.</li>
+            <li>Read-only access for Gmail, Calendar, Drive, Docs and Sheets. Cannot send, delete, share or edit.</li>
+          </ul>
+        </details>
       </article>
 
       {status ? (
