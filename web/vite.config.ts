@@ -24,9 +24,10 @@ export default defineConfig({
     },
   },
   test: {
+    dir: "..",
     environment: "jsdom",
     globals: true,
-    setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}"],
+    setupFiles: ["./web/src/test/setup.ts"],
+    include: ["web/src/**/*.test.{ts,tsx}"],
   },
 });

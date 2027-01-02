@@ -1,0 +1,8 @@
+{
+  "name": "aegis-main",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix web run build",
+    "test": "npm --prefix web test --"
+  }
+}
